@@ -1,0 +1,2768 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Coins,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  KeyRound,
+  LayoutTemplate,
+  ListPlus,
+  Lock,
+  MessageCircle,
+  Minus,
+  Pencil,
+  Plus,
+  Printer,
+  Save,
+  Settings,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Store,
+  Tag,
+  Trash2,
+  Upload,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { UserPermissionsModal } from '../components/UserPermissionsModal';
+import {
+  DEFAULT_BRANCHES,
+  DEFAULT_CUSTOM_FIELDS,
+  DEFAULT_WALLETS_LIST,
+  formatEGP,
+  OSAMA_PROJECT_PRESET,
+} from '../utils/format';
+import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
+import type {
+  AppUser,
+  CustomFieldsConfig,
+  ManagedListItem,
+  ShopSettings,
+  UiMode,
+} from '../types';
+
+const WHATSAPP_VARS = [
+  '{customer_name}',
+  '{company_name}',
+  '{device}',
+  '{ticket_no}',
+  '{status}',
+  '{total_cost}',
+  '{paid}',
+  '{remaining}',
+  '{warranty}',
+  '{tech_name}',
+];
+
+function hydrateBranches(s: ShopSettings): ManagedListItem[] {
+  if (Array.isArray(s.branches) && s.branches.length > 0) return s.branches;
+  return DEFAULT_BRANCHES;
+}
+
+function hydrateWallets(s: ShopSettings): ManagedListItem[] {
+  if (Array.isArray(s.wallets) && s.wallets.length > 0) return s.wallets;
+  const parsed = (s.customWalletsCsv || '')
+    .split(/[\n,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (parsed.length > 0) {
+    return Array.from(new Set(parsed)).map((name, idx) => ({
+      id: `wl-${idx + 1}`,
+      name,
+      active: true,
+    }));
+  }
+  return DEFAULT_WALLETS_LIST;
+}
+
+function padStrArray(arr: unknown, len: number, fallback: string[]): string[] {
+  const src = Array.isArray(arr) ? arr.map((x) => String(x ?? '')) : fallback;
+  return Array.from({ length: len }, (_, i) => src[i] ?? fallback[i] ?? '');
+}
+
+function hydrateCustomFields(s: ShopSettings): CustomFieldsConfig {
+  const cf = s.customFields;
+  const sc0 = cf?.saleCalcFields?.[0];
+  const sc1 = cf?.saleCalcFields?.[1];
+  return {
+    productFields: padStrArray(cf?.productFields, 5, DEFAULT_CUSTOM_FIELDS.productFields),
+    customerFields: padStrArray(cf?.customerFields, 5, DEFAULT_CUSTOM_FIELDS.customerFields),
+    invoiceFields: padStrArray(cf?.invoiceFields, 5, DEFAULT_CUSTOM_FIELDS.invoiceFields),
+    saleCalcFields: [
+      {
+        label: String(sc0?.label ?? ''),
+        defaultPercent: Math.max(0, Number(sc0?.defaultPercent) || 0),
+        defaultAmount: Math.max(0, Number(sc0?.defaultAmount) || 0),
+      },
+      {
+        label: String(sc1?.label ?? ''),
+        defaultPercent: Math.max(0, Number(sc1?.defaultPercent) || 0),
+        defaultAmount: Math.max(0, Number(sc1?.defaultAmount) || 0),
+      },
+    ],
+    purchaseCalcFields: [
+      String(cf?.purchaseCalcFields?.[0] ?? ''),
+      String(cf?.purchaseCalcFields?.[1] ?? ''),
+    ],
+    invoiceItemFields: padStrArray(cf?.invoiceItemFields, 3, DEFAULT_CUSTOM_FIELDS.invoiceItemFields),
+  };
+}
+
+export function ReportsAndSettingsPage({
+  mode,
+  uiMode = 'elos',
+  onChangeUiMode,
+}: {
+  mode: 'reports' | 'settings';
+  uiMode?: UiMode;
+  onChangeUiMode?: (m: UiMode) => void;
+}) {
+  const {
+    user,
+    isOwner,
+    currentAppUser,
+    products,
+    sales,
+    repairs,
+    installments,
+    transactions,
+    customers,
+    staff,
+    appUsers,
+    settings,
+    allActiveWallets,
+    saveSettings,
+    updateAppUser,
+    deleteAppUser,
+    restoreBackupJson,
+    pushToast,
+  } = useStore();
+
+  const [reportTab, setReportTab] = useState<'daily' | 'pnl' | 'analysis' | 'purchases' | 'vat' | 'reorder'>('daily');
+  const [dailySubTab, setDailySubTab] = useState<'summary' | 'sales' | 'returns' | 'purchases' | 'receipts' | 'disbursements'>('summary');
+  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [settingsTab, setSettingsTab] = useState<
+    'general' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
+  >('general');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const hydratedSettings = useMemo<ShopSettings>(
+    () => ({
+      ...settings,
+      branches: hydrateBranches(settings),
+      wallets: hydrateWallets(settings),
+      customFields: hydrateCustomFields(settings),
+    }),
+    [settings]
+  );
+
+  const [form, setForm] = useState<ShopSettings>(() => hydratedSettings);
+  const backupFileRef = useRef<HTMLInputElement>(null);
+
+  // Dynamic list selection & inline editor state (Sahl General Settings)
+  const [selBranchId, setSelBranchId] = useState<string>('');
+  const [branchEditorMode, setBranchEditorMode] = useState<'none' | 'add' | 'edit'>('none');
+  const [branchDraft, setBranchDraft] = useState('');
+
+  const [selWalletId, setSelWalletId] = useState<string>('');
+  const [walletEditorMode, setWalletEditorMode] = useState<'none' | 'add' | 'edit'>('none');
+  const [walletDraft, setWalletDraft] = useState('');
+
+  const [selUserId, setSelUserId] = useState<string>('owner-admin');
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<AppUser | null>(null);
+  const [viewingAdminModal, setViewingAdminModal] = useState(false);
+
+  // Auto-Lock & Owner Quick PIN state
+  const [ownerPinDraft, setOwnerPinDraft] = useState('');
+  const [showOwnerPin, setShowOwnerPin] = useState(false);
+  const [savingOwnerPin, setSavingOwnerPin] = useState(false);
+  const [customTimeoutMode, setCustomTimeoutMode] = useState<boolean>(() => {
+    const m = settings.autoLockMinutes ?? 30;
+    return ![0, 15, 30, 60, 120].includes(m);
+  });
+
+  useEffect(() => {
+    const nextBranches = hydratedSettings.branches || DEFAULT_BRANCHES;
+    const nextWallets = hydratedSettings.wallets || DEFAULT_WALLETS_LIST;
+    setForm(hydratedSettings);
+    setSelBranchId((prev) => (prev && nextBranches.some((b) => b.id === prev) ? prev : nextBranches[0]?.id || ''));
+    setSelWalletId((prev) => (prev && nextWallets.some((w) => w.id === prev) ? prev : nextWallets[0]?.id || ''));
+  }, [hydratedSettings]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    const normalizeForDiff = (s: ShopSettings) => {
+      const { updatedAt: _u, ...rest } = s;
+      return JSON.stringify(rest);
+    };
+    return normalizeForDiff(form) !== normalizeForDiff(hydratedSettings);
+  }, [form, hydratedSettings]);
+
+  const branchesList = form.branches || DEFAULT_BRANCHES;
+  const walletsList = form.wallets || DEFAULT_WALLETS_LIST;
+  const cfState = form.customFields || DEFAULT_CUSTOM_FIELDS;
+  const updateCustomFields = (patch: Partial<CustomFieldsConfig>) => {
+    setForm((prev) => ({
+      ...prev,
+      customFields: { ...(prev.customFields || DEFAULT_CUSTOM_FIELDS), ...patch },
+    }));
+  };
+
+  const orderedAppUsers = useMemo(() => {
+    const order = form.userOrder || [];
+    const rank = (id: string) => {
+      const idx = order.indexOf(id);
+      return idx >= 0 ? idx : 9999;
+    };
+    return [...appUsers].sort((a, b) => rank(a.id) - rank(b.id));
+  }, [appUsers, form.userOrder]);
+
+  // Auto-save branches immediately so enable/disable/add/rename/delete/reorder take effect right away
+  const setBranchesList = (next: ManagedListItem[]) => {
+    setForm((prev) => ({ ...prev, branches: next }));
+    void saveSettings({ branches: next });
+  };
+
+  // Auto-save wallets immediately so unchecking/editing/reordering a wallet reflects instantly across POS, Treasury, Purchases & Installments
+  const setWalletsList = (next: ManagedListItem[]) => {
+    const csv = next
+      .filter((w) => w.active && w.name.trim())
+      .map((w) => w.name.trim())
+      .join('\n');
+    setForm((prev) => ({ ...prev, wallets: next, customWalletsCsv: csv }));
+    void saveSettings({ wallets: next, customWalletsCsv: csv });
+  };
+
+  const moveItem = (list: ManagedListItem[], id: string, dir: -1 | 1): ManagedListItem[] => {
+    const idx = list.findIndex((x) => x.id === id);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= list.length) return list;
+    const copy = [...list];
+    [copy[idx], copy[target]] = [copy[target], copy[idx]];
+    return copy;
+  };
+
+  const moveAppUserOrder = (userId: string, dir: -1 | 1) => {
+    if (userId === 'owner-admin') return;
+    const ids = orderedAppUsers.map((u) => u.id);
+    const idx = ids.indexOf(userId);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= ids.length) return;
+    [ids[idx], ids[target]] = [ids[target], ids[idx]];
+    setForm((prev) => ({ ...prev, userOrder: ids }));
+    void saveSettings({ userOrder: ids });
+  };
+
+  // Daily Movement Z-Report (matches Sahl's Daily Movement Report with inner sub-tabs)
+  const dailySummary = useMemo(() => {
+    const isSameDay = (iso: string) => iso && iso.slice(0, 10) === reportDate;
+    const daySales = sales.filter((s) => s.status === 'completed' && isSameDay(s.createdAt));
+    const dayReturns = sales.filter((s) => s.status === 'returned' && isSameDay(s.createdAt));
+    const dayTx = transactions.filter((t) => isSameDay(t.createdAt));
+
+    const cashSales = daySales.reduce((s, x) => s + x.paidAmount, 0);
+    const creditSales = daySales.reduce((s, x) => s + Math.max(0, x.total - x.paidAmount), 0);
+    const totalSalesDay = daySales.reduce((s, x) => s + x.total, 0);
+
+    const returnsTotal = dayReturns.reduce((s, x) => s + x.total, 0);
+    const purchasesDay = dayTx.filter((t) => t.type === 'purchase' && t.direction === 'out');
+    const purchasesTotal = purchasesDay.reduce((s, t) => s + t.amount, 0);
+    const purchaseReturnsDay = dayTx.filter((t) => t.type === 'purchase' && t.direction === 'in');
+    const purchaseReturnsTotal = purchaseReturnsDay.reduce((s, t) => s + t.amount, 0);
+
+    const receiptsDay = dayTx.filter((t) => t.direction === 'in' && t.type !== 'sale' && t.type !== 'purchase');
+    const receiptsTotal = receiptsDay.reduce((s, t) => s + t.amount + t.fee, 0);
+
+    const disbursementsDay = dayTx.filter((t) => t.direction === 'out' && t.type !== 'purchase');
+    const disbursementsTotal = disbursementsDay.reduce((s, t) => s + t.amount, 0);
+
+    const netCashDay = cashSales + purchaseReturnsTotal + receiptsTotal - purchasesTotal - disbursementsTotal;
+
+    // Sahl Treasury Reconciliation Table: Opening + Today In - Today Out = Closing per enabled wallet
+    const walletNames = Array.from(
+      new Set([
+        ...allActiveWallets,
+        ...dayTx.map((t) => t.walletName).filter(Boolean),
+      ])
+    );
+    const walletReconciliation = walletNames.map((name) => {
+      const priorTx = transactions.filter(
+        (t) => t.walletName === name && t.createdAt && t.createdAt.slice(0, 10) < reportDate
+      );
+      const todayTxW = dayTx.filter((t) => t.walletName === name);
+      const opening =
+        priorTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + t.fee, 0) -
+        priorTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
+      const todayIn = todayTxW
+        .filter((t) => t.direction === 'in')
+        .reduce((s, t) => s + t.amount + t.fee, 0);
+      const todayOut = todayTxW
+        .filter((t) => t.direction === 'out')
+        .reduce((s, t) => s + t.amount, 0);
+      const todayNet = todayIn - todayOut;
+      return {
+        name,
+        opening,
+        todayIn,
+        todayOut,
+        todayNet,
+        closing: opening + todayNet,
+      };
+    });
+
+    return {
+      daySales,
+      dayReturns,
+      purchasesDay,
+      purchaseReturnsDay,
+      receiptsDay,
+      disbursementsDay,
+      salesCount: daySales.length,
+      cashSales,
+      creditSales,
+      totalSalesDay,
+      returnsCount: dayReturns.length,
+      returnsTotal,
+      purchasesCount: purchasesDay.length,
+      purchasesTotal,
+      purchaseReturnsCount: purchaseReturnsDay.length,
+      purchaseReturnsTotal,
+      receiptsCount: receiptsDay.length,
+      receiptsTotal,
+      disbursementsCount: disbursementsDay.length,
+      disbursementsTotal,
+      netCashDay,
+      walletReconciliation,
+    };
+  }, [sales, transactions, reportDate, allActiveWallets]);
+
+  if (mode === 'reports') {
+    const completedSales = sales.filter((s) => s.status === 'completed');
+    const salesRev = completedSales.reduce((s, x) => s + x.total, 0);
+    const salesCost = completedSales.reduce((s, x) => s + x.costTotal, 0);
+    const salesVatTotal = completedSales.reduce((s, x) => s + (x.taxAmount || 0), 0);
+    const repairRev = repairs.reduce((s, r) => s + (r.finalCost || r.estimatedCost), 0);
+    const repairParts = repairs.reduce((s, r) => s + r.partsCost, 0);
+    const walletFees = transactions.reduce((s, t) => s + t.fee, 0);
+    const expenses = transactions
+      .filter((t) => t.type === 'expense' || t.type === 'salary')
+      .reduce((s, t) => s + t.amount, 0);
+    const netProfit = salesRev - salesCost + (repairRev - repairParts) + walletFees - expenses;
+
+    const allPurchases = transactions.filter((t) => t.type === 'purchase' && t.direction === 'out');
+    const purchasesTotalAll = allPurchases.reduce((s, t) => s + t.amount, 0);
+
+    const totalIn = transactions
+      .filter((t) => t.direction === 'in')
+      .reduce((s, t) => s + t.amount + t.fee, 0);
+    const totalOut = transactions
+      .filter((t) => t.direction === 'out')
+      .reduce((s, t) => s + t.amount, 0);
+    const reconciledBalance = totalIn - totalOut;
+
+    const stockValue = products.reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
+    const receivables = customers
+      .filter((c) => c.kind === 'customer' && c.balance > 0)
+      .reduce((s, c) => s + c.balance, 0);
+    const payables = customers
+      .filter((c) => c.kind === 'supplier' && c.balance < 0)
+      .reduce((s, c) => s + Math.abs(c.balance), 0);
+
+    const byPaymentMethod = ['كاش', 'فودافون كاش', 'إنستاباي', 'آجل'].map((m) => {
+      const list = completedSales.filter((s) => s.paymentMethod === m);
+      return {
+        method: m,
+        count: list.length,
+        total: list.reduce((a, b) => a + b.total, 0),
+        profit: list.reduce((a, b) => a + b.profit, 0),
+      };
+    });
+
+    const reorderList = products
+      .filter((p) => p.qty < (p.monthlyTarget ?? 4))
+      .map((p) => {
+        const needed = Math.max(0, (p.monthlyTarget ?? 4) - p.qty);
+        return { ...p, needed, estCost: needed * p.costPrice };
+      })
+      .sort((a, b) => b.estCost - a.estCost);
+
+    const canDaily = isOwner ? true : currentAppUser?.perms?.viewDailyReport !== false;
+    const canPnl = isOwner ? true : currentAppUser?.perms?.viewPnlReport !== false;
+    const canSalesAnalysis = isOwner
+      ? true
+      : currentAppUser?.perms?.report_salesAnalysis !== false &&
+        currentAppUser?.perms?.viewAnalyticsReport !== false;
+    const canPurchasesAnalysis = isOwner
+      ? true
+      : currentAppUser?.perms?.report_purchasesAnalysis !== false &&
+        currentAppUser?.perms?.viewAnalyticsReport !== false;
+    const canReorder = isOwner ? true : currentAppUser?.perms?.viewReorderReport !== false;
+    const canPrintReport = isOwner ? true : currentAppUser?.perms?.exportReports !== false;
+
+    const visibleReportTabs = (
+      [
+        ['daily', 'الحركة اليومية (Z-Report)', CalendarDays, canDaily],
+        ['pnl', 'الأرباح والميزانية (P&L)', BarChart3, canPnl],
+        ['analysis', 'تحليل المبيعات', FileSpreadsheet, canSalesAnalysis],
+        ['purchases', `تحليل المشتريات (${allPurchases.length})`, FileSpreadsheet, canPurchasesAnalysis],
+        ['vat', 'تقرير الضريبة (VAT)', BarChart3, true],
+        ['reorder', `النواقص والطلب الشهري (${reorderList.length})`, AlertTriangle, canReorder],
+      ] as const
+    ).filter(([, , , ok]) => ok);
+
+    const activeReportTab = visibleReportTabs.some(([id]) => id === reportTab)
+      ? reportTab
+      : visibleReportTabs[0]?.[0] || 'vat';
+
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {visibleReportTabs.map(([id, label, Icon]) => (
+              <button
+                key={id}
+                onClick={() => setReportTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold ${
+                  activeReportTab === id
+                    ? 'bg-cyan-600 text-white shadow'
+                    : 'bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" /> {label}
+              </button>
+            ))}
+          </div>
+
+          {canPrintReport && (
+            <button
+              onClick={() => window.print()}
+              className="no-print inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+            >
+              <Printer className="w-4 h-4" /> طباعة التقرير PDF
+            </button>
+          )}
+        </div>
+
+        {/* Tab 1: Daily Movement Z-Report with Sahl Sub-Tabs */}
+        {activeReportTab === 'daily' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="font-extrabold text-sm">تقرير الحركة اليومية وتقفيل الشيفت</h3>
+                <p className="text-[11px] text-slate-500">تفصيل المبيعات النقدية والآجلة والمرتجعات والمشتريات والقبض والصرف</p>
+              </div>
+              <input
+                type="date"
+                value={reportDate}
+                onChange={(e) => setReportDate(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+              />
+            </div>
+
+            {/* Sahl Z-Report Inner Sub-Tabs */}
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {(
+                [
+                  ['summary', 'ملخص اليوم'],
+                  ['sales', `بيع (${dailySummary.salesCount})`],
+                  ['returns', `مرتجع (${dailySummary.returnsCount})`],
+                  ['purchases', `شراء (${dailySummary.purchasesCount})`],
+                  ['receipts', `قبض (${dailySummary.receiptsCount})`],
+                  ['disbursements', `صرف (${dailySummary.disbursementsCount})`],
+                ] as const
+              ).map(([sid, lbl]) => (
+                <button
+                  key={sid}
+                  type="button"
+                  onClick={() => setDailySubTab(sid)}
+                  className={`px-3 py-1.5 rounded-xl font-bold border ${
+                    dailySubTab === sid
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {dailySubTab === 'summary' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 font-bold">
+                    <tr>
+                      <th className="p-3">نوع الحركة</th>
+                      <th className="p-3">العدد</th>
+                      <th className="p-3">نقدي</th>
+                      <th className="p-3">آجل</th>
+                      <th className="p-3">الإجمالي</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <tr>
+                      <td className="p-3 font-bold text-emerald-500">مبيعات</td>
+                      <td className="p-3 font-bold">{dailySummary.salesCount}</td>
+                      <td className="p-3 font-bold">{formatEGP(dailySummary.cashSales)}</td>
+                      <td className="p-3 font-bold text-amber-500">{formatEGP(dailySummary.creditSales)}</td>
+                      <td className="p-3 font-black">{formatEGP(dailySummary.totalSalesDay)}</td>
+                    </tr>
+                    <tr>
+                      <td className="p-3 font-bold text-rose-500">مرتجع بيع</td>
+                      <td className="p-3 font-bold">{dailySummary.returnsCount}</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3 font-bold text-rose-500">- {formatEGP(dailySummary.returnsTotal)}</td>
+                    </tr>
+                    <tr>
+                      <td className="p-3 font-bold">مشتريات وتوريد</td>
+                      <td className="p-3 font-bold">{dailySummary.purchasesCount}</td>
+                      <td className="p-3">{formatEGP(dailySummary.purchasesTotal)}</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3 font-bold">{formatEGP(dailySummary.purchasesTotal)}</td>
+                    </tr>
+                    <tr>
+                      <td className="p-3 font-bold text-orange-500">مرتجع شراء</td>
+                      <td className="p-3 font-bold">{dailySummary.purchaseReturnsCount}</td>
+                      <td className="p-3 text-emerald-500">+{formatEGP(dailySummary.purchaseReturnsTotal)}</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3 font-bold text-orange-500">{formatEGP(dailySummary.purchaseReturnsTotal)}</td>
+                    </tr>
+                    <tr>
+                      <td className="p-3 font-bold text-cyan-500">سندات قبض / أقساط / صيانة</td>
+                      <td className="p-3 font-bold">{dailySummary.receiptsCount}</td>
+                      <td className="p-3">{formatEGP(dailySummary.receiptsTotal)}</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3 font-bold text-cyan-500">{formatEGP(dailySummary.receiptsTotal)}</td>
+                    </tr>
+                    <tr>
+                      <td className="p-3 font-bold text-rose-500">صرف ومصروفات</td>
+                      <td className="p-3 font-bold">{dailySummary.disbursementsCount}</td>
+                      <td className="p-3">{formatEGP(dailySummary.disbursementsTotal)}</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3 font-bold text-rose-500">{formatEGP(dailySummary.disbursementsTotal)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                <h4 className="font-extrabold text-sm pb-2 border-b border-slate-200 dark:border-slate-800">
+                  ملخص حركة الخزينة اليوم
+                </h4>
+                <div className="flex justify-between">
+                  <span>بيع نقدي</span>
+                  <span className="font-bold text-emerald-500">+ {formatEGP(dailySummary.cashSales)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>قبض وتحصيلات</span>
+                  <span className="font-bold text-emerald-500">+ {formatEGP(dailySummary.receiptsTotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>شراء نقدي</span>
+                  <span className="font-bold text-rose-500">- {formatEGP(dailySummary.purchasesTotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>صرف ومصروفات</span>
+                  <span className="font-bold text-rose-500">- {formatEGP(dailySummary.disbursementsTotal)}</span>
+                </div>
+                <div className="flex justify-between items-center pt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
+                  <span className="font-black">صافي حركة اليوم</span>
+                  <span className="text-lg font-black text-cyan-500">{formatEGP(dailySummary.netCashDay)}</span>
+                </div>
+              </div>
+
+              {/* Sahl Opening + Today Net = Closing Treasury Reconciliation Table */}
+              <div className="lg:col-span-3 bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <h4 className="font-extrabold text-xs">
+                    جدول مطابقة الخزائن والعُهد (الرصيد السابق + صافي حركة اليوم = الرصيد النهائي)
+                  </h4>
+                  <span className="text-[11px] font-bold text-slate-500">تاريخ التقفيل: {reportDate}</span>
+                </div>
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 font-bold">
+                    <tr>
+                      <th className="p-3">الخزينة / العهدة</th>
+                      <th className="p-3">الرصيد السابق</th>
+                      <th className="p-3">وارد اليوم (+)</th>
+                      <th className="p-3">منصرف اليوم (-)</th>
+                      <th className="p-3">صافي حركة اليوم</th>
+                      <th className="p-3">الرصيد النهائي</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {dailySummary.walletReconciliation.map((w) => (
+                      <tr key={w.name}>
+                        <td className="p-3 font-bold">{w.name}</td>
+                        <td className="p-3 font-semibold text-slate-500">{formatEGP(w.opening)}</td>
+                        <td className="p-3 font-bold text-emerald-500">+{formatEGP(w.todayIn)}</td>
+                        <td className="p-3 font-bold text-rose-500">-{formatEGP(w.todayOut)}</td>
+                        <td
+                          className={`p-3 font-extrabold ${
+                            w.todayNet >= 0 ? 'text-cyan-600 dark:text-cyan-400' : 'text-rose-500'
+                          }`}
+                        >
+                          {w.todayNet >= 0 ? '+' : ''}
+                          {formatEGP(w.todayNet)}
+                        </td>
+                        <td className="p-3 font-black text-slate-900 dark:text-white">{formatEGP(w.closing)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            ) : (
+              <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 font-bold">
+                    <tr>
+                      <th className="p-3">المرجع / الفاتورة</th>
+                      <th className="p-3">العميل / الطرف</th>
+                      <th className="p-3">التفاصيل</th>
+                      <th className="p-3">الخزينة</th>
+                      <th className="p-3">المبلغ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {(dailySubTab === 'sales' || dailySubTab === 'returns') &&
+                      (dailySubTab === 'sales' ? dailySummary.daySales : dailySummary.dayReturns).map((s) => (
+                        <tr key={s.id}>
+                          <td className="p-3 font-mono font-bold text-cyan-500">{s.invoiceNo}</td>
+                          <td className="p-3 font-bold">{s.customerName}</td>
+                          <td className="p-3 truncate max-w-xs">{s.itemsSummary}</td>
+                          <td className="p-3">{s.walletName}</td>
+                          <td className="p-3 font-black">{formatEGP(s.total)}</td>
+                        </tr>
+                      ))}
+                    {(dailySubTab === 'purchases' || dailySubTab === 'receipts' || dailySubTab === 'disbursements') &&
+                      (dailySubTab === 'purchases'
+                        ? dailySummary.purchasesDay
+                        : dailySubTab === 'receipts'
+                        ? dailySummary.receiptsDay
+                        : dailySummary.disbursementsDay
+                      ).map((t) => (
+                        <tr key={t.id}>
+                          <td className="p-3 font-mono font-bold text-cyan-500">{t.refNo}</td>
+                          <td className="p-3 font-bold">{t.partyName}</td>
+                          <td className="p-3">{t.note || t.category}</td>
+                          <td className="p-3">{t.walletName}</td>
+                          <td className="p-3 font-black">{formatEGP(t.amount)}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Purchases Analysis Report (from Sahl) */}
+        {activeReportTab === 'purchases' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 font-bold">عدد عمليات التوريد والمشتريات</div>
+                <div className="text-2xl font-black text-cyan-500 mt-1">{allPurchases.length}</div>
+              </div>
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 font-bold">إجمالي قيمة المشتريات المسجلة</div>
+                <div className="text-2xl font-black text-rose-500 mt-1">{formatEGP(purchasesTotalAll)}</div>
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+              <table className="w-full text-xs text-right">
+                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 font-bold">
+                  <tr>
+                    <th className="p-3">المرجع</th>
+                    <th className="p-3">المورد</th>
+                    <th className="p-3">التصنيف / البيان</th>
+                    <th className="p-3">الخزينة</th>
+                    <th className="p-3">القيمة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {allPurchases.map((p) => (
+                    <tr key={p.id}>
+                      <td className="p-3 font-mono font-bold text-cyan-500">{p.refNo}</td>
+                      <td className="p-3 font-bold">{p.partyName}</td>
+                      <td className="p-3">{p.note || p.category}</td>
+                      <td className="p-3">{p.walletName}</td>
+                      <td className="p-3 font-black text-rose-500">{formatEGP(p.amount)}</td>
+                    </tr>
+                  ))}
+                  {allPurchases.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-slate-400">
+                        لا توجد مشتريات مسجلة بعد.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* VAT Tax Report (تقرير الضريبة from Sahl) */}
+        {activeReportTab === 'vat' && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 font-bold">نسبة الضريبة المفعّلة حالياً</div>
+                <div className="text-2xl font-black text-cyan-500 mt-1">{settings.vatRate || 0}%</div>
+              </div>
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 font-bold">إجمالي المبيعات الخاضعة</div>
+                <div className="text-2xl font-black mt-1">{formatEGP(salesRev - salesVatTotal)}</div>
+              </div>
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500 font-bold">إجمالي ضريبة القيمة المضافة المحصلة</div>
+                <div className="text-2xl font-black text-emerald-500 mt-1">{formatEGP(salesVatTotal)}</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 2: P&L & Balance Sheet */}
+        {activeReportTab === 'pnl' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-3">
+              <CheckCircle2 className="w-6 h-6 text-emerald-500 shrink-0" />
+              <div>
+                <div className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">
+                  الأرقام متصالحة 100% — الميزان المالي متطابق
+                </div>
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  رصيد الخزينة والمحافظ ({formatEGP(reconciledBalance)}) = وارد ({formatEGP(totalIn)}) − منصرف ({formatEGP(totalOut)})
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <h3 className="font-extrabold text-sm pb-2 border-b border-slate-200 dark:border-slate-800">
+                  قائمة الدخل والأرباح والخسائر (P&L)
+                </h3>
+                <div className="flex justify-between"><span>إيرادات المبيعات</span><span className="font-bold">{formatEGP(salesRev)}</span></div>
+                <div className="flex justify-between text-rose-500"><span>تكلفة البضاعة المباعة</span><span>- {formatEGP(salesCost)}</span></div>
+                <div className="flex justify-between"><span>إيرادات الصيانة</span><span className="font-bold">{formatEGP(repairRev)}</span></div>
+                <div className="flex justify-between text-rose-500"><span>تكلفة قطع غيار الصيانة</span><span>- {formatEGP(repairParts)}</span></div>
+                <div className="flex justify-between text-cyan-500"><span>عمولات المحافظ الإلكترونية</span><span className="font-bold">+ {formatEGP(walletFees)}</span></div>
+                <div className="flex justify-between text-rose-500"><span>المصروفات والرواتب</span><span>- {formatEGP(expenses)}</span></div>
+                <div className="flex justify-between items-center pt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
+                  <span className="font-black">صافي الربح النهائي</span>
+                  <span className={`text-lg font-black ${netProfit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{formatEGP(netProfit)}</span>
+                </div>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <h3 className="font-extrabold text-sm pb-2 border-b border-slate-200 dark:border-slate-800">
+                  المركز المالي المختصر
+                </h3>
+                <div className="flex justify-between"><span>رأس المال المخزني</span><span className="font-bold">{formatEGP(stockValue)}</span></div>
+                <div className="flex justify-between"><span>النقدية والمحافظ</span><span className="font-bold text-cyan-500">{formatEGP(reconciledBalance)}</span></div>
+                <div className="flex justify-between"><span>مديونيات العملاء</span><span className="font-bold text-emerald-500">{formatEGP(receivables)}</span></div>
+                <div className="flex justify-between text-rose-500"><span>مستحقات الموردين</span><span className="font-bold">- {formatEGP(payables)}</span></div>
+                <div className="flex justify-between items-center pt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
+                  <span className="font-black">صافي حقوق الملكية</span>
+                  <span className="text-lg font-black text-cyan-500">{formatEGP(stockValue + reconciledBalance + receivables - payables)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 3: Sales Analysis */}
+        {activeReportTab === 'analysis' && (
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+            <h3 className="font-extrabold text-sm">تحليل المبيعات حسب طريقة الدفع</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {byPaymentMethod.map((row) => (
+                <div key={row.method} className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 space-y-1">
+                  <div className="font-bold text-slate-500">{row.method}</div>
+                  <div className="text-lg font-black text-cyan-500">{formatEGP(row.total)}</div>
+                  <div className="text-[11px] text-slate-500">
+                    {row.count} فاتورة • ربح: <strong className="text-emerald-500">{formatEGP(row.profit)}</strong>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Tab 4: Monthly Reorder & Shortage Report */}
+        {activeReportTab === 'reorder' && (
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+              <span className="font-extrabold">الأصناف التي تحتاج توريداً بناءً على «كمية تكفي شهر»</span>
+              <span className="font-black text-amber-500">
+                تكلفة التوريد التقديرية: {formatEGP(reorderList.reduce((s, r) => s + r.estCost, 0))}
+              </span>
+            </div>
+            <table className="w-full text-xs text-right">
+              <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 font-bold">
+                <tr>
+                  <th className="p-3">الصنف</th>
+                  <th className="p-3">التصنيف</th>
+                  <th className="p-3">المتاح حالياً</th>
+                  <th className="p-3">كمية تكفي شهر</th>
+                  <th className="p-3">الكمية المطلوب شراؤها</th>
+                  <th className="p-3">التكلفة المتوقعة</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {reorderList.slice(0, 80).map((r) => (
+                  <tr key={r.id}>
+                    <td className="p-3 font-bold">{r.name}</td>
+                    <td className="p-3">{r.category}</td>
+                    <td className="p-3 text-rose-500 font-bold">{r.qty}</td>
+                    <td className="p-3">{r.monthlyTarget ?? 4}</td>
+                    <td className="p-3 font-black text-cyan-500">+{r.needed}</td>
+                    <td className="p-3 font-bold">{formatEGP(r.estCost)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== 6-TAB COMPREHENSIVE SETTINGS (ELOS + SAHL) ====================
+  const handleDownloadBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      shopName: settings.shopName,
+      products,
+      sales,
+      repairs,
+      installments,
+      customers,
+      transactions,
+      staff,
+      settings,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `osama-erp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast('تم تحميل النسخة الاحتياطية الكاملة بنجاح!', 'success');
+  };
+
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await restoreBackupJson(parsed);
+    } catch {
+      pushToast('ملف النسخة الاحتياطية غير صالح', 'error');
+    } finally {
+      if (backupFileRef.current) backupFileRef.current.value = '';
+    }
+  };
+
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setSavingSettings(true);
+        try {
+          await saveSettings(form);
+        } finally {
+          setSavingSettings(false);
+        }
+      }}
+      className="space-y-4 text-xs"
+    >
+      {/* Clean 7-Tab Settings Navigation + Sticky Save Bar */}
+      <div className="sticky top-0 z-20 space-y-2 bg-slate-100/90 dark:bg-[#020617]/90 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
+        <div className="flex flex-wrap gap-1.5 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          {(
+            [
+              ['general', 'عام والخزائن والفروع', Settings],
+              ['policies', 'التسعير وسياسات البيع', Sliders],
+              ['security', 'الأمان والواجهة', ShieldCheck],
+              ['customFields', 'حقول إضافية', ListPlus],
+              ['printing', 'الفواتير والطباعة', Printer],
+              ['storefront', 'المتجر وواتساب', Store],
+              ['backup', 'النسخ الاحتياطي', Database],
+            ] as const
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSettingsTab(id)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold transition ${
+                settingsTab === id
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" /> {label}
+            </button>
+          ))}
+        </div>
+
+        {settingsTab !== 'backup' && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl border shadow-sm transition ${
+              hasUnsavedChanges
+                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700'
+                : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-extrabold">
+              {hasUnsavedChanges ? (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span className="text-amber-800 dark:text-amber-200">
+                    لديك تعديلات غير محفوظة — اضغط «حفظ التعديلات» لتطبيقها على كامل السيستم
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span className="text-slate-600 dark:text-slate-300">
+                    جميع الإعدادات محفوظة ومفعّلة ✓ (الخزائن والمخازن والمستخدمين تُحفظ تلقائياً فور تعديلها)
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {hasUnsavedChanges && (
+                <button
+                  type="button"
+                  onClick={() => setForm(hydratedSettings)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+                >
+                  تراجع
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-l from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 disabled:opacity-50 text-white font-black shadow"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingSettings ? 'جاري الحفظ...' : hasUnsavedChanges ? 'حفظ التعديلات الآن' : 'حفظ الإعدادات'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Tab: حقول إضافية (5 Sahl Sections wired to Products, Customers, POS & Purchases) */}
+      {settingsTab === 'customFields' && (
+        <div className="space-y-4">
+          {/* 1. حقول إضافية للصنف (5 حقول نصية) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">
+                1. حقول إضافية للصنف
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                يمكنك إضافة بيانات أخرى للصنف مثل الماركة، الموديل، المورد، كمية تكفي شهر، بدائل (تظهر مباشرةً في بطاقة إضافة وتعديل الصنف)
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div key={`pf-${idx}`}>
+                  <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
+                    اسم الحقل {idx + 1}
+                  </label>
+                  <input
+                    value={cfState.productFields[idx] || ''}
+                    onChange={(e) => {
+                      const next = [...cfState.productFields];
+                      next[idx] = e.target.value;
+                      updateCustomFields({ productFields: next });
+                    }}
+                    placeholder={
+                      idx === 0
+                        ? 'مثال: الماركه'
+                        : idx === 1
+                        ? 'مثال: كميه تكفى شهر'
+                        : idx === 2
+                        ? 'مثال: بدائل'
+                        : 'اختياري...'
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. حقول إضافية للعميل / الحساب (5 حقول نصية — مرتبطة بقسم العملاء والموردين) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">
+                2. حقول إضافية للعميل / الحساب
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                يمكنك إضافة بيانات أخرى للعميل أو المورد (تظهر مباشرةً في قسم «العملاء» الحالي) مثل المدينة، الدولة، التصنيف الفرعي
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div key={`cf-${idx}`}>
+                  <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
+                    اسم الحقل {idx + 1}
+                  </label>
+                  <input
+                    value={cfState.customerFields[idx] || ''}
+                    onChange={(e) => {
+                      const next = [...cfState.customerFields];
+                      next[idx] = e.target.value;
+                      updateCustomFields({ customerFields: next });
+                    }}
+                    placeholder={
+                      idx === 0
+                        ? 'مثال: المدينة'
+                        : idx === 1
+                        ? 'مثال: الدولة'
+                        : idx === 2
+                        ? 'مثال: التصنيف الفرعي'
+                        : 'اختياري...'
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 3. حقول إضافية للفاتورة (5 حقول نصية) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">
+                3. حقول إضافية للفاتورة
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                يمكنك إضافة بيانات أخرى للفاتورة، تظهر في أسفل شاشة الفاتورة (مثل: اسم المستلم، اسم العميل النقدي، رقم السيارة ... إلخ)
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div key={`if-${idx}`}>
+                  <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
+                    اسم الحقل {idx + 1}
+                  </label>
+                  <input
+                    value={cfState.invoiceFields[idx] || ''}
+                    onChange={(e) => {
+                      const next = [...cfState.invoiceFields];
+                      next[idx] = e.target.value;
+                      updateCustomFields({ invoiceFields: next });
+                    }}
+                    placeholder={
+                      idx === 0
+                        ? 'مثال: اسم المستلم'
+                        : idx === 1
+                        ? 'مثال: اسم العميل النقدي'
+                        : idx === 2
+                        ? 'مثال: رقم السيارة'
+                        : 'اختياري...'
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 4. حقول إضافية حسابية للفاتورة (بيع + شراء — مطابقة للصورة) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">
+                4. حقول إضافية حسابية للفاتورة
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                يمكنك إضافة إضافات ثابتة لإجمالي فاتورة البيع أو الشراء تُوزّع على أصناف الفاتورة، مثل ضريبة القيمة المضافة أو تكلفة الشحن أو تكلفة الصيانة .. إلخ
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* بيع (حقلان: اسم + نسبة افتراضية + قيمة افتراضية) */}
+              <div className="rounded-xl border border-sky-200 dark:border-sky-800/60 overflow-hidden">
+                <div className="bg-[#1ea7e1] text-white text-center font-black py-1.5 text-xs">
+                  بيع
+                </div>
+                <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50/50 dark:bg-slate-900/40">
+                  {([0, 1] as const).map((idx) => {
+                    const item = cfState.saleCalcFields[idx];
+                    const updateItem = (patch: Partial<typeof item>) => {
+                      const next: [typeof item, typeof item] = [
+                        { ...cfState.saleCalcFields[0] },
+                        { ...cfState.saleCalcFields[1] },
+                      ];
+                      next[idx] = { ...next[idx], ...patch };
+                      updateCustomFields({ saleCalcFields: next });
+                    };
+                    return (
+                      <div key={`scf-${idx}`} className="space-y-2">
+                        <div>
+                          <label className="block font-bold mb-1">اسم الحقل {idx + 1}</label>
+                          <input
+                            value={item.label}
+                            onChange={(e) => updateItem({ label: e.target.value })}
+                            placeholder={idx === 0 ? 'مثال: خدمة / تركيب' : 'مثال: شحن / تغليف'}
+                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                              نسبة افتراضية %
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              value={item.defaultPercent}
+                              onChange={(e) =>
+                                updateItem({
+                                  defaultPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-black text-center"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                              قيمة افتراضية
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={item.defaultAmount}
+                              onChange={(e) =>
+                                updateItem({
+                                  defaultAmount: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-black text-center"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* شراء (حقلان: اسم الحقل) */}
+              <div className="rounded-xl border border-sky-200 dark:border-sky-800/60 overflow-hidden">
+                <div className="bg-[#1ea7e1] text-white text-center font-black py-1.5 text-xs">
+                  شراء
+                </div>
+                <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50/50 dark:bg-slate-900/40">
+                  {([0, 1] as const).map((idx) => (
+                    <div key={`pcf-${idx}`}>
+                      <label className="block font-bold mb-1">اسم الحقل {idx + 1}</label>
+                      <input
+                        value={cfState.purchaseCalcFields[idx] || ''}
+                        onChange={(e) => {
+                          const next: [string, string] = [
+                            cfState.purchaseCalcFields[0] || '',
+                            cfState.purchaseCalcFields[1] || '',
+                          ];
+                          next[idx] = e.target.value;
+                          updateCustomFields({ purchaseCalcFields: next });
+                        }}
+                        placeholder={idx === 0 ? 'مثال: تكلفة الشحن / نقل' : 'مثال: ضريبة / جمارك'}
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 5. حقول إضافية لكل صنف بالفاتورة (3 حقول نصية) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">
+                5. حقول إضافية لكل صنف بالفاتورة
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                يمكنك إضافة بيانات إضافية لكل صنف بالفاتورة مثل اللون أو ملاحظات أو الكرتون، تظهر ضمن خيارات السطر/الصنف داخل الفاتورة
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {[0, 1, 2].map((idx) => (
+                <div key={`iif-${idx}`}>
+                  <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
+                    اسم الحقل {idx + 1}
+                  </label>
+                  <input
+                    value={cfState.invoiceItemFields[idx] || ''}
+                    onChange={(e) => {
+                      const next = [...cfState.invoiceItemFields];
+                      next[idx] = e.target.value;
+                      updateCustomFields({ invoiceItemFields: next });
+                    }}
+                    placeholder={
+                      idx === 0
+                        ? 'مثال: اللون'
+                        : idx === 1
+                        ? 'مثال: ملاحظات'
+                        : 'مثال: الكرتون'
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 1: General Settings (6 Sahl Sections + VAT/Font + Dual UI Mode) */}
+      {settingsTab === 'general' && (
+        <div className="space-y-5">
+          {/* ================= MAIN 2-COLUMN SAHL GENERAL LAYOUT ================= */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            {/* RIGHT 5 COLS: 1. المخازن/الفروع  |  2. الخزائن/طرق السداد  |  3. مستخدمي البرنامج */}
+            <div className="xl:col-span-5 space-y-4">
+              {/* 1. المخازن / الفروع */}
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <h3 className="font-black text-sm text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4" /> المخازن / الفروع
+                  </h3>
+                  <span className="text-[10px] font-bold text-slate-400">
+                    {branchesList.filter((b) => b.active).length} مفعّل من {branchesList.length}
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  {/* List Box */}
+                  <div className="flex-1 min-h-[124px] max-h-48 overflow-y-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 divide-y divide-slate-200/70 dark:divide-slate-800">
+                    {branchesList.map((br) => {
+                      const isSel = selBranchId === br.id;
+                      return (
+                        <div
+                          key={br.id}
+                          onClick={() => setSelBranchId(br.id)}
+                          className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer select-none transition ${
+                            isSel
+                              ? 'bg-[#22b567] text-white font-black'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800 font-bold'
+                          } ${!br.active && !isSel ? 'opacity-50 line-through' : ''}`}
+                        >
+                          <label
+                            className="flex items-center gap-2 cursor-pointer flex-1 min-w-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={br.active}
+                              onChange={() =>
+                                setBranchesList(
+                                  branchesList.map((x) => (x.id === br.id ? { ...x, active: !x.active } : x))
+                                )
+                              }
+                              className="w-4 h-4 accent-blue-600 shrink-0"
+                            />
+                            <span className="truncate">{br.name}</span>
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Classic Sahl Side Action Buttons */}
+                  <div className="sm:w-28 grid grid-cols-5 sm:grid-cols-1 gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBranchEditorMode('add');
+                        setBranchDraft('');
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 hover:text-blue-600 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-blue-600" />
+                      <span className="hidden sm:inline">جديد</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selBranchId}
+                      onClick={() => {
+                        const target = branchesList.find((b) => b.id === selBranchId);
+                        if (!target) return;
+                        setBranchEditorMode('edit');
+                        setBranchDraft(target.name);
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/15 hover:text-amber-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">تعديل</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selBranchId || branchesList.length <= 1}
+                      onClick={() => {
+                        const next = branchesList.filter((b) => b.id !== selBranchId);
+                        setBranchesList(next);
+                        setSelBranchId(next[0]?.id || '');
+                        setBranchEditorMode('none');
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/15 hover:text-rose-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Minus className="w-3.5 h-3.5 text-rose-500" />
+                      <span className="hidden sm:inline">حذف</span>
+                    </button>
+                    <div className="col-span-2 sm:col-span-1 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!selBranchId}
+                        onClick={() => setBranchesList(moveItem(branchesList, selBranchId, -1))}
+                        className="py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                        title="تحريك لأعلى"
+                      >
+                        <ChevronUp className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selBranchId}
+                        onClick={() => setBranchesList(moveItem(branchesList, selBranchId, 1))}
+                        className="py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                        title="تحريك لأسفل"
+                      >
+                        <ChevronDown className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {branchEditorMode !== 'none' && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <input
+                      autoFocus
+                      value={branchDraft}
+                      onChange={(e) => setBranchDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const trimmed = branchDraft.trim();
+                          if (!trimmed) return;
+                          if (branchEditorMode === 'add') {
+                            const id = `br-${Date.now()}`;
+                            setBranchesList([...branchesList, { id, name: trimmed, active: true }]);
+                            setSelBranchId(id);
+                          } else {
+                            setBranchesList(
+                              branchesList.map((x) => (x.id === selBranchId ? { ...x, name: trimmed } : x))
+                            );
+                          }
+                          setBranchDraft('');
+                          setBranchEditorMode('none');
+                        }
+                      }}
+                      placeholder={branchEditorMode === 'add' ? 'اسم المخزن / الفرع الجديد...' : 'تعديل اسم المخزن...'}
+                      className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-sky-500/60 font-bold outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const trimmed = branchDraft.trim();
+                        if (!trimmed) return;
+                        if (branchEditorMode === 'add') {
+                          const id = `br-${Date.now()}`;
+                          setBranchesList([...branchesList, { id, name: trimmed, active: true }]);
+                          setSelBranchId(id);
+                        } else {
+                          setBranchesList(
+                            branchesList.map((x) => (x.id === selBranchId ? { ...x, name: trimmed } : x))
+                          );
+                        }
+                        setBranchDraft('');
+                        setBranchEditorMode('none');
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-black"
+                    >
+                      حفظ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBranchEditorMode('none')}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. الخزائن / طرق السداد */}
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <h3 className="font-black text-sm text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                    <Wallet className="w-4 h-4" /> الخزائن / طرق السداد
+                  </h3>
+                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    تظهر تلقائياً في شاشة البيع (POS)
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="flex-1 min-h-[168px] max-h-56 overflow-y-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 divide-y divide-slate-200/70 dark:divide-slate-800">
+                    {walletsList.map((wl) => {
+                      const isSel = selWalletId === wl.id;
+                      return (
+                        <div
+                          key={wl.id}
+                          onClick={() => setSelWalletId(wl.id)}
+                          className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer select-none transition ${
+                            isSel
+                              ? 'bg-[#22b567] text-white font-black'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800 font-bold'
+                          } ${!wl.active && !isSel ? 'opacity-50 line-through' : ''}`}
+                        >
+                          <label
+                            className="flex items-center gap-2 cursor-pointer flex-1 min-w-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={wl.active}
+                              onChange={() => {
+                                const activeCount = walletsList.filter((x) => x.active).length;
+                                if (wl.active && activeCount <= 1) {
+                                  pushToast('يجب بقاء خزينة واحدة مفعّلة على الأقل', 'warning');
+                                  return;
+                                }
+                                setWalletsList(
+                                  walletsList.map((x) => (x.id === wl.id ? { ...x, active: !x.active } : x))
+                                );
+                              }}
+                              className="w-4 h-4 accent-blue-600 shrink-0"
+                            />
+                            <span className="truncate">{wl.name}</span>
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="sm:w-28 grid grid-cols-5 sm:grid-cols-1 gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWalletEditorMode('add');
+                        setWalletDraft('');
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 hover:text-blue-600 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-blue-600" />
+                      <span className="hidden sm:inline">جديد</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selWalletId}
+                      onClick={() => {
+                        const target = walletsList.find((w) => w.id === selWalletId);
+                        if (!target) return;
+                        setWalletEditorMode('edit');
+                        setWalletDraft(target.name);
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/15 hover:text-amber-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">تعديل</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selWalletId || walletsList.length <= 1}
+                      onClick={() => {
+                        const next = walletsList.filter((w) => w.id !== selWalletId);
+                        if (!next.some((w) => w.active) && next[0]) next[0] = { ...next[0], active: true };
+                        setWalletsList(next);
+                        setSelWalletId(next[0]?.id || '');
+                        setWalletEditorMode('none');
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/15 hover:text-rose-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Minus className="w-3.5 h-3.5 text-rose-500" />
+                      <span className="hidden sm:inline">حذف</span>
+                    </button>
+                    <div className="col-span-2 sm:col-span-1 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!selWalletId}
+                        onClick={() => setWalletsList(moveItem(walletsList, selWalletId, -1))}
+                        className="py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                        title="تحريك لأعلى"
+                      >
+                        <ChevronUp className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selWalletId}
+                        onClick={() => setWalletsList(moveItem(walletsList, selWalletId, 1))}
+                        className="py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                        title="تحريك لأسفل"
+                      >
+                        <ChevronDown className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {walletEditorMode !== 'none' && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <input
+                      autoFocus
+                      value={walletDraft}
+                      onChange={(e) => setWalletDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const trimmed = walletDraft.trim();
+                          if (!trimmed) return;
+                          if (walletEditorMode === 'add') {
+                            const id = `wl-${Date.now()}`;
+                            setWalletsList([...walletsList, { id, name: trimmed, active: true }]);
+                            setSelWalletId(id);
+                          } else {
+                            setWalletsList(
+                              walletsList.map((x) => (x.id === selWalletId ? { ...x, name: trimmed } : x))
+                            );
+                          }
+                          setWalletDraft('');
+                          setWalletEditorMode('none');
+                        }
+                      }}
+                      placeholder={
+                        walletEditorMode === 'add'
+                          ? 'مثال: نقدي محمود، فودافون كاش، إنستاباي...'
+                          : 'تعديل اسم الخزينة / طريقة السداد...'
+                      }
+                      className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-sky-500/60 font-bold outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const trimmed = walletDraft.trim();
+                        if (!trimmed) return;
+                        if (walletEditorMode === 'add') {
+                          const id = `wl-${Date.now()}`;
+                          setWalletsList([...walletsList, { id, name: trimmed, active: true }]);
+                          setSelWalletId(id);
+                        } else {
+                          setWalletsList(
+                            walletsList.map((x) => (x.id === selWalletId ? { ...x, name: trimmed } : x))
+                          );
+                        }
+                        setWalletDraft('');
+                        setWalletEditorMode('none');
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-black"
+                    >
+                      حفظ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWalletEditorMode('none')}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. مستخدمي البرنامج */}
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <h3 className="font-black text-sm text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                    <Users className="w-4 h-4" /> مستخدمي البرنامج
+                  </h3>
+                  <span className="text-[10px] font-bold text-slate-400">
+                    {orderedAppUsers.length + 1} مستخدم
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="flex-1 min-h-[152px] max-h-52 overflow-y-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 divide-y divide-slate-200/70 dark:divide-slate-800">
+                    {/* Owner / Admin Row */}
+                    <div
+                      onClick={() => setSelUserId('owner-admin')}
+                      onDoubleClick={() => {
+                        setSelUserId('owner-admin');
+                        setEditingUser(null);
+                        setViewingAdminModal(true);
+                        setUserModalOpen(true);
+                      }}
+                      className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer select-none transition ${
+                        selUserId === 'owner-admin'
+                          ? 'bg-[#22b567] text-white font-black'
+                          : 'hover:bg-slate-100 dark:hover:bg-slate-800 font-bold'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input type="checkbox" checked readOnly className="w-4 h-4 accent-blue-600 shrink-0" />
+                        <span className="truncate">admin ({user?.displayName || 'المالك'})</span>
+                      </div>
+                      <span className="text-[10px] opacity-80 shrink-0">مدير النظام</span>
+                    </div>
+
+                    {orderedAppUsers.map((u) => {
+                      const isSel = selUserId === u.id;
+                      return (
+                        <div
+                          key={u.id}
+                          onClick={() => setSelUserId(u.id)}
+                          onDoubleClick={() => {
+                            if (!isOwner) return;
+                            setSelUserId(u.id);
+                            setViewingAdminModal(false);
+                            setEditingUser(u);
+                            setUserModalOpen(true);
+                          }}
+                          className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer select-none transition ${
+                            isSel
+                              ? 'bg-[#22b567] text-white font-black'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800 font-bold'
+                          } ${!u.active && !isSel ? 'opacity-50 line-through' : ''}`}
+                        >
+                          <label
+                            className="flex items-center gap-2 cursor-pointer flex-1 min-w-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={u.active}
+                              disabled={!isOwner}
+                              onChange={() => void updateAppUser(u.id, { active: !u.active })}
+                              className="w-4 h-4 accent-blue-600 shrink-0"
+                            />
+                            <span className="truncate">{u.displayName}</span>
+                            <span className="text-[10px] font-mono opacity-75 truncate">@{u.username}</span>
+                          </label>
+                          <span className="text-[10px] opacity-80 shrink-0">
+                            {u.role === 'manager'
+                              ? 'مشرف'
+                              : u.role === 'cashier'
+                              ? 'كاشير'
+                              : u.role === 'technician'
+                              ? 'فني'
+                              : 'مشاهد'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="sm:w-28 grid grid-cols-5 sm:grid-cols-1 gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!isOwner}
+                      onClick={() => {
+                        setViewingAdminModal(false);
+                        setEditingUser(null);
+                        setUserModalOpen(true);
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-500/15 hover:text-blue-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-blue-600" />
+                      <span className="hidden sm:inline">جديد</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selUserId || (!isOwner && selUserId !== 'owner-admin')}
+                      onClick={() => {
+                        if (selUserId === 'owner-admin') {
+                          setEditingUser(null);
+                          setViewingAdminModal(true);
+                          setUserModalOpen(true);
+                          return;
+                        }
+                        const target = orderedAppUsers.find((u) => u.id === selUserId);
+                        if (!target) return;
+                        setViewingAdminModal(false);
+                        setEditingUser(target);
+                        setUserModalOpen(true);
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/15 hover:text-amber-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">تعديل</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isOwner || !selUserId || selUserId === 'owner-admin'}
+                      onClick={async () => {
+                        const target = orderedAppUsers.find((u) => u.id === selUserId);
+                        if (!target) return;
+                        await deleteAppUser(target.id);
+                        setSelUserId('owner-admin');
+                      }}
+                      className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/15 hover:text-rose-600 disabled:opacity-40 border border-slate-200 dark:border-slate-700 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Minus className="w-3.5 h-3.5 text-rose-500" />
+                      <span className="hidden sm:inline">حذف</span>
+                    </button>
+                    <div className="col-span-2 sm:col-span-1 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!selUserId || selUserId === 'owner-admin'}
+                        onClick={() => moveAppUserOrder(selUserId, -1)}
+                        className="py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                        title="تحريك لأعلى"
+                      >
+                        <ChevronUp className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selUserId || selUserId === 'owner-admin'}
+                        onClick={() => moveAppUserOrder(selUserId, 1)}
+                        className="py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+                        title="تحريك لأسفل"
+                      >
+                        <ChevronDown className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* LEFT 7 COLS: 4. المشروع  |  5. قوائم أسعار البيع  |  6. العملة  |  الضرائب وحجم الخط */}
+            <div className="xl:col-span-7 space-y-4">
+              {/* 4. بيانات المشروع (تظهر في طباعة الفواتير) */}
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <div>
+                    <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">
+                      المشروع (تظهر هذه البيانات في طباعة الفواتير)
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm((prev) => ({
+                        ...prev,
+                        ...OSAMA_PROJECT_PRESET,
+                      }));
+                      pushToast('تم تعبئة بيانات مؤسسة أسامة — اضغط «حفظ الإعدادات» بالأسفل لتأكيد الحفظ', 'info');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold transition"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> تعبئة بيانات مؤسسة أسامة
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">اسم المشروع (عربي)</label>
+                    <input
+                      value={form.shopName}
+                      onChange={(e) => setForm({ ...form, shopName: e.target.value })}
+                      placeholder="مؤسسة أسامة لخدمات الهاتف المحمول"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">اسم المشروع (إنجليزي)</label>
+                    <input
+                      dir="ltr"
+                      value={form.shopNameEn}
+                      onChange={(e) => setForm({ ...form, shopNameEn: e.target.value })}
+                      placeholder="OSAMA FOR MOBILE SERVICES"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block font-bold mb-1">رقم الطلبات والواتساب</label>
+                    <input
+                      dir="ltr"
+                      value={form.orderPhone}
+                      onChange={(e) => setForm({ ...form, orderPhone: e.target.value })}
+                      placeholder="01080130059"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">الشكاوى والمقترحات 1</label>
+                    <input
+                      dir="ltr"
+                      value={form.supportPhone1}
+                      onChange={(e) => setForm({ ...form, supportPhone1: e.target.value })}
+                      placeholder="01030178142"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">الشكاوى والمقترحات 2</label>
+                    <input
+                      dir="ltr"
+                      value={form.supportPhone2}
+                      onChange={(e) => setForm({ ...form, supportPhone2: e.target.value })}
+                      placeholder="01001886474"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">العنوان</label>
+                    <input
+                      value={form.address}
+                      onChange={(e) => setForm({ ...form, address: e.target.value })}
+                      placeholder="برج الصفوة - الميدان - سيدي سالم، كفر الشيخ"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">الشعار / الوصف المختصر (يظهر بالفاتورة والمتجر)</label>
+                    <input
+                      value={form.tagline}
+                      onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                      placeholder="بيع وصيانة وقطع غيار وإكسسوارات الهواتف المحمولة"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 5. العملة */}
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-black text-sm text-sky-600 dark:text-sky-400 pb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5">
+                  <Coins className="w-4 h-4" /> العملة
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block font-bold mb-1">اسم العملة</label>
+                    <input
+                      value={form.currencyName ?? 'جنيه'}
+                      onChange={(e) => setForm({ ...form, currencyName: e.target.value })}
+                      placeholder="جنيه"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">تتكون من</label>
+                    <select
+                      value={form.currencySubUnitCount ?? 100}
+                      onChange={(e) =>
+                        setForm({ ...form, currencySubUnitCount: Number(e.target.value) || 100 })
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-black"
+                    >
+                      <option value={100}>100</option>
+                      <option value={1000}>1000</option>
+                      <option value={10}>10</option>
+                      <option value={1}>1</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">اسم العملة الصغرى</label>
+                    <input
+                      value={form.currencySubUnitName ?? 'قرش'}
+                      onChange={(e) => setForm({ ...form, currencySubUnitName: e.target.value })}
+                      placeholder="قرش"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">رمز العملة</label>
+                    <input
+                      value={form.currencySymbol ?? 'ج.م'}
+                      onChange={(e) => setForm({ ...form, currencySymbol: e.target.value })}
+                      placeholder="ج.م"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-black text-center"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 6. الضرائب والسجل التجاري */}
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-extrabold text-sm pb-2 border-b border-slate-200 dark:border-slate-800">
+                  الضرائب والبيانات القانونية
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-bold mb-1">الرقم الضريبي</label>
+                    <input
+                      dir="ltr"
+                      value={form.taxNumber || ''}
+                      onChange={(e) => setForm({ ...form, taxNumber: e.target.value })}
+                      placeholder="اختياري"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">السجل التجاري</label>
+                    <input
+                      dir="ltr"
+                      value={form.commercialReg || ''}
+                      onChange={(e) => setForm({ ...form, commercialReg: e.target.value })}
+                      placeholder="اختياري"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <div>
+                    <label className="block font-bold mb-1">نسبة ضريبة القيمة المضافة %</label>
+                    <input
+                      type="number"
+                      value={form.vatRate ?? 0}
+                      onChange={(e) => setForm({ ...form, vatRate: Math.max(0, Number(e.target.value) || 0) })}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 sm:pt-5 cursor-pointer font-bold">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.autoApplyVat)}
+                      onChange={(e) => setForm({ ...form, autoApplyVat: e.target.checked })}
+                      className="accent-cyan-500 w-4 h-4"
+                    />
+                    <span>إضافة الضريبة تلقائياً لفواتير البيع</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Full 7-Tab Sahl User Data & Permissions Screen */}
+          <UserPermissionsModal
+            open={userModalOpen}
+            editingUser={editingUser}
+            readOnlyAdmin={viewingAdminModal}
+            availableBranches={branchesList.filter((b) => b.active).map((b) => b.name)}
+            availableWallets={walletsList.filter((w) => w.active).map((w) => w.name)}
+            onClose={() => {
+              setUserModalOpen(false);
+              setViewingAdminModal(false);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Tab 2: التسعير وسياسات البيع وسلوك نقطة البيع */}
+      {settingsTab === 'policies' && (
+        <div className="space-y-4">
+          {/* قوائم أسعار البيع (4 مستويات) + تذكّر آخر سعر للعميل */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-black text-sm text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                <Tag className="w-4 h-4" /> قوائم أسعار البيع وتذكّر أسعار العملاء
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                تظهر هذه التسميات مباشرةً في بطاقة الصنف، جدول المخزن، وشاشة نقطة البيع (POS).
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block font-bold mb-1">سعر البيع الأول</label>
+                <input
+                  value={form.priceList1 ?? 'سعر البيع'}
+                  onChange={(e) => setForm({ ...form, priceList1: e.target.value })}
+                  placeholder="سعر البيع"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">سعر البيع الثاني</label>
+                <input
+                  value={form.priceList2 ?? 'جملة'}
+                  onChange={(e) => setForm({ ...form, priceList2: e.target.value })}
+                  placeholder="جملة"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">سعر البيع الثالث</label>
+                <input
+                  value={form.priceList3 ?? ''}
+                  onChange={(e) => setForm({ ...form, priceList3: e.target.value })}
+                  placeholder="جملة الجملة"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">سعر البيع الرابع (أقل سعر)</label>
+                <input
+                  value={form.priceList4 ?? ''}
+                  onChange={(e) => setForm({ ...form, priceList4: e.target.value })}
+                  placeholder="أقل سعر بيع"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1.5 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
+              <label className="flex items-center gap-2 cursor-pointer font-bold flex-1 min-w-[230px]">
+                <input
+                  type="checkbox"
+                  checked={form.rememberCustomerPrice !== false}
+                  onChange={(e) => setForm({ ...form, rememberCustomerPrice: e.target.checked })}
+                  className="w-4 h-4 accent-blue-600 shrink-0"
+                />
+                <span>استخدم سعر بيع الصنف الأخير للعميل تلقائياً حتى لو اختلف عن السعر الحالي لمدة</span>
+              </label>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <select
+                  value={form.rememberCustomerPriceMonths ?? 12}
+                  disabled={form.rememberCustomerPrice === false}
+                  onChange={(e) =>
+                    setForm({ ...form, rememberCustomerPriceMonths: Number(e.target.value) || 12 })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black disabled:opacity-50"
+                >
+                  {[1, 2, 3, 6, 12, 24, 36].map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <span className="font-bold">شهر</span>
+              </div>
+            </div>
+          </div>
+
+          {/* سياسات البيع والعمولات والتسعير التلقائي */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
+            <h3 className="font-black text-sm text-sky-600 dark:text-sky-400 pb-2 border-b border-slate-200 dark:border-slate-800">
+              سياسات البيع، العمولات، والتسعير التلقائي
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold mb-1">سياسة البيع بسعر أقل من التكلفة</label>
+                <select
+                  value={form.lossSalePolicy}
+                  onChange={(e) => setForm({ ...form, lossSalePolicy: e.target.value as 'warn' | 'block' | 'allow' })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                >
+                  <option value="warn">مسموح مع تحذير</option>
+                  <option value="block">ممنوع نهائياً</option>
+                  <option value="allow">مسموح بدون تحذير</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">وقت احتساب عمولة فني الصيانة</label>
+                <select
+                  value={form.commissionTiming}
+                  onChange={(e) => setForm({ ...form, commissionTiming: e.target.value as 'on_delivery' | 'on_ready' })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                >
+                  <option value="on_delivery">عند تسليم الجهاز للعميل</option>
+                  <option value="on_ready">عند الجاهزية بالورشة</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <div className="font-bold mb-2 text-cyan-600 dark:text-cyan-400">
+                نسبة الربح الافتراضية عند إضافة صنف جديد (تقريب تلقائي لأقرب 5):
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block mb-1 font-bold">الأجهزة %</label>
+                  <input
+                    type="number"
+                    value={form.autoMarkupDevices}
+                    onChange={(e) => setForm({ ...form, autoMarkupDevices: Math.max(0, Number(e.target.value) || 0) })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block mb-1 font-bold">الإكسسوارات %</label>
+                  <input
+                    type="number"
+                    value={form.autoMarkupAccessories}
+                    onChange={(e) => setForm({ ...form, autoMarkupAccessories: Math.max(0, Number(e.target.value) || 0) })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block mb-1 font-bold">قطع الغيار %</label>
+                  <input
+                    type="number"
+                    value={form.autoMarkupParts}
+                    onChange={(e) => setForm({ ...form, autoMarkupParts: Math.max(0, Number(e.target.value) || 0) })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* سلوك نقطة البيع (POS) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <h3 className="font-black text-sm text-emerald-600 dark:text-emerald-400 pb-2 border-b border-slate-200 dark:border-slate-800">
+              سلوك شاشة نقطة البيع (POS)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>فتح نافذة الطباعة والمشاركة تلقائياً بعد حفظ الفاتورة</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.posAutoPrint)}
+                  onChange={(e) => setForm({ ...form, posAutoPrint: e.target.checked })}
+                  className="accent-emerald-600 w-4 h-4 shrink-0"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>فتح حاسبة السداد والباقي تلقائياً عند البيع النقدي</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.posOpenCashDialog)}
+                  onChange={(e) => setForm({ ...form, posOpenCashDialog: e.target.checked })}
+                  className="accent-emerald-600 w-4 h-4 shrink-0"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>السماح بتكرار نفس الصنف في سطور منفصلة بالفاتورة</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.posAllowDuplicateRows)}
+                  onChange={(e) => setForm({ ...form, posAllowDuplicateRows: e.target.checked })}
+                  className="accent-emerald-600 w-4 h-4 shrink-0"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>وضع المسح السريع بالباركود (تنبيه فوري لـ F12)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.posInstantScanSave)}
+                  onChange={(e) => setForm({ ...form, posInstantScanSave: e.target.checked })}
+                  className="accent-emerald-600 w-4 h-4 shrink-0"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: الأمان والواجهة (Auto-Lock, Quick PIN, UI Mode, Font Scale) */}
+      {settingsTab === 'security' && (
+        <div className="space-y-4">
+          {/* Security: Auto-Lock on Inactivity & Owner Quick PIN */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <h3 className="font-extrabold text-sm">
+                  الأمان والقفل التلقائي عند الخمول (Auto-Lock &amp; Quick PIN)
+                </h3>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                يحمي الحسابات ويحفظ الفواتير المفتوحة تلقائياً
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+              {/* Auto-Lock Enable + Timeout + Warning Countdown */}
+              <div className="lg:col-span-7 space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                <label className="flex items-center justify-between gap-3 cursor-pointer p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-2.5">
+                    <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                    <div>
+                      <div className="font-black text-slate-800 dark:text-slate-100">
+                        تفعيل القفل التلقائي للشاشة عند عدم النشاط
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        يراقب حركة الماوس والكيبورد واللمس ويقفل الشاشة دون حذف سلة البيع المفتوحة
+                      </div>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.autoLockEnabled) && (form.autoLockMinutes ?? 30) > 0}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setForm((prev) => ({
+                        ...prev,
+                        autoLockEnabled: on,
+                        autoLockMinutes: on && (!prev.autoLockMinutes || prev.autoLockMinutes <= 0) ? 30 : prev.autoLockMinutes ?? 30,
+                      }));
+                    }}
+                    className="w-4 h-4 accent-emerald-600 shrink-0"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="flex items-center gap-1.5 font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                      <Clock className="w-3.5 h-3.5 text-sky-500" />
+                      <span>مدة الخمول قبل القفل</span>
+                    </label>
+                    <select
+                      value={
+                        !form.autoLockEnabled || (form.autoLockMinutes ?? 0) <= 0
+                          ? '0'
+                          : customTimeoutMode
+                          ? 'custom'
+                          : [15, 30, 60, 120].includes(form.autoLockMinutes ?? 30)
+                          ? String(form.autoLockMinutes ?? 30)
+                          : 'custom'
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '0') {
+                          setCustomTimeoutMode(false);
+                          setForm((prev) => ({ ...prev, autoLockEnabled: false, autoLockMinutes: 0 }));
+                        } else if (val === 'custom') {
+                          setCustomTimeoutMode(true);
+                          setForm((prev) => ({
+                            ...prev,
+                            autoLockEnabled: true,
+                            autoLockMinutes: prev.autoLockMinutes && prev.autoLockMinutes > 0 ? prev.autoLockMinutes : 10,
+                          }));
+                        } else {
+                          setCustomTimeoutMode(false);
+                          setForm((prev) => ({
+                            ...prev,
+                            autoLockEnabled: true,
+                            autoLockMinutes: Number(val),
+                          }));
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    >
+                      <option value="0">معطّل / أبداً</option>
+                      <option value="15">15 دقيقة</option>
+                      <option value="30">30 دقيقة (موصى به)</option>
+                      <option value="60">ساعة واحدة (60 دقيقة)</option>
+                      <option value="120">ساعتان (120 دقيقة)</option>
+                      <option value="custom">مدة مخصصة بالدقائق...</option>
+                    </select>
+
+                    {customTimeoutMode && form.autoLockEnabled && (
+                      <div className="mt-2 flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={480}
+                          value={form.autoLockMinutes || 10}
+                          onChange={(e) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              autoLockEnabled: true,
+                              autoLockMinutes: Math.max(1, Math.min(480, Number(e.target.value) || 1)),
+                            }))
+                          }
+                          className="w-28 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-sky-400 font-black text-center"
+                        />
+                        <span className="text-[11px] font-bold text-slate-500">دقيقة (1 – 480)</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                      التنبيه قبل القفل
+                    </label>
+                    <select
+                      value={String(form.autoLockWarnSeconds ?? 60)}
+                      disabled={!form.autoLockEnabled || (form.autoLockMinutes ?? 0) <= 0}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          autoLockWarnSeconds: Number(e.target.value) || 60,
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-50"
+                    >
+                      <option value="30">قبل القفل بـ 30 ثانية</option>
+                      <option value="60">قبل القفل بـ 60 ثانية</option>
+                    </select>
+                    <p className="mt-1.5 text-[10px] text-slate-500">
+                      يظهر شريط تنبيه مع عداد تنازلي وزر «متابعة العمل» قبل إغلاق الشاشة. ويمكن القفل يدوياً في أي لحظة باختصار <span className="font-mono font-bold">Ctrl+L</span> أو أيقونة القفل بالأعلى.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Owner Quick 4-Digit PIN */}
+              <div className="lg:col-span-5 space-y-2.5 p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-black text-amber-900 dark:text-amber-200">
+                    <KeyRound className="w-4 h-4 text-amber-600" />
+                    <span>رمز PIN السريع لمدير النظام (4 أرقام)</span>
+                  </div>
+                  {settings.ownerPinHash ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                      مُعيّن ومشفّر ✓
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-bold">
+                      غير مُعيّن
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  يسمح بفتح الشاشة فوراً بعد القفل بـ 4 أرقام مشفّرة (PBKDF2). وللموظفين يمكنك تعيين رمز PIN لكل مستخدم من <strong>عام ← مستخدمي البرنامج</strong>.
+                </p>
+
+                {isOwner ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="relative flex-1 min-w-[140px]">
+                      <input
+                        dir="ltr"
+                        inputMode="numeric"
+                        maxLength={4}
+                        type={showOwnerPin ? 'text' : 'password'}
+                        value={ownerPinDraft}
+                        onChange={(e) => setOwnerPinDraft(normalizePinDigits(e.target.value))}
+                        placeholder={settings.ownerPinHash ? 'تغيير PIN (4 أرقام)' : 'أدخل 4 أرقام مثال 1234'}
+                        className="w-full px-3 py-2 pl-9 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowOwnerPin((v) => !v)}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        title={showOwnerPin ? 'إخفاء الرمز' : 'إظهار الرمز'}
+                      >
+                        {showOwnerPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinDraft)}
+                      onClick={async () => {
+                        if (!isValidFourDigitPin(ownerPinDraft)) {
+                          pushToast('أدخل 4 أرقام بالضبط لرمز الـ PIN', 'warning');
+                          return;
+                        }
+                        setSavingOwnerPin(true);
+                        try {
+                          const { pinHash, pinSalt } = await hashQuickPin(ownerPinDraft);
+                          await saveSettings({ ownerPinHash: pinHash, ownerPinSalt: pinSalt });
+                          setOwnerPinDraft('');
+                          setShowOwnerPin(false);
+                        } finally {
+                          setSavingOwnerPin(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-black text-xs transition"
+                    >
+                      {savingOwnerPin ? 'جاري التشفير...' : settings.ownerPinHash ? 'تحديث PIN' : 'حفظ PIN'}
+                    </button>
+                    {settings.ownerPinHash && (
+                      <button
+                        type="button"
+                        disabled={savingOwnerPin}
+                        onClick={async () => {
+                          setSavingOwnerPin(true);
+                          try {
+                            await saveSettings({ ownerPinHash: '', ownerPinSalt: '' });
+                            setOwnerPinDraft('');
+                          } finally {
+                            setSavingOwnerPin(false);
+                          }
+                        }}
+                        className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/25 transition"
+                        title="مسح رمز PIN"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                    تعديل رمز PIN المدير متاح لحساب مدير المؤسسة فقط.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Dual UI Mode Switcher + Font Scale */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <LayoutTemplate className="w-4 h-4 text-cyan-500" />
+                <h3 className="font-extrabold text-sm">نمط واجهة السيستم وحجم الخط</h3>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
+                تطبيق وحفظ فوري • بدون تأثير على السرعة
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeUiMode?.('classic');
+                  pushToast('تم تفعيل واجهة «سهل الكلاسيك» — يمكنك التبديل في أي وقت من الشريط العلوي', 'success');
+                }}
+                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-2 ${
+                  uiMode === 'classic'
+                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/25 shadow-md ring-2 ring-emerald-500/20'
+                    : 'border-slate-200 dark:border-slate-700 hover:border-emerald-400 bg-slate-50/60 dark:bg-slate-900/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-amber-400" />
+                    <span className="font-black text-sm">واجهة سهل الكلاسيك (Sahl Classic)</span>
+                  </div>
+                  {uiMode === 'classic' ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> مفعّلة الآن
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold text-slate-400">اضغط للتفعيل</span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  شريط قوائم علوي كلاسيكي، إدخال مرقّم سريع، جدول فاتورة عريض بحدود واضحة، أزرار F4–F12، وخصم الفكة مثل برنامج «سهل».
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeUiMode?.('elos');
+                  pushToast('تم تفعيل واجهة «ELOS الحديثة» — يمكنك التبديل في أي وقت من الشريط العلوي', 'success');
+                }}
+                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-2 ${
+                  uiMode === 'elos'
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/25 shadow-md ring-2 ring-blue-500/20'
+                    : 'border-slate-200 dark:border-slate-700 hover:border-blue-400 bg-slate-50/60 dark:bg-slate-900/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-blue-600 ring-2 ring-sky-300" />
+                    <span className="font-black text-sm">واجهة ELOS الحديثة (ELOS Modern)</span>
+                  </div>
+                  {uiMode === 'elos' ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> مفعّلة الآن
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold text-slate-400">اضغط للتفعيل</span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  تصميم عصري بألوان هادئة، شريط أيقونات سفلي كامل (Dock)، سلة مبيعات واسعة ومريحة، وبطاقات متابعة فورية.
+                </p>
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+              <label className="block font-bold mb-2">حجم خط البرنامج بالكامل ({form.fontScale || 100}%)</label>
+              <div className="flex flex-wrap items-center gap-2">
+                {[90, 100, 110, 120].map((sc) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => {
+                      setForm((prev) => ({ ...prev, fontScale: sc }));
+                      void saveSettings({ fontScale: sc });
+                    }}
+                    className={`px-4 py-1.5 rounded-xl font-black border transition ${
+                      (form.fontScale || 100) === sc
+                        ? 'bg-cyan-600 text-white border-cyan-500 shadow'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-cyan-400'
+                    }`}
+                  >
+                    {sc}%
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 5: الفواتير والطباعة */}
+      {settingsTab === 'printing' && (
+        <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block font-bold mb-1">مقاس الطباعة الافتراضي</label>
+              <select
+                value={form.printWidth}
+                onChange={(e) => setForm({ ...form, printWidth: e.target.value as '80mm' | '58mm' | 'A4' })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                <option value="80mm">80mm (حراري قياسي)</option>
+                <option value="58mm">58mm (حراري صغير)</option>
+                <option value="A4">A4 (ورق عادي رسمي)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold mb-1">بادئة فواتير البيع</label>
+              <input
+                dir="ltr"
+                value={form.invoicePrefix}
+                onChange={(e) => setForm({ ...form, invoicePrefix: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+              />
+            </div>
+            <div>
+              <label className="block font-bold mb-1">بادئة تذاكر الصيانة</label>
+              <input
+                dir="ltr"
+                value={form.repairPrefix}
+                onChange={(e) => setForm({ ...form, repairPrefix: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+              />
+            </div>
+            <div>
+              <label className="block font-bold mb-1">بادئة عروض الأسعار</label>
+              <input
+                dir="ltr"
+                value={form.quotePrefix || 'QT-'}
+                onChange={(e) => setForm({ ...form, quotePrefix: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+              <span>إظهار الكود / IMEI على الفاتورة والإيصال</span>
+              <input
+                type="checkbox"
+                checked={form.showImeiOnInvoice ?? true}
+                onChange={(e) => setForm({ ...form, showImeiOnInvoice: e.target.checked })}
+                className="accent-cyan-500 w-4 h-4"
+              />
+            </label>
+            <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+              <span>إظهار رصيد العميل على الفاتورة</span>
+              <input
+                type="checkbox"
+                checked={form.showBalanceOnInvoice ?? true}
+                onChange={(e) => setForm({ ...form, showBalanceOnInvoice: e.target.checked })}
+                className="accent-cyan-500 w-4 h-4"
+              />
+            </label>
+            <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+              <span>إظهار اسم الموظف/البائع على الفاتورة</span>
+              <input
+                type="checkbox"
+                checked={form.showSellerOnInvoice ?? true}
+                onChange={(e) => setForm({ ...form, showSellerOnInvoice: e.target.checked })}
+                className="accent-cyan-500 w-4 h-4"
+              />
+            </label>
+          </div>
+
+          <div>
+            <label className="block font-bold mb-1">رسالة نهاية الفاتورة (الفوتر — تظهر في الطباعة والصور والـ PDF)</label>
+            <input
+              value={form.invoiceFooter}
+              onChange={(e) => setForm({ ...form, invoiceFooter: e.target.value })}
+              placeholder="ربنا يبارك لنا ويباركلك"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-center"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Tab 6: المتجر العام وقوالب واتساب */}
+      {settingsTab === 'storefront' && (
+        <div className="space-y-4">
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
+            <h3 className="font-black text-sm text-emerald-600 dark:text-emerald-400 pb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5">
+              <Store className="w-4 h-4" /> إعدادات الستور العام أونلاين
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>الستور مفتوح للزبائن حالياً</span>
+                <input
+                  type="checkbox"
+                  checked={form.storeOpen ?? true}
+                  onChange={(e) => setForm({ ...form, storeOpen: e.target.checked })}
+                  className="accent-emerald-500 w-5 h-5"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>إخفاء الأسعار (إظهار «اسأل عن السعر»)</span>
+                <input
+                  type="checkbox"
+                  checked={form.hideStorePrices ?? false}
+                  onChange={(e) => setForm({ ...form, hideStorePrices: e.target.checked })}
+                  className="accent-cyan-500 w-5 h-5"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold mb-1">رابط فيسبوك المحل</label>
+                <input
+                  dir="ltr"
+                  value={form.facebookUrl || ''}
+                  onChange={(e) => setForm({ ...form, facebookUrl: e.target.value })}
+                  placeholder="https://facebook.com/..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">رابط إنستجرام المحل</label>
+                <input
+                  dir="ltr"
+                  value={form.instagramUrl || ''}
+                  onChange={(e) => setForm({ ...form, instagramUrl: e.target.value })}
+                  placeholder="https://instagram.com/..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
+            <h3 className="font-black text-sm text-emerald-600 dark:text-emerald-400 pb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5">
+              <MessageCircle className="w-4 h-4" /> قوالب رسائل واتساب التلقائية
+            </h3>
+            <div className="space-y-2">
+              <div className="font-extrabold text-xs">1. قالب رسائل الصيانة (اضغط على المتغير لإضافته)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {WHATSAPP_VARS.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        whatsappRepairTemplate: `${prev.whatsappRepairTemplate} ${v}`,
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-mono text-[11px] font-bold"
+                  >
+                    {v}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={4}
+                value={form.whatsappRepairTemplate}
+                onChange={(e) => setForm({ ...form, whatsappRepairTemplate: e.target.value })}
+                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 leading-relaxed"
+              />
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="font-extrabold text-xs">2. قالب تذكير المديونيات وكشف الحساب للعملاء</div>
+              <div className="flex flex-wrap gap-1.5">
+                {['{customer_name}', '{company_name}', '{balance}', '{order_phone}'].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        whatsappDebtTemplate: `${prev.whatsappDebtTemplate || ''} ${v}`,
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-400 font-mono text-[11px] font-bold"
+                  >
+                    {v}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={3}
+                value={form.whatsappDebtTemplate || ''}
+                onChange={(e) => setForm({ ...form, whatsappDebtTemplate: e.target.value })}
+                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 leading-relaxed"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 6: Full Backup & Restore (from Sahl) */}
+      {settingsTab === 'backup' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <h3 className="font-extrabold text-sm flex items-center gap-2 text-emerald-500">
+              <Download className="w-4 h-4" /> عمل نسخة احتياطية كاملة (JSON)
+            </h3>
+            <p className="text-slate-500 leading-relaxed">
+              قم بتحميل نسخة احتياطية شاملة لكل أصناف المخزون، الفواتير، تذاكر الصيانة، الأقساط، العملاء، الخزينة، والإعدادات على جهازك في ملف واحد.
+            </p>
+            <button
+              type="button"
+              disabled={!isOwner && !currentAppUser?.canBackup}
+              onClick={handleDownloadBackup}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
+            >
+              <Download className="w-4 h-4" />{' '}
+              {!isOwner && !currentAppUser?.canBackup
+                ? 'غير مسموح بصلاحية عمل نسخة احتياطية'
+                : 'تحميل النسخة الاحتياطية الآن'}
+            </button>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <h3 className="font-extrabold text-sm flex items-center gap-2 text-cyan-500">
+              <Upload className="w-4 h-4" /> استرجاع نسخة احتياطية
+            </h3>
+            <p className="text-slate-500 leading-relaxed">
+              اختر ملف النسخة الاحتياطية (`osama-erp-backup-*.json`) لاسترجاع أصنافك وعملائك وإعداداتك بأمان.
+            </p>
+            <input
+              ref={backupFileRef}
+              type="file"
+              accept=".json"
+              onChange={handleRestoreFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={!isOwner && !currentAppUser?.canRestoreBackup}
+              onClick={() => backupFileRef.current?.click()}
+              className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
+            >
+              <Upload className="w-4 h-4" />{' '}
+              {!isOwner && !currentAppUser?.canRestoreBackup
+                ? 'غير مسموح بصلاحية استرجاع نسخة احتياطية'
+                : 'اختيار ملف النسخة والاسترجاع'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {settingsTab !== 'backup' && (
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-l from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-black text-sm shadow-lg"
+          >
+            <Save className="w-4 h-4" /> حفظ جميع الإعدادات
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}

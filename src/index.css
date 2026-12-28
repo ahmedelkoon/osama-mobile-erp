@@ -1,0 +1,83 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.35);
+    border-radius: 9999px;
+  }
+
+  html[data-ui-mode="classic"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(22, 163, 74, 0.7);
+  }
+
+  html[data-ui-mode="elos"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(37, 99, 235, 0.65);
+  }
+
+  /* Sahl Classic crisp desktop feel */
+  html[data-ui-mode="classic"] body {
+    background-color: #eef2f5;
+  }
+  html[data-ui-mode="classic"].dark body {
+    background-color: #070d19;
+  }
+
+  /* ELOS Modern airy soft surface */
+  html[data-ui-mode="elos"] body {
+    background-color: #f4f7fb;
+  }
+  html[data-ui-mode="elos"].dark body {
+    background-color: #070d19;
+  }
+}
+
+/* Smooth momentum scrolling for horizontal strips & tables on phones */
+.overflow-x-auto,
+.overflow-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Make html5-qrcode camera preview fill rounded frame cleanly */
+[id^="barcode-reader-"] video {
+  width: 100% !important;
+  height: auto !important;
+  border-radius: 0.75rem;
+  object-fit: cover;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

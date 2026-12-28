@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "integrated-correlate-6tpdm",
+    "production": "integrated-correlate-6tpdm"
+  }
+}

@@ -1,0 +1,583 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  CalendarClock,
+  CreditCard,
+  Package,
+  Plus,
+  ShoppingCart,
+  Store,
+  TrendingUp,
+  Users,
+  Wallet,
+  Wrench,
+} from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { useStore } from '../context/StoreContext';
+import { formatEGP } from '../utils/format';
+import type { NavSection } from '../types';
+import type { SalesSubTab } from './SalesAndTreasuryPage';
+
+export function DashboardPage({
+  onNavigate,
+  onOpenSalesTab,
+}: {
+  onNavigate: (s: NavSection) => void;
+  onOpenSalesTab?: (sub: SalesSubTab) => void;
+}) {
+  const { products, sales, repairs, customers, transactions, installments } = useStore();
+  const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'all'>('month');
+
+  const filteredSales = useMemo(() => {
+    const now = Date.now();
+    const msMap = {
+      today: 24 * 3600 * 1000,
+      week: 7 * 24 * 3600 * 1000,
+      month: 30 * 24 * 3600 * 1000,
+      all: Infinity,
+    };
+    return sales.filter((s) => {
+      if (s.status !== 'completed') return false;
+      if (period === 'all') return true;
+      const t = new Date(s.createdAt).getTime();
+      return now - t <= msMap[period];
+    });
+  }, [sales, period]);
+
+  const totalSales = filteredSales.reduce((s, x) => s + x.total, 0);
+  const totalProfit = filteredSales.reduce((s, x) => s + x.profit, 0);
+  const marginPct = totalSales > 0 ? Math.round((totalProfit / totalSales) * 1000) / 10 : 0;
+
+  const treasuryIn = transactions
+    .filter((t) => t.direction === 'in')
+    .reduce((s, t) => s + t.amount + t.fee, 0);
+  const treasuryOut = transactions
+    .filter((t) => t.direction === 'out')
+    .reduce((s, t) => s + t.amount, 0);
+  const treasuryBalance = treasuryIn - treasuryOut;
+
+  const debtors = customers.filter((c) => c.kind === 'customer' && c.balance > 0);
+  const totalDebts = debtors.reduce((s, c) => s + c.balance, 0);
+  const highDebtors = debtors.filter((c) => c.balance >= 5000);
+
+  const outOfStock = products.filter((p) => p.qty === 0);
+  const lowStock = products.filter((p) => p.qty > 0 && p.qty <= p.minQty);
+  const stockCapital = products.reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
+
+  const repairsReceived = repairs.filter((r) => r.status === 'received' || r.status === 'diagnosing').length;
+  const repairsReady = repairs.filter((r) => r.status === 'ready').length;
+  const repairsInProgress = repairs.filter((r) => r.status === 'repairing' || r.status === 'waiting_approval').length;
+
+  const activeInstallments = installments.filter((i) => i.status !== 'completed');
+
+  const chartSeries = useMemo(() => {
+    const days = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'اليوم'];
+    const baseSales = totalSales || 15200;
+    const baseProfit = totalProfit || 3450;
+    return days.map((name, idx) => ({
+      name,
+      مبيعات: Math.round((baseSales / 7) * (0.65 + ((idx * 17) % 10) * 0.08)),
+      أرباح: Math.round((baseProfit / 7) * (0.65 + ((idx * 13) % 10) * 0.08)),
+    }));
+  }, [totalSales, totalProfit]);
+
+  const warehouseMix = useMemo(() => {
+    const map = [
+      {
+        name: 'الأجهزة',
+        value: products.filter((p) => p.warehouse === 'devices').reduce((s, p) => s + p.qty * p.costPrice, 0),
+        color: '#06b6d4',
+      },
+      {
+        name: 'قطع الغيار',
+        value: products.filter((p) => p.warehouse === 'parts').reduce((s, p) => s + p.qty * p.costPrice, 0),
+        color: '#8b5cf6',
+      },
+      {
+        name: 'الإكسسوارات',
+        value: products.filter((p) => p.warehouse === 'accessories').reduce((s, p) => s + p.qty * p.costPrice, 0),
+        color: '#10b981',
+      },
+    ].filter((x) => x.value > 0);
+    return map.length ? map : [{ name: 'المخزون', value: 1, color: '#06b6d4' }];
+  }, [products]);
+
+  return (
+    <div className="space-y-4 lg:space-y-6">
+      {/* ================= MOBILE QUICK-ACTION LAUNCHER (< md) ================= */}
+      <div className="md:hidden space-y-3">
+        {/* Compact Period Strip */}
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+          {(
+            [
+              ['today', 'اليوم'],
+              ['week', 'الأسبوع'],
+              ['month', 'الشهر'],
+              ['all', 'الكل'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setPeriod(id)}
+              className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                period === id ? 'bg-cyan-600 text-white' : 'text-slate-500'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Big Thumb-Friendly 2x2 Action Tiles */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            onClick={() => onNavigate('pos')}
+            className="p-3.5 rounded-2xl bg-gradient-to-l from-emerald-600 to-teal-600 text-white flex items-center gap-3 shadow-lg shadow-emerald-500/20 active:scale-[0.98] transition"
+          >
+            <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+              <ShoppingCart className="w-5 h-5" />
+            </div>
+            <div className="text-right">
+              <div className="text-xs font-black">بيع سريع</div>
+              <div className="text-[10px] text-emerald-100">نقطة البيع POS</div>
+            </div>
+          </button>
+
+          <button
+            onClick={() => onNavigate('repairs')}
+            className="p-3.5 rounded-2xl bg-gradient-to-l from-cyan-600 to-sky-600 text-white flex items-center gap-3 shadow-lg shadow-cyan-500/20 active:scale-[0.98] transition"
+          >
+            <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+              <Wrench className="w-5 h-5" />
+            </div>
+            <div className="text-right">
+              <div className="text-xs font-black">استلام صيانة</div>
+              <div className="text-[10px] text-cyan-100">{repairsReady} جاهز للتسليم</div>
+            </div>
+          </button>
+
+          <button
+            onClick={() => onNavigate('transfers')}
+            className="p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 flex items-center gap-2.5 active:scale-[0.98] transition"
+          >
+            <div className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-500 flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
+            </div>
+            <div className="text-right">
+              <div className="text-xs font-extrabold">التحويلات والخزينة</div>
+              <div className="text-[10px] text-slate-500">فودافون كاش ومصروف</div>
+            </div>
+          </button>
+
+          <button
+            onClick={() => onNavigate('storefront')}
+            className="p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 flex items-center gap-2.5 active:scale-[0.98] transition"
+          >
+            <div className="w-9 h-9 rounded-xl bg-violet-500/15 text-violet-500 flex items-center justify-center shrink-0">
+              <Store className="w-4 h-4" />
+            </div>
+            <div className="text-right">
+              <div className="text-xs font-extrabold">ستور المحل</div>
+              <div className="text-[10px] text-slate-500">عرض للزبائن أونلاين</div>
+            </div>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            onClick={() => (onOpenSalesTab ? onOpenSalesTab('sales_return') : onNavigate('sales'))}
+            className="py-2.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] font-extrabold text-center active:scale-[0.98]"
+          >
+            مرتجع بيع
+          </button>
+          <button
+            onClick={() => (onOpenSalesTab ? onOpenSalesTab('purchases') : onNavigate('sales'))}
+            className="py-2.5 px-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[11px] font-extrabold text-center active:scale-[0.98]"
+          >
+            شراء وتوريد
+          </button>
+          <button
+            onClick={() => (onOpenSalesTab ? onOpenSalesTab('purchase_return') : onNavigate('sales'))}
+            className="py-2.5 px-2 rounded-xl bg-orange-500/15 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-[11px] font-extrabold text-center active:scale-[0.98]"
+          >
+            مرتجع شراء
+          </button>
+        </div>
+      </div>
+
+      {/* ================= DESKTOP HEADER ROW (md+) ================= */}
+      <div className="hidden md:flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+          {(
+            [
+              ['today', 'اليوم'],
+              ['week', 'الأسبوع'],
+              ['month', 'الشهر'],
+              ['all', 'الكل'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setPeriod(id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                period === id
+                  ? 'bg-cyan-600 text-white shadow-sm'
+                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => onNavigate('pos')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-500/20"
+          >
+            <ShoppingCart className="w-4 h-4" /> بيع جديد (POS)
+          </button>
+          <button
+            onClick={() => (onOpenSalesTab ? onOpenSalesTab('sales_return') : onNavigate('sales'))}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-extrabold"
+          >
+            مرتجع بيع
+          </button>
+          <button
+            onClick={() => (onOpenSalesTab ? onOpenSalesTab('purchases') : onNavigate('sales'))}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-extrabold"
+          >
+            شراء وتوريد
+          </button>
+          <button
+            onClick={() => (onOpenSalesTab ? onOpenSalesTab('purchase_return') : onNavigate('sales'))}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-xs font-extrabold"
+          >
+            مرتجع شراء
+          </button>
+          <button
+            onClick={() => onNavigate('repairs')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/20"
+          >
+            <Wrench className="w-4 h-4" /> استلام صيانة
+          </button>
+          <button
+            onClick={() => onNavigate('installments')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#0f172a] hover:border-cyan-500/50 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+          >
+            <CalendarClock className="w-4 h-4 text-violet-500" /> عقد تقسيط
+          </button>
+          <button
+            onClick={() => onNavigate('inventory')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#0f172a] hover:border-cyan-500/50 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+          >
+            <Plus className="w-4 h-4 text-cyan-500" /> إضافة / استيراد Excel
+          </button>
+        </div>
+      </div>
+
+      {/* ================= KPI GRID (2x2 compact on Mobile, 4 cols on Desktop) ================= */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 lg:gap-4">
+        <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
+          <div className="flex items-center justify-between mb-2 lg:mb-3">
+            <span className="text-[11px] lg:text-xs font-bold text-slate-500">المبيعات</span>
+            <div className="p-1.5 lg:p-2 rounded-xl bg-cyan-500/10 text-cyan-500">
+              <ShoppingCart className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+            </div>
+          </div>
+          <div className="text-base lg:text-2xl font-black text-slate-900 dark:text-white truncate">
+            {formatEGP(totalSales)}
+          </div>
+          <div className="mt-1.5 text-[10px] lg:text-[11px] text-slate-500 flex items-center gap-1.5">
+            <span>{filteredSales.length} فاتورة</span>
+            <span>•</span>
+            <span className="text-emerald-500 font-bold">{marginPct}%</span>
+          </div>
+        </div>
+
+        <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
+          <div className="flex items-center justify-between mb-2 lg:mb-3">
+            <span className="text-[11px] lg:text-xs font-bold text-slate-500">صافي الربح</span>
+            <div className="p-1.5 lg:p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
+              <TrendingUp className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+            </div>
+          </div>
+          <div className="text-base lg:text-2xl font-black text-emerald-600 dark:text-emerald-400 truncate">
+            {formatEGP(totalProfit)}
+          </div>
+          <div className="mt-1.5 text-[10px] lg:text-[11px] text-slate-500 truncate">
+            مخزون: <strong className="text-slate-700 dark:text-slate-300">{formatEGP(stockCapital)}</strong>
+          </div>
+        </div>
+
+        <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
+          <div className="flex items-center justify-between mb-2 lg:mb-3">
+            <span className="text-[11px] lg:text-xs font-bold text-slate-500">الخزينة والمحافظ</span>
+            <div className="p-1.5 lg:p-2 rounded-xl bg-sky-500/10 text-sky-500">
+              <Wallet className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+            </div>
+          </div>
+          <div className="text-base lg:text-2xl font-black text-slate-900 dark:text-white truncate">
+            {formatEGP(treasuryBalance)}
+          </div>
+          <div className="mt-1.5 text-[10px] lg:text-[11px] flex items-center gap-2 truncate">
+            <span className="inline-flex items-center text-emerald-500 font-bold">
+              <ArrowDownLeft className="w-3 h-3" /> {formatEGP(treasuryIn)}
+            </span>
+            <span className="hidden sm:inline-flex items-center text-rose-500 font-bold">
+              <ArrowUpRight className="w-3 h-3" /> {formatEGP(treasuryOut)}
+            </span>
+          </div>
+        </div>
+
+        <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
+          <div className="flex items-center justify-between mb-2 lg:mb-3">
+            <span className="text-[11px] lg:text-xs font-bold text-slate-500">المديونيات</span>
+            <div className="p-1.5 lg:p-2 rounded-xl bg-amber-500/10 text-amber-500">
+              <CreditCard className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+            </div>
+          </div>
+          <div className="text-base lg:text-2xl font-black text-amber-600 dark:text-amber-400 truncate">
+            {formatEGP(totalDebts)}
+          </div>
+          <div className="mt-1.5 text-[10px] lg:text-[11px] text-slate-500 truncate">
+            {debtors.length} عميل • {activeInstallments.length} قسط
+          </div>
+        </div>
+      </div>
+
+      {/* Smart Alerts Panel */}
+      <div className="p-4 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 space-y-2.5 lg:space-y-3">
+        <div className="flex items-center gap-2 font-extrabold text-xs lg:text-sm">
+          <AlertTriangle className="w-4 h-4 text-amber-500" />
+          <span>التنبيهات السريعة</span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 lg:gap-3">
+          <button
+            onClick={() => onNavigate('customers')}
+            className="text-right flex items-center justify-between gap-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/15 transition"
+          >
+            <div>
+              <div className="text-xs font-extrabold text-rose-600 dark:text-rose-400">
+                مديونيات عالية ({highDebtors.length})
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                عملاء بمديونية 5,000 ج.م فأكثر
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold shrink-0">
+              عرض
+            </span>
+          </button>
+
+          <button
+            onClick={() => onNavigate('inventory')}
+            className="text-right flex items-center justify-between gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 hover:bg-amber-500/15 transition"
+          >
+            <div>
+              <div className="text-xs font-extrabold text-amber-600 dark:text-amber-400">
+                نواقص المخزون ({outOfStock.length + lowStock.length})
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                {outOfStock.length} نفد • {lowStock.length} كمية قليلة
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[10px] font-bold shrink-0">
+              توريد
+            </span>
+          </button>
+
+          <button
+            onClick={() => onNavigate('repairs')}
+            className="text-right flex items-center justify-between gap-3 p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 hover:bg-cyan-500/15 transition"
+          >
+            <div>
+              <div className="text-xs font-extrabold text-cyan-600 dark:text-cyan-400">
+                مركز الصيانة ({repairs.length})
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                {repairsReceived} وارد • {repairsInProgress} قيد العمل • {repairsReady} جاهز
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-cyan-600 text-white text-[10px] font-bold shrink-0">
+              إدارة
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Charts Row (Compact on mobile, Full 3-col on desktop) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 p-4 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90">
+          <div className="flex items-center justify-between mb-3 lg:mb-4">
+            <h2 className="font-extrabold text-xs lg:text-sm">اتجاه المبيعات والأرباح</h2>
+            <span className="text-[11px] text-slate-500">الأداء الأسبوعي</span>
+          </div>
+          <div className="h-48 lg:h-64" dir="ltr">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartSeries}>
+                <defs>
+                  <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
+                  </linearGradient>
+                  <linearGradient id="profitGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <XAxis dataKey="name" stroke="#64748b" fontSize={10} />
+                <YAxis stroke="#64748b" fontSize={10} width={42} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#1e293b',
+                    borderRadius: '12px',
+                    color: '#f8fafc',
+                    fontSize: '12px',
+                  }}
+                />
+                <Area type="monotone" dataKey="مبيعات" stroke="#06b6d4" strokeWidth={2.5} fill="url(#salesGrad)" />
+                <Area type="monotone" dataKey="أرباح" stroke="#10b981" strokeWidth={2.5} fill="url(#profitGrad)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="hidden md:flex p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 flex-col">
+          <div className="flex items-center justify-between mb-2">
+            <h2 className="font-extrabold text-sm">توزيع قيمة المخزون</h2>
+            <Package className="w-4 h-4 text-cyan-500" />
+          </div>
+          <div className="h-52 flex-1" dir="ltr">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={warehouseMix}
+                  dataKey="value"
+                  nameKey="name"
+                  innerRadius={52}
+                  outerRadius={78}
+                  paddingAngle={4}
+                >
+                  {warehouseMix.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  formatter={(v: number) => formatEGP(v)}
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#1e293b',
+                    borderRadius: '12px',
+                    color: '#f8fafc',
+                    fontSize: '12px',
+                  }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="space-y-1.5 mt-2">
+            {warehouseMix.map((w) => (
+              <div key={w.name} className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-2 font-semibold">
+                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: w.color }} />
+                  {w.name}
+                </span>
+                <span className="font-bold text-slate-600 dark:text-slate-300">{formatEGP(w.value)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Summary Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="p-4 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-extrabold text-xs lg:text-sm flex items-center gap-2">
+              <Wrench className="w-4 h-4 text-cyan-500" /> أحدث تذاكر الصيانة
+            </h3>
+            <button onClick={() => onNavigate('repairs')} className="text-xs font-bold text-cyan-500">
+              عرض الكل
+            </button>
+          </div>
+          <div className="space-y-2">
+            {repairs.slice(0, 4).map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold truncate">
+                    {r.deviceBrand} {r.deviceModel} <span className="text-slate-400 font-mono">({r.ticketNo})</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {r.customerName} • {r.technician || 'غير محدد'}
+                  </div>
+                </div>
+                <span className="font-extrabold text-cyan-600 dark:text-cyan-400 shrink-0 mr-2">
+                  {formatEGP(r.finalCost || r.estimatedCost)}
+                </span>
+              </div>
+            ))}
+            {repairs.length === 0 && (
+              <div className="text-center py-6 text-xs text-slate-400">لا توجد تذاكر صيانة حالياً</div>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-extrabold text-xs lg:text-sm flex items-center gap-2">
+              <Users className="w-4 h-4 text-emerald-500" /> أكبر المديونيات
+            </h3>
+            <button onClick={() => onNavigate('customers')} className="text-xs font-bold text-cyan-500">
+              إدارة العملاء
+            </button>
+          </div>
+          <div className="space-y-2">
+            {debtors
+              .slice()
+              .sort((a, b) => b.balance - a.balance)
+              .slice(0, 4)
+              .map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold flex items-center gap-1.5 truncate">
+                      <span className="truncate">{c.name}</span>
+                      {c.blacklisted && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-500 text-[10px] shrink-0">
+                          بلاك ليست
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500">{c.phone || 'بدون رقم'}</div>
+                  </div>
+                  <span className="font-extrabold text-rose-500 shrink-0 mr-2">{formatEGP(c.balance)}</span>
+                </div>
+              ))}
+            {debtors.length === 0 && (
+              <div className="text-center py-6 text-xs text-slate-400">لا توجد مديونيات مستحقة</div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

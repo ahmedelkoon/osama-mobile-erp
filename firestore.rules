@@ -1,0 +1,812 @@
+rules_version = '2';
+
+// Assumed Data Model (multi-user workspace + customer-safe public storefront):
+// - products/{productId}: private inventory scoped to ownerId (optional minPrice)
+// - sales/{saleId}: private invoices, quotes, returns scoped to ownerId
+// - repairs/{repairId}: private maintenance tickets scoped to ownerId
+// - installments/{contractId}: private installment contracts scoped to ownerId
+// - customers/{customerId}: private customer/supplier ledger scoped to ownerId
+// - transactions/{transactionId}: append-only immutable financial ledger scoped to ownerId
+// - staff/{staffId}: private HR/payroll records scoped to ownerId (manager-only list; self get if linkedUserId matches)
+// - appUsers/{userId}: password-authenticated staff user accounts linking Firebase Auth UID -> workspace ownerId + role + allowedTabs + POS limits (defaultWallet, maxDiscountPercent, allowCreditSale, todaySalesOnly UI default view)
+// - settings/{ownerId}: private shop settings scoped to ownerId (optional customWalletsCsv, rememberCustomerPrice)
+// - publicStoreInfo/{ownerId}: intentionally public read-only storefront header (zero private ERP data)
+// - publicStoreItems/{itemId}: intentionally public read-only storefront catalog (strictly bound to products/{itemId}, zero costPrice/wholesalePrice/IMEI/notes)
+//
+// Access Matrix:
+// - Google-verified owners (sign_in_provider == 'google.com' && email_verified == true) have full owner privileges on their own workspace and manage appUsers.
+// - Password-authenticated staff members (sign_in_provider == 'password') with active appUsers/{uid} are strictly scoped by role, allowedTabs, exact tab-to-type transaction creation, exact tab-to-field product/customer updates, and server-side POS discount/credit limits; 'viewer' is strictly read-only.
+// - transactions are append-only (update denied); sales non-manager updates enforce exact transition keys and staff limits; installments contract terms/device/IMEI are immutable and paidMonths is monotonic.
+// - staff HR/payroll records are readable only by owners/managers (or self get via linkedUserId).
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isGoogleOwner() {
+      return isAuthenticated()
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isWorkspaceOwner(workspaceOwnerId) {
+      return isGoogleOwner() && request.auth.uid == workspaceOwnerId;
+    }
+
+    function isDocOwner() {
+      return isGoogleOwner() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function memberDoc() {
+      return get(/databases/$(database)/documents/appUsers/$(request.auth.uid)).data;
+    }
+
+    function isActiveWorkspaceMember(workspaceOwnerId) {
+      return isAuthenticated()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && exists(/databases/$(database)/documents/appUsers/$(request.auth.uid))
+        && memberDoc().ownerId == workspaceOwnerId
+        && memberDoc().active == true;
+    }
+
+    function canAccessWorkspace(workspaceOwnerId) {
+      return isWorkspaceOwner(workspaceOwnerId) || isActiveWorkspaceMember(workspaceOwnerId);
+    }
+
+    function isWorkspaceManager(workspaceOwnerId) {
+      return isWorkspaceOwner(workspaceOwnerId)
+        || (isActiveWorkspaceMember(workspaceOwnerId) && memberDoc().role == 'manager');
+    }
+
+    function canManageSettings(workspaceOwnerId) {
+      return isWorkspaceManager(workspaceOwnerId)
+        || (isActiveWorkspaceMember(workspaceOwnerId)
+          && memberDoc().get('canManageProgram', false) == true);
+    }
+
+    function canReadWithAnyTab(workspaceOwnerId, tabs) {
+      return isWorkspaceOwner(workspaceOwnerId)
+        || (isActiveWorkspaceMember(workspaceOwnerId) && memberDoc().allowedTabs.hasAny(tabs));
+    }
+
+    function canWriteWithAnyTab(workspaceOwnerId, tabs) {
+      return isWorkspaceOwner(workspaceOwnerId)
+        || (isActiveWorkspaceMember(workspaceOwnerId)
+          && memberDoc().role in ['manager', 'cashier', 'technician']
+          && memberDoc().allowedTabs.hasAny(tabs));
+    }
+
+    function passesStaffSaleLimits(data) {
+      return isWorkspaceOwner(data.ownerId)
+        || (
+          (memberDoc().get('allowCreditSale', true) == true || data.paidAmount >= data.total)
+          && (
+            memberDoc().get('perms', {}).get('allowInvoiceDiscount', true) == true
+              ? (data.subtotal == 0
+                  ? data.discount == 0
+                  : (memberDoc().get('maxDiscountPercent', 0) == 0
+                    || data.discount * 100 <= data.subtotal * (memberDoc().get('maxDiscountPercent', 100) + 0.01)))
+                && (memberDoc().get('maxDiscountAmount', 0) == 0
+                  || data.discount <= memberDoc().get('maxDiscountAmount', 0))
+              : data.discount == 0
+          )
+        );
+    }
+
+    function canCreateTransaction(data) {
+      return isWorkspaceOwner(data.ownerId)
+        || (canWriteWithAnyTab(data.ownerId, ['transfers']) && data.type in ['transfer', 'debt_payment', 'expense', 'salary'])
+        || (canWriteWithAnyTab(data.ownerId, ['pos']) && data.type == 'sale')
+        || (canWriteWithAnyTab(data.ownerId, ['sales']) && data.type in ['sale', 'purchase'])
+        || (canWriteWithAnyTab(data.ownerId, ['repairs']) && data.type == 'repair')
+        || (canWriteWithAnyTab(data.ownerId, ['installments']) && data.type == 'installment')
+        || (canWriteWithAnyTab(data.ownerId, ['customers']) && data.type == 'debt_payment')
+        || (canWriteWithAnyTab(data.ownerId, ['inventory']) && data.type == 'purchase');
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonNegativeNumber(val) {
+      return val is number && val >= 0 && val <= 1000000000;
+    }
+
+    function isValidProduct(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'sku', 'name', 'warehouse', 'category', 'brand', 'imei',
+          'condition', 'qty', 'minQty', 'costPrice', 'retailPrice',
+          'wholesalePrice', 'showInStore', 'storePrice', 'notes', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'sku', 'barcode2', 'name', 'warehouse', 'branch', 'category', 'brand', 'imei',
+          'condition', 'unit', 'alternatives', 'monthlyTarget', 'qty', 'minQty', 'costPrice',
+          'minPrice', 'retailPrice', 'wholesalePrice', 'superWholesalePrice',
+          'defaultDiscountPercent', 'isService', 'isQuickItem', 'inactive',
+          'showInStore', 'storePrice', 'notes', 'customFields', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.sku, 64)
+        && (!('barcode2' in data) || isOptionalString(data.barcode2, 64))
+        && isNonEmptyString(data.name, 200)
+        && data.warehouse in ['devices', 'accessories', 'parts', 'assets']
+        && (!('branch' in data) || isOptionalString(data.branch, 80))
+        && isNonEmptyString(data.category, 80)
+        && isOptionalString(data.brand, 60)
+        && isOptionalString(data.imei, 64)
+        && isOptionalString(data.condition, 40)
+        && (!('unit' in data) || isOptionalString(data.unit, 32))
+        && (!('alternatives' in data) || isOptionalString(data.alternatives, 200))
+        && (!('monthlyTarget' in data) || isNonNegativeNumber(data.monthlyTarget))
+        && isNonNegativeNumber(data.qty)
+        && isNonNegativeNumber(data.minQty)
+        && isNonNegativeNumber(data.costPrice)
+        && (!('minPrice' in data) || isNonNegativeNumber(data.minPrice))
+        && isNonNegativeNumber(data.retailPrice)
+        && isNonNegativeNumber(data.wholesalePrice)
+        && (!('superWholesalePrice' in data) || isNonNegativeNumber(data.superWholesalePrice))
+        && (!('defaultDiscountPercent' in data) || (data.defaultDiscountPercent is number && data.defaultDiscountPercent >= 0 && data.defaultDiscountPercent <= 100))
+        && (!('isService' in data) || data.isService is bool)
+        && (!('isQuickItem' in data) || data.isQuickItem is bool)
+        && (!('inactive' in data) || data.inactive is bool)
+        && data.showInStore is bool
+        && isNonNegativeNumber(data.storePrice)
+        && isOptionalString(data.notes, 500)
+        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function expectedSaleTotalRaw(data) {
+      return data.subtotal - data.discount + data.get('taxAmount', 0) + data.deliveryFee + data.get('extraChargesTotal', 0) - data.tradeInCredit;
+    }
+
+    function isConsistentSaleTotal(data) {
+      return expectedSaleTotalRaw(data) <= 0
+        ? data.total <= 0.01
+        : (data.total >= expectedSaleTotalRaw(data) - 0.01 && data.total <= expectedSaleTotalRaw(data) + 0.01);
+    }
+
+    function isValidSale(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
+          'itemsCount', 'itemsSummary', 'subtotal', 'discount', 'deliveryFee',
+          'tradeInCredit', 'tradeInDevice', 'total', 'costTotal', 'profit',
+          'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
+          'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
+          'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total', 'costTotal',
+          'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'createdByName', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.invoiceNo, 64)
+        && isOptionalString(data.customerId, 128)
+        && isNonEmptyString(data.customerName, 160)
+        && data.pricingTier in ['retail', 'wholesale']
+        && isNonNegativeNumber(data.itemsCount)
+        && isOptionalString(data.itemsSummary, 1000)
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100))
+        && (!('returnedItems' in data) || (data.returnedItems is map && data.returnedItems.size() <= 100))
+        && isNonNegativeNumber(data.subtotal)
+        && isNonNegativeNumber(data.discount)
+        && data.discount <= data.subtotal
+        && (!('taxAmount' in data) || isNonNegativeNumber(data.taxAmount))
+        && isNonNegativeNumber(data.deliveryFee)
+        && (!('deliveryFeeType' in data) || isOptionalString(data.deliveryFeeType, 80))
+        && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
+        && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
+        && isNonNegativeNumber(data.tradeInCredit)
+        && isOptionalString(data.tradeInDevice, 200)
+        && (data.tradeInCredit == 0 || data.tradeInDevice.trim().size() > 0)
+        && isNonNegativeNumber(data.total)
+        && isConsistentSaleTotal(data)
+        && isNonNegativeNumber(data.costTotal)
+        && data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000
+        && isNonNegativeNumber(data.paidAmount)
+        && isNonEmptyString(data.paymentMethod, 40)
+        && isNonEmptyString(data.walletName, 80)
+        && data.status in ['completed', 'held', 'returned', 'quote']
+        && isOptionalString(data.note, 500)
+        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidSaleStatusTransition() {
+      return resource.data.status == 'completed'
+        && (
+          (request.resource.data.status == 'returned'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedItems']))
+          || (request.resource.data.status == 'completed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['returnedItems']))
+        );
+    }
+
+    function isValidRepair(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'ticketNo', 'customerName', 'customerPhone', 'deviceBrand',
+          'deviceModel', 'imei', 'issue', 'technician', 'status', 'deposit',
+          'estimatedCost', 'partsCost', 'finalCost', 'warrantyDays', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'ticketNo', 'customerName', 'customerPhone', 'deviceBrand',
+          'deviceModel', 'imei', 'issue', 'technician', 'status', 'deposit',
+          'paidAmount', 'estimatedCost', 'partsCost', 'partsLog', 'finalCost', 'warrantyDays', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.ticketNo, 64)
+        && isNonEmptyString(data.customerName, 160)
+        && isOptionalString(data.customerPhone, 40)
+        && isNonEmptyString(data.deviceBrand, 60)
+        && isNonEmptyString(data.deviceModel, 120)
+        && isOptionalString(data.imei, 64)
+        && isNonEmptyString(data.issue, 600)
+        && isOptionalString(data.technician, 120)
+        && data.status in ['received', 'diagnosing', 'waiting_approval', 'repairing', 'ready', 'delivered']
+        && isNonNegativeNumber(data.deposit)
+        && (!('paidAmount' in data) || isNonNegativeNumber(data.paidAmount))
+        && isNonNegativeNumber(data.estimatedCost)
+        && isNonNegativeNumber(data.partsCost)
+        && (!('partsLog' in data) || (data.partsLog is list && data.partsLog.size() <= 50))
+        && isNonNegativeNumber(data.finalCost)
+        && data.warrantyDays is number && data.warrantyDays >= 0 && data.warrantyDays <= 3650
+        && isOptionalString(data.notes, 1000)
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidInstallment(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'contractNo', 'customerId', 'customerName', 'customerPhone',
+          'deviceName', 'imei', 'devicePrice', 'discount', 'downPayment',
+          'months', 'annualRate', 'adminFee', 'lateFeePerDay', 'monthlyAmount',
+          'totalPayable', 'paidMonths', 'nextDueDate', 'status', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'contractNo', 'customerId', 'customerName', 'customerPhone',
+          'deviceName', 'imei', 'devicePrice', 'discount', 'downPayment',
+          'months', 'annualRate', 'adminFee', 'lateFeePerDay', 'monthlyAmount',
+          'totalPayable', 'paidMonths', 'nextDueDate', 'status', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.contractNo, 64)
+        && isOptionalString(data.customerId, 128)
+        && isNonEmptyString(data.customerName, 160)
+        && isOptionalString(data.customerPhone, 40)
+        && isNonEmptyString(data.deviceName, 160)
+        && isOptionalString(data.imei, 64)
+        && isNonNegativeNumber(data.devicePrice)
+        && isNonNegativeNumber(data.discount)
+        && isNonNegativeNumber(data.downPayment)
+        && data.months is number && data.months >= 1 && data.months <= 120
+        && data.annualRate is number && data.annualRate >= 0 && data.annualRate <= 200
+        && isNonNegativeNumber(data.adminFee)
+        && isNonNegativeNumber(data.lateFeePerDay)
+        && isNonNegativeNumber(data.monthlyAmount)
+        && isNonNegativeNumber(data.totalPayable)
+        && data.paidMonths is number && data.paidMonths >= 0 && data.paidMonths <= data.months
+        && isOptionalString(data.nextDueDate, 32)
+        && data.status in ['active', 'completed', 'overdue']
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidCustomer(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'name', 'kind', 'segment', 'phone', 'address', 'balance',
+          'creditLimit', 'loyaltyPoints', 'blacklisted', 'blacklistReason',
+          'notes', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'kind', 'segment', 'phone', 'address', 'taxNumber',
+          'defaultPricingTier', 'defaultDiscountPercent', 'inactive', 'balance',
+          'creditLimit', 'loyaltyPoints', 'blacklisted', 'blacklistReason',
+          'notes', 'customFields', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.name, 160)
+        && data.kind in ['customer', 'supplier', 'rep', 'other']
+        && data.segment in ['vip', 'sales', 'repair', 'both', 'new']
+        && isOptionalString(data.phone, 40)
+        && isOptionalString(data.address, 240)
+        && (!('taxNumber' in data) || isOptionalString(data.taxNumber, 64))
+        && (!('defaultPricingTier' in data) || data.defaultPricingTier in ['retail', 'wholesale'])
+        && (!('defaultDiscountPercent' in data) || (data.defaultDiscountPercent is number && data.defaultDiscountPercent >= 0 && data.defaultDiscountPercent <= 100))
+        && (!('inactive' in data) || data.inactive is bool)
+        && data.balance is number && data.balance >= -1000000000 && data.balance <= 1000000000
+        && isNonNegativeNumber(data.creditLimit)
+        && isNonNegativeNumber(data.loyaltyPoints)
+        && data.blacklisted is bool
+        && isOptionalString(data.blacklistReason, 300)
+        && isOptionalString(data.notes, 500)
+        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidTransaction(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
+          'fee', 'partyName', 'category', 'note', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
+          'fee', 'partyName', 'category', 'note',
+          'items', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'createdByName',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.refNo, 64)
+        && data.type in ['sale', 'purchase', 'repair', 'transfer', 'expense', 'debt_payment', 'installment', 'salary']
+        && data.direction in ['in', 'out']
+        && isNonEmptyString(data.walletName, 80)
+        && isNonNegativeNumber(data.amount)
+        && isNonNegativeNumber(data.fee)
+        && isOptionalString(data.partyName, 160)
+        && isOptionalString(data.category, 80)
+        && isOptionalString(data.note, 500)
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100))
+        && (!('invoiceTotal' in data) || isNonNegativeNumber(data.invoiceTotal))
+        && (!('discountAmount' in data) || isNonNegativeNumber(data.discountAmount))
+        && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
+        && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
+        && (!('originalRefNo' in data) || isOptionalString(data.originalRefNo, 64))
+        && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidStaff(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'name', 'phone', 'role', 'salary', 'payCycle',
+          'commissionRate', 'leaveBalance', 'partnerShare', 'active', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'phone', 'role', 'salary', 'payCycle',
+          'commissionRate', 'leaveBalance', 'partnerShare', 'active',
+          'linkedUserId', 'linkedUsername', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.name, 160)
+        && isOptionalString(data.phone, 40)
+        && data.role in ['manager', 'technician', 'cashier', 'partner']
+        && isNonNegativeNumber(data.salary)
+        && data.payCycle in ['monthly', 'weekly']
+        && data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100
+        && data.leaveBalance is number && data.leaveBalance >= 0 && data.leaveBalance <= 365
+        && data.partnerShare is number && data.partnerShare >= 0 && data.partnerShare <= 100
+        && data.active is bool
+        && (!('linkedUserId' in data) || isOptionalString(data.linkedUserId, 128))
+        && (!('linkedUsername' in data) || isOptionalString(data.linkedUsername, 64))
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidAppUser(data) {
+      return hasRequiredFields(data, [
+          'uid', 'ownerId', 'username', 'email', 'displayName',
+          'staffId', 'staffName', 'role', 'allowedTabs', 'canViewCosts',
+          'active', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'uid', 'ownerId', 'username', 'email', 'displayName',
+          'staffId', 'staffName', 'role', 'allowedTabs', 'canViewCosts',
+          'defaultWallet', 'maxDiscountPercent', 'maxDiscountAmount',
+          'canEditSalePrice', 'allowCreditSale', 'todaySalesOnly',
+          'editTodaySalesOnly', 'hideTreasuryBalance', 'hideCustomerBalances',
+          'canManageProgram', 'canBackup', 'canRestoreBackup',
+          'canEditInvoiceNumbers', 'canEditDateTime', 'canSendEInvoices',
+          'allowedWarehouses', 'allowedWallets', 'forcedTransferTargetWallet',
+          'perms', 'pinHash', 'pinSalt', 'active', 'createdAt'
+        ])
+        && isNonEmptyString(data.uid, 128)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.username, 40)
+        && isNonEmptyString(data.email, 120)
+        && isNonEmptyString(data.displayName, 120)
+        && isOptionalString(data.staffId, 128)
+        && isOptionalString(data.staffName, 160)
+        && data.role in ['manager', 'cashier', 'technician', 'viewer']
+        && data.allowedTabs is list
+        && data.allowedTabs.size() >= 1
+        && data.allowedTabs.size() <= 15
+        && data.allowedTabs.hasOnly([
+          'dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront',
+          'sales', 'transfers', 'customers', 'staff', 'reports', 'settings'
+        ])
+        && data.canViewCosts is bool
+        && (!('defaultWallet' in data) || isOptionalString(data.defaultWallet, 80))
+        && (!('maxDiscountPercent' in data) || (data.maxDiscountPercent is number && data.maxDiscountPercent >= 0 && data.maxDiscountPercent <= 100))
+        && (!('maxDiscountAmount' in data) || isNonNegativeNumber(data.maxDiscountAmount))
+        && (!('canEditSalePrice' in data) || data.canEditSalePrice is bool)
+        && (!('allowCreditSale' in data) || data.allowCreditSale is bool)
+        && (!('todaySalesOnly' in data) || data.todaySalesOnly is bool)
+        && (!('editTodaySalesOnly' in data) || data.editTodaySalesOnly is bool)
+        && (!('hideTreasuryBalance' in data) || data.hideTreasuryBalance is bool)
+        && (!('hideCustomerBalances' in data) || data.hideCustomerBalances is bool)
+        && (!('canManageProgram' in data) || data.canManageProgram is bool)
+        && (!('canBackup' in data) || data.canBackup is bool)
+        && (!('canRestoreBackup' in data) || data.canRestoreBackup is bool)
+        && (!('canEditInvoiceNumbers' in data) || data.canEditInvoiceNumbers is bool)
+        && (!('canEditDateTime' in data) || data.canEditDateTime is bool)
+        && (!('canSendEInvoices' in data) || data.canSendEInvoices is bool)
+        && (!('allowedWarehouses' in data) || (data.allowedWarehouses is list && data.allowedWarehouses.size() <= 50))
+        && (!('allowedWallets' in data) || (data.allowedWallets is list && data.allowedWallets.size() <= 50))
+        && (!('forcedTransferTargetWallet' in data) || isOptionalString(data.forcedTransferTargetWallet, 80))
+        && (!('perms' in data) || (data.perms is map && data.perms.size() <= 150))
+        && (!('pinHash' in data) || isOptionalString(data.pinHash, 128))
+        && (!('pinSalt' in data) || isOptionalString(data.pinSalt, 64))
+        && data.active is bool
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidPublicStoreInfo(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'shopName', 'shopNameEn', 'tagline', 'orderPhone',
+          'address', 'storeOpen', 'hideStorePrices', 'facebookUrl',
+          'instagramUrl', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'shopName', 'shopNameEn', 'tagline', 'orderPhone',
+          'address', 'storeOpen', 'hideStorePrices', 'facebookUrl',
+          'instagramUrl', 'currencySymbol', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.shopName, 160)
+        && isOptionalString(data.shopNameEn, 160)
+        && isOptionalString(data.tagline, 200)
+        && isOptionalString(data.orderPhone, 40)
+        && isOptionalString(data.address, 240)
+        && data.storeOpen is bool
+        && data.hideStorePrices is bool
+        && isOptionalString(data.facebookUrl, 300)
+        && isOptionalString(data.instagramUrl, 300)
+        && (!('currencySymbol' in data) || isOptionalString(data.currencySymbol, 16))
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidPublicStoreItem(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'productId', 'sku', 'name', 'category',
+          'brand', 'condition', 'price', 'inStock', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'productId', 'sku', 'name', 'category',
+          'brand', 'condition', 'price', 'inStock', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.productId, 128)
+        && isNonEmptyString(data.sku, 64)
+        && isNonEmptyString(data.name, 200)
+        && isNonEmptyString(data.category, 80)
+        && isOptionalString(data.brand, 60)
+        && isOptionalString(data.condition, 40)
+        && isNonNegativeNumber(data.price)
+        && data.inStock is bool
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidSettings(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'shopName', 'shopNameEn', 'tagline', 'orderPhone',
+          'supportPhone1', 'supportPhone2', 'address', 'invoicePrefix',
+          'repairPrefix', 'printWidth', 'lossSalePolicy', 'autoMarkupDevices',
+          'autoMarkupAccessories', 'autoMarkupParts', 'commissionTiming',
+          'whatsappRepairTemplate', 'invoiceFooter', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'shopName', 'shopNameEn', 'tagline', 'orderPhone',
+          'supportPhone1', 'supportPhone2', 'address', 'taxNumber', 'commercialReg',
+          'vatRate', 'autoApplyVat', 'fontScale', 'invoicePrefix', 'repairPrefix',
+          'quotePrefix', 'printWidth', 'showImeiOnInvoice', 'showBalanceOnInvoice',
+          'showSellerOnInvoice', 'lossSalePolicy', 'autoMarkupDevices',
+          'autoMarkupAccessories', 'autoMarkupParts', 'commissionTiming',
+          'storeOpen', 'hideStorePrices', 'facebookUrl', 'instagramUrl',
+          'whatsappRepairTemplate', 'whatsappDebtTemplate', 'invoiceFooter',
+          'customWalletsCsv', 'branches', 'wallets', 'userOrder',
+          'priceList1', 'priceList2', 'priceList3', 'priceList4',
+          'rememberCustomerPrice', 'rememberCustomerPriceMonths',
+          'currencyName', 'currencySubUnitCount', 'currencySubUnitName', 'currencySymbol',
+          'posAutoPrint', 'posInstantScanSave', 'posOpenCashDialog',
+          'posAllowDuplicateRows', 'customFields',
+          'autoLockEnabled', 'autoLockMinutes', 'autoLockWarnSeconds',
+          'ownerPinHash', 'ownerPinSalt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.shopName, 160)
+        && isOptionalString(data.shopNameEn, 160)
+        && isOptionalString(data.tagline, 200)
+        && isOptionalString(data.orderPhone, 40)
+        && isOptionalString(data.supportPhone1, 40)
+        && isOptionalString(data.supportPhone2, 40)
+        && isOptionalString(data.address, 240)
+        && (!('taxNumber' in data) || isOptionalString(data.taxNumber, 64))
+        && (!('commercialReg' in data) || isOptionalString(data.commercialReg, 64))
+        && (!('vatRate' in data) || (data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 100))
+        && (!('autoApplyVat' in data) || data.autoApplyVat is bool)
+        && (!('fontScale' in data) || (data.fontScale is number && data.fontScale >= 75 && data.fontScale <= 150))
+        && isOptionalString(data.invoicePrefix, 16)
+        && isOptionalString(data.repairPrefix, 16)
+        && (!('quotePrefix' in data) || isOptionalString(data.quotePrefix, 16))
+        && data.printWidth in ['80mm', '58mm', 'A4']
+        && (!('showImeiOnInvoice' in data) || data.showImeiOnInvoice is bool)
+        && (!('showBalanceOnInvoice' in data) || data.showBalanceOnInvoice is bool)
+        && (!('showSellerOnInvoice' in data) || data.showSellerOnInvoice is bool)
+        && data.lossSalePolicy in ['warn', 'block', 'allow']
+        && data.autoMarkupDevices is number && data.autoMarkupDevices >= 0 && data.autoMarkupDevices <= 500
+        && data.autoMarkupAccessories is number && data.autoMarkupAccessories >= 0 && data.autoMarkupAccessories <= 500
+        && data.autoMarkupParts is number && data.autoMarkupParts >= 0 && data.autoMarkupParts <= 500
+        && data.commissionTiming in ['on_delivery', 'on_ready']
+        && (!('storeOpen' in data) || data.storeOpen is bool)
+        && (!('hideStorePrices' in data) || data.hideStorePrices is bool)
+        && (!('facebookUrl' in data) || isOptionalString(data.facebookUrl, 300))
+        && (!('instagramUrl' in data) || isOptionalString(data.instagramUrl, 300))
+        && isOptionalString(data.whatsappRepairTemplate, 1500)
+        && (!('whatsappDebtTemplate' in data) || isOptionalString(data.whatsappDebtTemplate, 1500))
+        && isOptionalString(data.invoiceFooter, 300)
+        && (!('customWalletsCsv' in data) || isOptionalString(data.customWalletsCsv, 1200))
+        && (!('branches' in data) || (data.branches is list && data.branches.size() <= 50))
+        && (!('wallets' in data) || (data.wallets is list && data.wallets.size() <= 50))
+        && (!('userOrder' in data) || (data.userOrder is list && data.userOrder.size() <= 100))
+        && (!('priceList1' in data) || isOptionalString(data.priceList1, 40))
+        && (!('priceList2' in data) || isOptionalString(data.priceList2, 40))
+        && (!('priceList3' in data) || isOptionalString(data.priceList3, 40))
+        && (!('priceList4' in data) || isOptionalString(data.priceList4, 40))
+        && (!('rememberCustomerPrice' in data) || data.rememberCustomerPrice is bool)
+        && (!('rememberCustomerPriceMonths' in data) || (data.rememberCustomerPriceMonths is number && data.rememberCustomerPriceMonths >= 1 && data.rememberCustomerPriceMonths <= 120))
+        && (!('currencyName' in data) || isOptionalString(data.currencyName, 32))
+        && (!('currencySubUnitCount' in data) || (data.currencySubUnitCount is number && data.currencySubUnitCount >= 1 && data.currencySubUnitCount <= 10000))
+        && (!('currencySubUnitName' in data) || isOptionalString(data.currencySubUnitName, 32))
+        && (!('currencySymbol' in data) || isOptionalString(data.currencySymbol, 16))
+        && (!('posAutoPrint' in data) || data.posAutoPrint is bool)
+        && (!('posInstantScanSave' in data) || data.posInstantScanSave is bool)
+        && (!('posOpenCashDialog' in data) || data.posOpenCashDialog is bool)
+        && (!('posAllowDuplicateRows' in data) || data.posAllowDuplicateRows is bool)
+        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
+        && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
+        && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
+        && (!('ownerPinHash' in data) || isOptionalString(data.ownerPinHash, 128))
+        && (!('ownerPinSalt' in data) || isOptionalString(data.ownerPinSalt, 64))
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    match /products/{productId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
+        && isValidProduct(request.resource.data);
+      allow update: if (
+          canWriteWithAnyTab(resource.data.ownerId, ['inventory'])
+          || (canWriteWithAnyTab(resource.data.ownerId, ['storefront'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['showInStore', 'storePrice', 'updatedAt']))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['pos'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['repairs', 'installments'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['sales'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'costPrice', 'showInStore', 'updatedAt']))
+        )
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidProduct(request.resource.data);
+    }
+
+    match /sales/{saleId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['pos', 'sales'])
+        && isValidSale(request.resource.data)
+        && request.resource.data.status in ['completed', 'held', 'quote']
+        && (request.resource.data.status != 'completed' || passesStaffSaleLimits(request.resource.data));
+      allow update: if (
+          (isWorkspaceManager(resource.data.ownerId)
+            && ((resource.data.status == 'completed' && request.resource.data.status in ['completed', 'returned'])
+              || (resource.data.status in ['held', 'quote'] && request.resource.data.status in ['held', 'quote', 'completed'])))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['pos', 'sales'])
+            && (isValidSaleStatusTransition()
+              || (resource.data.status in ['held', 'quote'] && request.resource.data.status in ['held', 'quote', 'completed'])
+              || (resource.data.status == 'completed'
+                && request.resource.data.status == 'completed'
+                && memberDoc().get('perms', {}).get('sales_edit', false) == true)))
+        )
+        && areImmutableFieldsUnchanged(['ownerId', 'invoiceNo', 'createdAt'])
+        && isValidSale(request.resource.data)
+        && (request.resource.data.status != 'completed' || passesStaffSaleLimits(request.resource.data));
+    }
+
+    match /repairs/{repairId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'repairs', 'reports', 'customers', 'staff']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['repairs'])
+        && isValidRepair(request.resource.data);
+      allow update: if canWriteWithAnyTab(resource.data.ownerId, ['repairs'])
+        && areImmutableFieldsUnchanged(['ownerId', 'ticketNo', 'createdAt'])
+        && isValidRepair(request.resource.data);
+    }
+
+    match /installments/{contractId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'installments', 'reports', 'customers']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['installments'])
+        && isValidInstallment(request.resource.data);
+      allow update: if canWriteWithAnyTab(resource.data.ownerId, ['installments'])
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'contractNo', 'customerId', 'deviceName', 'imei',
+          'devicePrice', 'discount', 'downPayment', 'months', 'annualRate',
+          'adminFee', 'lateFeePerDay', 'monthlyAmount', 'totalPayable', 'createdAt'
+        ])
+        && (
+          request.resource.data.paidMonths == resource.data.paidMonths + 1
+          || (request.resource.data.paidMonths == resource.data.paidMonths
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+        )
+        && isValidInstallment(request.resource.data);
+    }
+
+    match /customers/{customerId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'installments', 'customers', 'reports']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['customers'])
+        && isValidCustomer(request.resource.data);
+      allow update: if (
+          canWriteWithAnyTab(resource.data.ownerId, ['customers'])
+          || (canWriteWithAnyTab(resource.data.ownerId, ['pos', 'sales', 'installments'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'loyaltyPoints']))
+        )
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidCustomer(request.resource.data);
+    }
+
+    match /transactions/{transactionId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if canCreateTransaction(request.resource.data)
+        && isValidTransaction(request.resource.data);
+      allow update: if false;
+    }
+
+    match /staff/{staffId} {
+      allow get: if isWorkspaceManager(resource.data.ownerId)
+        || (isActiveWorkspaceMember(resource.data.ownerId)
+          && ('linkedUserId' in resource.data)
+          && resource.data.linkedUserId == request.auth.uid);
+      allow list: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if isWorkspaceManager(request.resource.data.ownerId)
+        && isValidStaff(request.resource.data);
+      allow update: if isWorkspaceManager(resource.data.ownerId)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidStaff(request.resource.data);
+    }
+
+    match /appUsers/{userId} {
+      allow get: if isSelf(userId) || isDocOwner();
+      allow list: if isDocOwner();
+      allow delete: if isDocOwner();
+      allow create: if isGoogleOwner()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.uid == userId
+        && userId != request.auth.uid
+        && !exists(/databases/$(database)/documents/settings/$(userId))
+        && !exists(/databases/$(database)/documents/publicStoreInfo/$(userId))
+        && isValidAppUser(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'uid', 'username', 'email', 'createdAt'])
+        && isValidAppUser(request.resource.data);
+    }
+
+    match /settings/{ownerId} {
+      allow get: if canAccessWorkspace(ownerId);
+      allow list: if false;
+      allow delete: if isWorkspaceOwner(ownerId);
+      allow create: if canManageSettings(ownerId)
+        && request.resource.data.ownerId == ownerId
+        && (isWorkspaceOwner(ownerId)
+          || (!('ownerPinHash' in request.resource.data) || request.resource.data.ownerPinHash == '')
+            && (!('ownerPinSalt' in request.resource.data) || request.resource.data.ownerPinSalt == ''))
+        && isValidSettings(request.resource.data);
+      allow update: if canManageSettings(ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && (isWorkspaceOwner(ownerId)
+          || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerPinHash', 'ownerPinSalt']))
+        && isValidSettings(request.resource.data);
+    }
+
+    function isValidOwnerSecrets(data) {
+      return hasRequiredFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'updatedAt'])
+        && isNonEmptyString(data.ownerId, 128)
+        && isOptionalString(data.ownerPinHash, 128)
+        && isOptionalString(data.ownerPinSalt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    match /ownerSecrets/{ownerId} {
+      allow get: if isWorkspaceOwner(ownerId);
+      allow list: if false;
+      allow delete: if isWorkspaceOwner(ownerId);
+      allow create: if isWorkspaceOwner(ownerId)
+        && request.resource.data.ownerId == ownerId
+        && isValidOwnerSecrets(request.resource.data);
+      allow update: if isWorkspaceOwner(ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidOwnerSecrets(request.resource.data);
+    }
+
+    function isValidUserPreferences(data) {
+      return hasRequiredFields(data, ['uid', 'ownerId', 'tablePrefs', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['uid', 'ownerId', 'tablePrefs', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && isNonEmptyString(data.ownerId, 128)
+        && data.tablePrefs is map && data.tablePrefs.size() <= 40
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    match /userPreferences/{prefUserId} {
+      allow get: if isAuthenticated() && request.auth.uid == prefUserId;
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && request.auth.uid == prefUserId
+        && canAccessWorkspace(request.resource.data.ownerId)
+        && isValidUserPreferences(request.resource.data);
+      allow update: if isAuthenticated()
+        && request.auth.uid == prefUserId
+        && areImmutableFieldsUnchanged(['uid', 'ownerId'])
+        && canAccessWorkspace(resource.data.ownerId)
+        && isValidUserPreferences(request.resource.data);
+      allow delete: if isAuthenticated() && request.auth.uid == prefUserId;
+    }
+
+    match /publicStoreInfo/{ownerId} {
+      allow get, list: if true;
+      allow delete: if isWorkspaceOwner(ownerId);
+      allow create: if canManageSettings(ownerId)
+        && request.resource.data.ownerId == ownerId
+        && isValidPublicStoreInfo(request.resource.data);
+      allow update: if canManageSettings(ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidPublicStoreInfo(request.resource.data);
+    }
+
+    match /publicStoreItems/{itemId} {
+      allow get, list: if true;
+      allow delete: if isWorkspaceManager(resource.data.ownerId)
+        || canWriteWithAnyTab(resource.data.ownerId, ['inventory', 'storefront', 'pos', 'sales', 'repairs', 'installments']);
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'storefront'])
+        && request.resource.data.productId == itemId
+        && existsAfter(/databases/$(database)/documents/products/$(itemId))
+        && getAfter(/databases/$(database)/documents/products/$(itemId)).data.ownerId == request.resource.data.ownerId
+        && isValidPublicStoreItem(request.resource.data);
+      allow update: if canWriteWithAnyTab(resource.data.ownerId, ['inventory', 'storefront', 'pos', 'sales'])
+        && request.resource.data.productId == itemId
+        && areImmutableFieldsUnchanged(['ownerId', 'productId'])
+        && isValidPublicStoreItem(request.resource.data);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
