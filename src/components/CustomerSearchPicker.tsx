@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Phone, Search, UserCheck, Users, X } from 'lucide-react';
 import { formatEGP } from '../utils/format';
 import type { Customer } from '../types';
@@ -26,7 +27,16 @@ export function CustomerSearchPicker({
 }: CustomerSearchPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number; maxHeight: number; isMobile: boolean }>({
+    top: 64,
+    left: 12,
+    width: 360,
+    maxHeight: 380,
+    isMobile: false,
+  });
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const selectedCustomer = useMemo(
@@ -47,11 +57,43 @@ export function CustomerSearchPicker({
   }, [customers, query]);
 
   useEffect(() => {
+    setActiveIdx(0);
+  }, [query, open]);
+
+  const updatePosition = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw < 640) {
+      setPos({ top: 64, left: 12, width: vw - 24, maxHeight: vh - 80, isMobile: true });
+      return;
+    }
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const popW = Math.min(380, Math.max(320, rect.width));
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const maxHeight = Math.min(380, Math.max(180, openUp ? spaceAbove : spaceBelow));
+    const top = openUp ? Math.max(12, rect.top - maxHeight - 6) : rect.bottom + 6;
+    // RTL: align right edge of popover with right edge of trigger, clamped to viewport
+    const desiredLeft = rect.right - popW;
+    const left = Math.max(12, Math.min(desiredLeft, vw - popW - 12));
+    setPos({ top, left, width: popW, maxHeight, isMobile: false });
+  };
+
+  useEffect(() => {
     if (open) {
       setQuery('');
+      updatePosition();
       window.setTimeout(() => {
         searchInputRef.current?.focus();
       }, 40);
+      window.addEventListener('resize', updatePosition);
+      window.addEventListener('scroll', updatePosition, true);
+      return () => {
+        window.removeEventListener('resize', updatePosition);
+        window.removeEventListener('scroll', updatePosition, true);
+      };
     }
   }, [open]);
 
@@ -59,7 +101,12 @@ export function CustomerSearchPicker({
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -148,57 +195,77 @@ export function CustomerSearchPicker({
         </div>
       </div>
 
-      {/* Responsive Searchable Customer Picker: Modal Sheet on Mobile, Floating Popover on Desktop */}
-      {open && (
-        <>
-          {/* Mobile backdrop */}
-          <div
-            onClick={() => setOpen(false)}
-            className="sm:hidden fixed inset-0 z-[75] bg-slate-950/60 backdrop-blur-xs"
-          />
+      {/* Responsive Searchable Customer Picker via Portal */}
+      {open &&
+        createPortal(
+          <>
+            {pos.isMobile && (
+              <div
+                onClick={() => setOpen(false)}
+                className="fixed inset-0 z-[120] bg-slate-950/60 backdrop-blur-xs"
+              />
+            )}
 
-          <div
-            dir="rtl"
-            className="fixed inset-x-3 bottom-3 top-16 sm:inset-auto sm:top-full sm:right-0 sm:mt-1.5 z-[80] sm:w-[340px] md:w-[380px] sm:max-h-[380px] bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
-          >
-            {/* Header + Live Search Input */}
-            <div className="p-2.5 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-700 dark:text-emerald-400">
-                  <Users className="w-4 h-4" />
-                  <span>كل العملاء والحسابات ({filteredCustomers.length})</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOpen(false)}
-                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800"
-                  title="إغلاق"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="ابحث بالاسم، رقم الهاتف، أو العنوان..."
-                  className="w-full pr-9 pl-8 py-2 rounded-xl bg-white dark:bg-slate-800 border-2 border-emerald-400/70 focus:border-emerald-500 text-xs font-bold outline-none"
-                />
-                {query && (
+            <div
+              ref={popoverRef}
+              dir="rtl"
+              style={
+                pos.isMobile
+                  ? { top: pos.top, left: pos.left, width: pos.width, bottom: 12 }
+                  : { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
+              }
+              className="fixed z-[125] bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            >
+              {/* Header + Live Search Input */}
+              <div className="p-2.5 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-700 dark:text-emerald-400">
+                    <Users className="w-4 h-4" />
+                    <span>كل العملاء والحسابات ({filteredCustomers.length})</span>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setQuery('')}
-                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    onClick={() => setOpen(false)}
+                    className="p-1 rounded-lg text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800"
+                    title="إغلاق"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-4 h-4" />
                   </button>
-                )}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setActiveIdx((i) => Math.min(filteredCustomers.length - 1, i + 1));
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setActiveIdx((i) => Math.max(0, i - 1));
+                      } else if (e.key === 'Enter' && filteredCustomers[activeIdx]) {
+                        e.preventDefault();
+                        selectCustomer(filteredCustomers[activeIdx].id);
+                      }
+                    }}
+                    placeholder="ابحث بالاسم، رقم الهاتف، أو العنوان..."
+                    className="w-full pr-9 pl-8 py-2 rounded-xl bg-white dark:bg-slate-800 border-2 border-emerald-400/70 focus:border-emerald-500 text-xs font-bold outline-none"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
 
             {/* Customers List */}
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -276,8 +343,9 @@ export function CustomerSearchPicker({
               )}
             </div>
           </div>
-        </>
-      )}
+          </>,
+          document.body
+        )}
     </div>
   );
 }

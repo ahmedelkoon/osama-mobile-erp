@@ -64,6 +64,7 @@ export interface SaleLineItem {
   sku: string;
   name: string;
   qty: number;
+  returnedQty?: number;
   unitPrice: number;
   costPrice: number;
   isService?: boolean;
@@ -112,7 +113,7 @@ export interface Sale {
   paidAmount: number;
   paymentMethod: string;
   walletName: string;
-  status: 'completed' | 'held' | 'returned' | 'quote';
+  status: 'completed' | 'held' | 'partial_returned' | 'returned' | 'quote';
   note: string;
   customFields?: Record<string, string>;
   createdByName?: string;
@@ -221,13 +222,21 @@ export interface Transaction {
     sku?: string;
     name: string;
     qty: number;
+    returnedQty?: number;
     unitPrice: number;
   }[];
+  returnStatus?: 'none' | 'partial_returned' | 'returned';
   invoiceTotal?: number;
   discountAmount?: number;
   extraCharges?: { label: string; amount: number }[];
   extraChargesTotal?: number;
   originalRefNo?: string;
+  voided?: boolean;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
+  voidRefNo?: string;
+  reversesRefNo?: string;
   createdByName?: string;
   createdAt: string;
 }
@@ -539,7 +548,36 @@ export type NavSection =
   | 'storefront'
   | 'sales'
   | 'transfers'
+  | 'voucher'
   | 'customers'
   | 'staff'
   | 'reports'
   | 'settings';
+
+export interface ShiftSession {
+  id: string;
+  ownerId: string;
+  cashierName: string;
+  walletName: string;
+  openingCash: number;
+  expectedCash: number;
+  countedCash: number;
+  diff: number;
+  tolerance: number;
+  reason: string;
+  status: 'open' | 'closed';
+  openedAt: string;
+  closedAt?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  ownerId: string;
+  actorName: string;
+  action: string;
+  entityType: string;
+  entityRef: string;
+  beforeSummary: string;
+  afterSummary: string;
+  createdAt: string;
+}

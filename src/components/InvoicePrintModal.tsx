@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -72,6 +72,13 @@ export function InvoicePrintModal({
   const [waPhone, setWaPhone] = useState<string>('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedOk, setCopiedOk] = useState(false);
+  const printAreaRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (settings.printWidth === 'A4') setTemplate('A4');
+    else if (settings.printWidth === '58mm') setTemplate('58mm');
+    else setTemplate('80mm');
+  }, [settings.printWidth]);
 
   useEffect(() => {
     if (unifiedDoc) {
@@ -79,6 +86,49 @@ export function InvoicePrintModal({
       setCopiedOk(false);
     }
   }, [unifiedDoc?.id, unifiedDoc?.partyPhone]);
+
+  const handlePrint = () => {
+    const node = printAreaRef.current;
+    if (!node) {
+      window.print();
+      return;
+    }
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentWindow?.document;
+      if (!doc || !iframe.contentWindow) {
+        document.body.removeChild(iframe);
+        window.print();
+        return;
+      }
+      const styles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
+        .map((el) => el.outerHTML)
+        .join('\n');
+      const pageW = template === '58mm' ? '58mm' : template === '80mm' ? '80mm' : template === 'A5' ? '148mm' : '210mm';
+      doc.open();
+      doc.write(`<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8" /><title>${unifiedDoc?.invoiceNo || 'Invoice'}</title>${styles}<style>@page{size:${pageW} auto;margin:4mm;}body{background:#fff !important;color:#0f172a !important;margin:0;padding:8px;display:flex;justify-content:center;}</style></head><body>${node.outerHTML}</body></html>`);
+      doc.close();
+      window.setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } finally {
+          window.setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 800);
+        }
+      }, 250);
+    } catch {
+      window.print();
+    }
+  };
 
   if (!unifiedDoc) return null;
 
@@ -218,7 +268,7 @@ export function InvoicePrintModal({
             <div className="grid grid-cols-3 gap-2.5">
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={handlePrint}
                 className="flex flex-col items-center justify-center gap-2 p-3.5 rounded-2xl bg-[#f4c534] hover:bg-[#e5b525] text-slate-900 font-black shadow-sm border border-amber-400 transition active:scale-[0.98]"
               >
                 <Printer className="w-7 h-7 text-slate-900" />
@@ -355,6 +405,7 @@ export function InvoicePrintModal({
           {/* Left Panel: Live Printable Invoice Document */}
           <div className="lg:col-span-7 p-4 sm:p-6 bg-slate-200/70 dark:bg-slate-950/60 overflow-y-auto flex justify-center">
             <div
+              ref={printAreaRef}
               className={`bg-white text-slate-900 rounded-xl shadow-lg border border-slate-200 p-5 w-full h-fit ${previewMaxWidth}`}
             >
               {/* Top Accent Bar */}

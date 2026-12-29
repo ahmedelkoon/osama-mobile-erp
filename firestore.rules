@@ -229,7 +229,7 @@ service cloud.firestore {
         && isNonNegativeNumber(data.paidAmount)
         && isNonEmptyString(data.paymentMethod, 40)
         && isNonEmptyString(data.walletName, 80)
-        && data.status in ['completed', 'held', 'returned', 'quote']
+        && data.status in ['completed', 'held', 'partial_returned', 'returned', 'quote']
         && isOptionalString(data.note, 500)
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
         && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
@@ -237,13 +237,9 @@ service cloud.firestore {
     }
 
     function isValidSaleStatusTransition() {
-      return resource.data.status == 'completed'
-        && (
-          (request.resource.data.status == 'returned'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedItems']))
-          || (request.resource.data.status == 'completed'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['returnedItems']))
-        );
+      return resource.data.status in ['completed', 'partial_returned']
+        && request.resource.data.status in ['completed', 'partial_returned', 'returned']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedItems', 'items']);
     }
 
     function isValidRepair(data) {
@@ -356,8 +352,9 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data, [
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'createdByName',
-          'createdAt'
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo',
+          'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
+          'createdByName', 'createdAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.refNo, 64)
@@ -370,11 +367,18 @@ service cloud.firestore {
         && isOptionalString(data.category, 80)
         && isOptionalString(data.note, 500)
         && (!('items' in data) || (data.items is list && data.items.size() <= 100))
+        && (!('returnStatus' in data) || data.returnStatus in ['none', 'partial_returned', 'returned'])
         && (!('invoiceTotal' in data) || isNonNegativeNumber(data.invoiceTotal))
         && (!('discountAmount' in data) || isNonNegativeNumber(data.discountAmount))
         && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
         && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
         && (!('originalRefNo' in data) || isOptionalString(data.originalRefNo, 64))
+        && (!('voided' in data) || data.voided is bool)
+        && (!('voidedAt' in data) || isOptionalString(data.voidedAt, 64))
+        && (!('voidedBy' in data) || isOptionalString(data.voidedBy, 120))
+        && (!('voidReason' in data) || isOptionalString(data.voidReason, 300))
+        && (!('voidRefNo' in data) || isOptionalString(data.voidRefNo, 64))
+        && (!('reversesRefNo' in data) || isOptionalString(data.reversesRefNo, 64))
         && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
         && isNonEmptyString(data.createdAt, 64);
     }
@@ -681,10 +685,24 @@ service cloud.firestore {
 
     match /transactions/{transactionId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if false;
       allow create: if canCreateTransaction(request.resource.data)
         && isValidTransaction(request.resource.data);
-      allow update: if false;
+      allow update: if isValidTransaction(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount', 'fee', 'createdAt'])
+        && (
+          (isWorkspaceManager(resource.data.ownerId)
+            && resource.data.get('voided', false) == false
+            && request.resource.data.voided == true
+            && isNonEmptyString(request.resource.data.voidReason, 300)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo']))
+          || (resource.data.type == 'purchase'
+            && resource.data.direction == 'out'
+            && (isWorkspaceManager(resource.data.ownerId)
+              || hasTabPermission(resource.data.ownerId, 'sales')
+              || hasTabPermission(resource.data.ownerId, 'transfers'))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus']))
+        );
     }
 
     match /staff/{staffId} {
@@ -803,6 +821,36 @@ service cloud.firestore {
         && request.resource.data.productId == itemId
         && areImmutableFieldsUnchanged(['ownerId', 'productId'])
         && isValidPublicStoreItem(request.resource.data);
+    }
+
+    match /shifts/{shiftId} {
+      allow get, list: if isWorkspaceOwner(resource.data.ownerId)
+        || isActiveWorkspaceMember(resource.data.ownerId);
+      allow delete: if false;
+      allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
+          || isActiveWorkspaceMember(request.resource.data.ownerId))
+        && isNonEmptyString(request.resource.data.ownerId, 128)
+        && isNonEmptyString(request.resource.data.cashierName, 120)
+        && isNonEmptyString(request.resource.data.walletName, 80)
+        && isNonNegativeNumber(request.resource.data.openingCash)
+        && request.resource.data.status in ['open', 'closed']
+        && isNonEmptyString(request.resource.data.openedAt, 64);
+      allow update: if (isWorkspaceOwner(resource.data.ownerId)
+          || isActiveWorkspaceMember(resource.data.ownerId))
+        && areImmutableFieldsUnchanged(['ownerId', 'cashierName', 'walletName', 'openingCash', 'openedAt'])
+        && resource.data.status == 'open'
+        && request.resource.data.status == 'closed';
+    }
+
+    match /auditLogs/{logId} {
+      allow get, list: if isWorkspaceManager(resource.data.ownerId);
+      allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
+          || isActiveWorkspaceMember(request.resource.data.ownerId))
+        && isNonEmptyString(request.resource.data.ownerId, 128)
+        && isNonEmptyString(request.resource.data.actorName, 120)
+        && isNonEmptyString(request.resource.data.action, 120)
+        && isNonEmptyString(request.resource.data.createdAt, 64);
+      allow update, delete: if false;
     }
 
     match /{document=**} {

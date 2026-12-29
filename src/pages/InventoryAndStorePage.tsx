@@ -1160,8 +1160,13 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                           تعديل الصنف
                         </button>
                         <button
-                          onClick={() => deleteProduct(p.id)}
+                          onClick={() => {
+                            if (window.confirm(`هل أنت متأكد من حذف الصنف "${p.name}"؟`)) {
+                              void deleteProduct(p.id);
+                            }
+                          }}
                           className="px-3.5 py-2 rounded-xl bg-rose-500/10 text-rose-500"
+                          title="حذف الصنف"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

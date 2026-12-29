@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
+import { EnterpriseReportsPanel } from '../components/EnterpriseReportsPanel';
 import {
   DEFAULT_BRANCHES,
   DEFAULT_CUSTOM_FIELDS,
@@ -143,6 +144,8 @@ export function ReportsAndSettingsPage({
     staff,
     appUsers,
     settings,
+    ownerPinHash,
+    saveOwnerPin,
     allActiveWallets,
     saveSettings,
     updateAppUser,
@@ -151,7 +154,9 @@ export function ReportsAndSettingsPage({
     pushToast,
   } = useStore();
 
-  const [reportTab, setReportTab] = useState<'daily' | 'pnl' | 'analysis' | 'purchases' | 'vat' | 'reorder'>('daily');
+  const [reportTab, setReportTab] = useState<
+    'daily' | 'pnl' | 'analysis' | 'purchases' | 'vat' | 'reorder' | 'shifts' | 'aging' | 'dead_stock' | 'audit'
+  >('daily');
   const [dailySubTab, setDailySubTab] = useState<'summary' | 'sales' | 'returns' | 'purchases' | 'receipts' | 'disbursements'>('summary');
   const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [settingsTab, setSettingsTab] = useState<
@@ -415,6 +420,10 @@ export function ReportsAndSettingsPage({
     const visibleReportTabs = (
       [
         ['daily', 'الحركة اليومية (Z-Report)', CalendarDays, canDaily],
+        ['shifts', 'إقفال الوردية (م1)', Lock, true],
+        ['aging', 'أعمار الديون (م2)', Users, true],
+        ['dead_stock', 'الأصناف الراكدة (م12)', AlertTriangle, canReorder],
+        ['audit', 'سجل التدقيق (م8)', ShieldCheck, isOwner || currentAppUser?.role === 'manager'],
         ['pnl', 'الأرباح والميزانية (P&L)', BarChart3, canPnl],
         ['analysis', 'تحليل المبيعات', FileSpreadsheet, canSalesAnalysis],
         ['purchases', `تحليل المشتريات (${allPurchases.length})`, FileSpreadsheet, canPurchasesAnalysis],
@@ -437,7 +446,7 @@ export function ReportsAndSettingsPage({
                 onClick={() => setReportTab(id)}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold ${
                   activeReportTab === id
-                    ? 'bg-cyan-600 text-white shadow'
+                    ? 'bg-[#0f766e] text-white shadow'
                     : 'bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800'
                 }`}
               >
@@ -455,6 +464,11 @@ export function ReportsAndSettingsPage({
             </button>
           )}
         </div>
+
+        {(activeReportTab === 'shifts' ||
+          activeReportTab === 'aging' ||
+          activeReportTab === 'dead_stock' ||
+          activeReportTab === 'audit') && <EnterpriseReportsPanel kind={activeReportTab} />}
 
         {/* Tab 1: Daily Movement Z-Report with Sahl Sub-Tabs */}
         {activeReportTab === 'daily' && (
@@ -2315,7 +2329,7 @@ export function ReportsAndSettingsPage({
                     <KeyRound className="w-4 h-4 text-amber-600" />
                     <span>رمز PIN السريع لمدير النظام (4 أرقام)</span>
                   </div>
-                  {settings.ownerPinHash ? (
+                  {ownerPinHash ? (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
                       مُعيّن ومشفّر ✓
                     </span>
@@ -2339,7 +2353,7 @@ export function ReportsAndSettingsPage({
                         type={showOwnerPin ? 'text' : 'password'}
                         value={ownerPinDraft}
                         onChange={(e) => setOwnerPinDraft(normalizePinDigits(e.target.value))}
-                        placeholder={settings.ownerPinHash ? 'تغيير PIN (4 أرقام)' : 'أدخل 4 أرقام مثال 1234'}
+                        placeholder={ownerPinHash ? 'تغيير PIN (4 أرقام)' : 'أدخل 4 أرقام مثال 1234'}
                         className="w-full px-3 py-2 pl-9 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
                       />
                       <button
@@ -2362,7 +2376,7 @@ export function ReportsAndSettingsPage({
                         setSavingOwnerPin(true);
                         try {
                           const { pinHash, pinSalt } = await hashQuickPin(ownerPinDraft);
-                          await saveSettings({ ownerPinHash: pinHash, ownerPinSalt: pinSalt });
+                          await saveOwnerPin(pinHash, pinSalt);
                           setOwnerPinDraft('');
                           setShowOwnerPin(false);
                         } finally {
@@ -2371,16 +2385,16 @@ export function ReportsAndSettingsPage({
                       }}
                       className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-black text-xs transition"
                     >
-                      {savingOwnerPin ? 'جاري التشفير...' : settings.ownerPinHash ? 'تحديث PIN' : 'حفظ PIN'}
+                      {savingOwnerPin ? 'جاري التشفير...' : ownerPinHash ? 'تحديث PIN' : 'حفظ PIN'}
                     </button>
-                    {settings.ownerPinHash && (
+                    {ownerPinHash && (
                       <button
                         type="button"
                         disabled={savingOwnerPin}
                         onClick={async () => {
                           setSavingOwnerPin(true);
                           try {
-                            await saveSettings({ ownerPinHash: '', ownerPinSalt: '' });
+                            await saveOwnerPin('', '');
                             setOwnerPinDraft('');
                           } finally {
                             setSavingOwnerPin(false);

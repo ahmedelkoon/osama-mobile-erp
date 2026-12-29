@@ -9,6 +9,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -41,6 +42,7 @@ import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/
 import type {
   AppUser,
   AppUserRole,
+  AuditLogEntry,
   CartItem,
   Customer,
   InstallmentContract,
@@ -51,6 +53,7 @@ import type {
   RepairTicket,
   Sale,
   SaleLineItem,
+  ShiftSession,
   ShopSettings,
   StaffMember,
   Transaction,
@@ -74,6 +77,7 @@ export const ALL_NAV_TABS: NavSection[] = [
   'storefront',
   'sales',
   'transfers',
+  'voucher',
   'customers',
   'staff',
   'reports',
@@ -116,6 +120,11 @@ interface StoreContextValue {
   allActiveWallets: string[];
   activeWallets: string[];
   activeBranches: string[];
+  shifts: ShiftSession[];
+  auditLogs: AuditLogEntry[];
+  openShift: (openingCash: number, walletName: string) => Promise<boolean>;
+  closeShift: (shift: ShiftSession, countedCash: number, reason: string) => Promise<boolean>;
+  logAudit: (action: string, entityType: string, entityRef: string, beforeSummary?: string, afterSummary?: string) => Promise<void>;
   toasts: ToastItem[];
   pushToast: (text: string, tone?: ToastItem['tone']) => void;
   syncPublicStore: () => Promise<number>;
@@ -177,8 +186,9 @@ interface StoreContextValue {
   returnSale: (sale: Sale) => Promise<Transaction | null>;
   returnSaleItems: (payload: {
     sale: Sale;
-    items: { productId: string; name: string; qty: number; unitPrice: number; isService?: boolean }[];
+    items: { lineIndex?: number; productId: string; name: string; qty: number; unitPrice: number; isService?: boolean }[];
     refundMode: 'cash' | 'credit';
+    excessCreditMode?: 'cash' | 'customer_credit';
     walletName: string;
     note: string;
     markInvoiceReturned?: boolean;
@@ -277,6 +287,15 @@ interface StoreContextValue {
     qty: number;
     note: string;
   }) => Promise<boolean>;
+  returnPurchaseItems: (payload: {
+    purchaseTx: Transaction;
+    items: { lineIndex?: number; productId?: string; name: string; qty: number; unitPrice: number }[];
+    refundMode: 'cash' | 'credit';
+    supplierId?: string;
+    walletName: string;
+    note: string;
+  }) => Promise<Transaction | null>;
+  voidTransaction: (id: string, reason: string) => Promise<boolean>;
   deleteTransaction: (id: string) => Promise<void>;
 
   addStaff: (payload: Omit<StaffMember, 'id' | 'ownerId' | 'createdAt'>) => Promise<void>;
@@ -390,6 +409,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [shifts, setShifts] = useState<ShiftSession[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [appUsers, setAppUsers] = useState<AppUser[]>([]);
   const [settings, setSettings] = useState<ShopSettings>({
     ...DEFAULT_SETTINGS,
@@ -613,10 +634,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setTransactions([]);
       }
 
+      subscribeCol<ShiftSession>('shifts', setShifts);
+
       if (isManagerSession) {
         subscribeCol<StaffMember>('staff', setStaff);
+        subscribeCol<AuditLogEntry>('auditLogs', setAuditLogs);
       } else {
         setStaff([]);
+        setAuditLogs([]);
       }
 
       if (isOwnerSession) {
@@ -908,9 +933,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const deleteProduct = async (id: string) => {
     const u = await ensureUser();
     if (!u) return;
+    const prod = products.find((p) => p.id === id);
+    const hasSaleMovement = sales.some((s) =>
+      Array.isArray(s.items) && s.items.some((it) => it.productId === id)
+    );
+    const hasTxMovement = transactions.some((t) =>
+      Array.isArray(t.items) && t.items.some((it) => it.productId === id)
+    );
+    const hasRepairMovement = repairs.some((r) =>
+      Array.isArray(r.partsLog) && r.partsLog.some((pl) => pl.productId === id)
+    );
+    if (hasSaleMovement || hasTxMovement || hasRepairMovement) {
+      pushToast(
+        `لا يمكن حذف "${prod?.name || 'هذا الصنف'}" لأنه مرتبط بحركات بيع أو شراء أو صيانة. يمكنك تعطيله (غير نشط) بدلاً من حذفه.`,
+        'error'
+      );
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'products', id));
       await deleteDoc(doc(db, 'publicStoreItems', id)).catch(() => {});
+      void logAudit('حذف صنف', 'product', prod?.sku || id, prod?.name || id, 'تم الحذف');
       pushToast('تم حذف الصنف من المخزن', 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
@@ -1772,137 +1815,241 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     sale,
     items,
     refundMode,
+    excessCreditMode = 'cash',
     walletName,
     note,
     markInvoiceReturned = false,
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
-    if (sale.status !== 'completed') {
-      pushToast('هذه الفاتورة غير مكتملة أو تم إرجاعها مسبقاً.', 'warning');
-      return null;
-    }
-    const prevReturned = sale.returnedItems || {};
-    const saleItemsList = Array.isArray(sale.items) ? sale.items : [];
-    const nextReturned: Record<string, number> = { ...prevReturned };
-
-    // Cap every returned quantity to remaining unreturned qty to prevent infinite repeat returns
-    const cappedItems: typeof items = [];
-    for (const reqItem of items) {
-      if (reqItem.qty <= 0) continue;
-      const matchIdx = saleItemsList.findIndex(
-        (li) => li.productId === reqItem.productId && li.name === reqItem.name
-      );
-      const itemKey = matchIdx >= 0 ? `${reqItem.productId || 'item'}_${matchIdx}` : reqItem.productId;
-      const origQty = matchIdx >= 0 ? saleItemsList[matchIdx].qty : reqItem.qty;
-      const alreadyRet = Number(prevReturned[itemKey] || prevReturned[reqItem.productId] || 0);
-      const maxAllow = Math.max(0, origQty - alreadyRet);
-      const allowedQty = Math.min(reqItem.qty, maxAllow);
-      if (allowedQty > 0) {
-        nextReturned[itemKey] = alreadyRet + allowedQty;
-        cappedItems.push({ ...reqItem, qty: allowedQty });
-      }
-    }
-    if (cappedItems.length === 0) {
-      pushToast('تم إرجاع كل كميات الأصناف المحددة مسبقاً من هذه الفاتورة.', 'warning');
-      return null;
-    }
+    const validReqs = items.filter((i) => Number(i.qty) > 0);
+    if (validReqs.length === 0) return null;
 
     const isCredit = refundMode === 'credit';
-    const cust = sale.customerId ? customers.find((c) => c.id === sale.customerId) : undefined;
-    if (isCredit && !cust) {
+    if (isCredit && !sale.customerId) {
       pushToast('لا يمكن التسوية على الحساب بدون عميل مسجّل على الفاتورة؛ اختر رد نقدي.', 'warning');
       return null;
     }
 
     const ts = nowIso();
     const actorName = getActorDisplayName();
-    const rawItemsValue = cappedItems.reduce((s, i) => s + i.qty * i.unitPrice, 0);
-    // Prorate invoice-level discount & VAT accurately onto returned items
-    const discountRatio = sale.subtotal > 0 ? Math.min(1, Math.max(0, (sale.discount || 0) / sale.subtotal)) : 0;
-    const afterDisc = rawItemsValue * (1 - discountRatio);
-    const taxableSaleBase = Math.max(0, sale.subtotal - (sale.discount || 0));
-    const vatRatio = taxableSaleBase > 0 && (sale.taxAmount || 0) > 0 ? (sale.taxAmount || 0) / taxableSaleBase : 0;
-    const totalRefund = Math.round(afterDisc * (1 + vatRatio) * 100) / 100;
-
-    // Check if ALL line items on the invoice are now fully returned
-    const allItemsNowReturned =
-      saleItemsList.length > 0 &&
-      saleItemsList.every((li, idx) => {
-        const key = `${li.productId || 'item'}_${idx}`;
-        return Number(nextReturned[key] || 0) >= li.qty;
-      });
-    const shouldMarkReturned = markInvoiceReturned || allItemsNowReturned;
+    const cur = getActiveCurrencySymbol();
+    const saleRef = doc(db, 'sales', sale.id);
+    const txRef = doc(collection(db, 'transactions'));
 
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'sales', sale.id), {
-        returnedItems: nextReturned,
-        ...(shouldMarkReturned ? { status: 'returned' } : {}),
-      });
-      const restockMap = new Map<string, number>();
-      cappedItems.forEach((li) => {
-        if (!li.isService && li.productId) {
-          restockMap.set(li.productId, (restockMap.get(li.productId) || 0) + li.qty);
+      const createdTx = await runTransaction(db, async (transaction) => {
+        const saleSnap = await transaction.get(saleRef);
+        if (!saleSnap.exists()) {
+          throw new Error('لم يتم العثور على الفاتورة في قاعدة البيانات.');
         }
-      });
-      restockMap.forEach((addQty, pid) => {
-        const prod = products.find((p) => p.id === pid);
-        if (prod && !prod.isService) {
-          batch.update(doc(db, 'products', prod.id), {
-            qty: prod.qty + addQty,
+        const freshSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
+        if (freshSale.status !== 'completed' && freshSale.status !== 'partial_returned') {
+          throw new Error('هذه الفاتورة غير مكتملة أو تم إرجاعها بالكامل مسبقاً.');
+        }
+
+        const saleItemsList = Array.isArray(freshSale.items)
+          ? freshSale.items.map((li) => ({ ...li }))
+          : [];
+        const prevReturned: Record<string, number> = { ...(freshSale.returnedItems || {}) };
+        const nextReturned: Record<string, number> = { ...prevReturned };
+
+        const resolvedItems: {
+          productId: string;
+          sku: string;
+          name: string;
+          qty: number;
+          unitPrice: number;
+          isService?: boolean;
+        }[] = [];
+
+        for (const reqItem of validReqs) {
+          const reqQty = Math.round(Number(reqItem.qty) || 0);
+          if (reqQty <= 0) continue;
+          const matchIdx =
+            typeof reqItem.lineIndex === 'number' &&
+            reqItem.lineIndex >= 0 &&
+            reqItem.lineIndex < saleItemsList.length
+              ? reqItem.lineIndex
+              : saleItemsList.findIndex(
+                  (li) => li.productId === reqItem.productId && li.name === reqItem.name
+                );
+
+          if (matchIdx < 0) {
+            throw new Error(`الصنف "${reqItem.name}" غير موجود في الفاتورة.`);
+          }
+          const line = saleItemsList[matchIdx];
+          const itemKey = `${line.productId || 'item'}_${matchIdx}`;
+          const alreadyRet = Math.max(
+            Number(line.returnedQty || 0),
+            Number(nextReturned[itemKey] || prevReturned[line.productId] || 0)
+          );
+          const available = Math.max(0, Number(line.qty || 0) - alreadyRet);
+          if (reqQty > available) {
+            throw new Error(`الكمية المطلوبة أكبر من المتاح للمرتجع (المتاح: ${available})`);
+          }
+          const nextLineRet = alreadyRet + reqQty;
+          saleItemsList[matchIdx] = { ...line, returnedQty: nextLineRet };
+          nextReturned[itemKey] = nextLineRet;
+          resolvedItems.push({
+            productId: line.productId,
+            sku: line.sku || '',
+            name: line.name,
+            qty: reqQty,
+            unitPrice: line.unitPrice,
+            isService: line.isService,
+          });
+        }
+
+        if (resolvedItems.length === 0) {
+          throw new Error('لم يتم تحديد أي كمية صالحة للمرتجع.');
+        }
+
+        // Compute prorated refund value
+        const rawItemsValue = resolvedItems.reduce((s, i) => s + i.qty * i.unitPrice, 0);
+        const discountRatio =
+          freshSale.subtotal > 0
+            ? Math.min(1, Math.max(0, (freshSale.discount || 0) / freshSale.subtotal))
+            : 0;
+        const afterDisc = rawItemsValue * (1 - discountRatio);
+        const taxableSaleBase = Math.max(0, freshSale.subtotal - (freshSale.discount || 0));
+        const vatRatio =
+          taxableSaleBase > 0 && (freshSale.taxAmount || 0) > 0
+            ? (freshSale.taxAmount || 0) / taxableSaleBase
+            : 0;
+        const totalRefund = Math.round(afterDisc * (1 + vatRatio) * 100) / 100;
+
+        // Cap credit deduction to remaining unpaid invoice debt unless user explicitly chose customer_credit
+        const unpaidOnInvoice = Math.max(0, (freshSale.total || 0) - (freshSale.paidAmount || 0));
+        const creditDeduction = isCredit
+          ? excessCreditMode === 'customer_credit'
+            ? totalRefund
+            : Math.min(totalRefund, unpaidOnInvoice)
+          : 0;
+        const cashRefund = Math.max(0, Math.round((totalRefund - creditDeduction) * 100) / 100);
+
+        // Read all products to restock & customer doc BEFORE any writes
+        const restockMap = new Map<string, number>();
+        resolvedItems.forEach((li) => {
+          if (!li.isService && li.productId) {
+            restockMap.set(li.productId, (restockMap.get(li.productId) || 0) + li.qty);
+          }
+        });
+
+        const prodSnaps: { ref: ReturnType<typeof doc>; currentQty: number; addQty: number }[] = [];
+        for (const [pid, addQty] of restockMap.entries()) {
+          const pRef = doc(db, 'products', pid);
+          const pSnap = await transaction.get(pRef);
+          if (pSnap.exists()) {
+            const pData = pSnap.data() as Product;
+            if (!pData.isService) {
+              prodSnaps.push({ ref: pRef, currentQty: Number(pData.qty || 0), addQty });
+            }
+          }
+        }
+
+        let custRef: ReturnType<typeof doc> | null = null;
+        let freshCustBalance = 0;
+        if (creditDeduction > 0 && freshSale.customerId) {
+          custRef = doc(db, 'customers', freshSale.customerId);
+          const cSnap = await transaction.get(custRef);
+          if (!cSnap.exists()) {
+            throw new Error('لم يتم العثور على حساب العميل المرتبط بالفاتورة.');
+          }
+          freshCustBalance = Number((cSnap.data() as Customer).balance || 0);
+        }
+
+        const allItemsNowReturned =
+          saleItemsList.length > 0 &&
+          saleItemsList.every((li) => Number(li.returnedQty || 0) >= Number(li.qty || 0));
+        const nextStatus: Sale['status'] =
+          markInvoiceReturned || allItemsNowReturned ? 'returned' : 'partial_returned';
+
+        // Atomic writes
+        transaction.update(saleRef, {
+          items: saleItemsList,
+          returnedItems: nextReturned,
+          status: nextStatus,
+        });
+
+        for (const ps of prodSnaps) {
+          transaction.update(ps.ref, {
+            qty: ps.currentQty + ps.addQty,
             updatedAt: ts,
           });
         }
+
+        if (custRef && creditDeduction > 0) {
+          transaction.update(custRef, {
+            balance: Math.round((freshCustBalance - creditDeduction) * 100) / 100,
+          });
+        }
+
+        const summaryText = resolvedItems.map((i) => `${i.name} (×${i.qty} @ ${i.unitPrice})`).join('، ');
+        const splitNote =
+          creditDeduction > 0 && cashRefund > 0
+            ? ` [خصم مديونية ${creditDeduction} ${cur} + نقدي ${cashRefund} ${cur}]`
+            : creditDeduction > 0 && excessCreditMode === 'customer_credit' && totalRefund > unpaidOnInvoice
+            ? ` [خصم مديونية + رصيد دائن للعميل]`
+            : '';
+
+        const txPayload: Omit<Transaction, 'id'> = {
+          ownerId: u.uid,
+          refNo: generateCode('SRET-'),
+          type: 'sale',
+          direction: 'out',
+          walletName,
+          amount: cashRefund,
+          fee: 0,
+          partyName: freshSale.customerName || 'عميل نقدي',
+          category:
+            creditDeduction > 0 && cashRefund > 0
+              ? 'مرتجع من فاتورة (خصم مديونية + نقدي)'
+              : creditDeduction > 0
+              ? 'مرتجع من فاتورة (خصم من العميل)'
+              : 'مرتجع من فاتورة (نقدي)',
+          note: `${note ? `${note} — ` : ''}مرتجع من ${freshSale.invoiceNo}: ${summaryText} = ${totalRefund.toLocaleString('en-US')} ${cur}${splitNote}`.slice(0, 480),
+          items: resolvedItems.slice(0, 100).map((li) => ({
+            productId: li.productId,
+            sku: li.sku,
+            name: li.name,
+            qty: li.qty,
+            unitPrice: li.unitPrice,
+          })),
+          invoiceTotal: totalRefund,
+          discountAmount: Math.round((rawItemsValue - afterDisc) * 100) / 100,
+          originalRefNo: freshSale.invoiceNo,
+          createdByName: actorName,
+          createdAt: ts,
+        };
+        transaction.set(txRef, txPayload);
+        return { id: txRef.id, ...txPayload } as Transaction;
       });
-      if (isCredit && cust && totalRefund > 0) {
-        batch.update(doc(db, 'customers', cust.id), {
-          balance: cust.balance - totalRefund,
-        });
-      }
-      const summaryText = cappedItems.map((i) => `${i.name} (×${i.qty} @ ${i.unitPrice})`).join('، ');
-      const txRef = doc(collection(db, 'transactions'));
-      const txPayload: Omit<Transaction, 'id'> = {
-        ownerId: u.uid,
-        refNo: generateCode('SRET-'),
-        type: 'sale',
-        direction: 'out',
-        walletName,
-        amount: isCredit ? 0 : totalRefund,
-        fee: 0,
-        partyName: sale.customerName || 'عميل نقدي',
-        category: isCredit ? 'مرتجع من فاتورة (خصم من العميل)' : 'مرتجع من فاتورة (نقدي)',
-        note: `${note ? `${note} — ` : ''}مرتجع من ${sale.invoiceNo}: ${summaryText} = ${totalRefund.toLocaleString('en-US')} ${getActiveCurrencySymbol()}`.slice(0, 480),
-        items: cappedItems.slice(0, 100).map((li) => ({
-          productId: li.productId,
-          sku: products.find((p) => p.id === li.productId)?.sku || '',
-          name: li.name,
-          qty: li.qty,
-          unitPrice: li.unitPrice,
-        })),
-        invoiceTotal: totalRefund,
-        discountAmount: Math.round((rawItemsValue - afterDisc) * 100) / 100,
-        originalRefNo: sale.invoiceNo,
-        createdByName: actorName,
-        createdAt: ts,
-      };
-      batch.set(txRef, txPayload);
-      await batch.commit();
-      pushToast(`تم إصدار فاتورة مرتجع ${txPayload.refNo} من الفاتورة ${sale.invoiceNo} بنجاح`, 'warning');
-      return { id: txRef.id, ...txPayload };
+
+      pushToast(`تم إصدار فاتورة مرتجع ${createdTx.refNo} من الفاتورة ${sale.invoiceNo} بنجاح`, 'warning');
+      return createdTx;
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'transactions');
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('الكمية المطلوبة أكبر من المتاح للمرتجع') || msg.includes('الفاتورة')) {
+        pushToast(msg, 'error');
+        return null;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'sales');
       return null;
     }
   };
 
-  const createRepair: StoreContextValue['createRepair'] = async (payload) => {
+  const createRepair: StoreContextValue['createRepair'] = async (payload, walletName) => {
     const u = await ensureUser();
     if (!u) return null;
     const ts = nowIso();
     const ticketNo = generateCode(settings.repairPrefix || 'R-');
+    const cleanDeposit = Math.max(0, Number(payload.deposit) || 0);
+    const chosenWallet = (walletName || currentAppUser?.defaultWallet || activeWallets[0] || 'الخزينة الرئيسية').slice(0, 80);
     const data: Omit<RepairTicket, 'id'> = {
       ...payload,
+      deposit: cleanDeposit,
+      paidAmount: cleanDeposit,
       ownerId: u.uid,
       ticketNo,
       createdAt: ts,
@@ -1912,19 +2059,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const batch = writeBatch(db);
       const ref = doc(collection(db, 'repairs'));
       batch.set(ref, data);
-      if (payload.deposit > 0) {
+      if (cleanDeposit > 0) {
         const txRef = doc(collection(db, 'transactions'));
         batch.set(txRef, {
           ownerId: u.uid,
           refNo: generateCode('REP-'),
           type: 'repair',
           direction: 'in',
-          walletName: 'خزينة الصيانة',
-          amount: payload.deposit,
+          walletName: chosenWallet,
+          amount: cleanDeposit,
           fee: 0,
           partyName: payload.customerName,
           category: 'عربون صيانة',
           note: `عربون تذكرة ${ticketNo} - ${payload.deviceModel}`,
+          createdByName: getActorDisplayName(),
           createdAt: ts,
         });
       }
@@ -1933,25 +2081,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return { id: ref.id, ...data };
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'repairs');
+      return null;
     }
   };
 
-  const updateRepairStatus = async (
-    id: string,
-    status: RepairStatus,
-    patch?: Partial<RepairTicket>
+  const updateRepairStatus: StoreContextValue['updateRepairStatus'] = async (
+    id,
+    status,
+    patch,
+    walletName
   ) => {
     const u = await ensureUser();
     if (!u) return;
     const ts = nowIso();
     const current = repairs.find((r) => r.id === id);
+    const chosenWallet = (walletName || currentAppUser?.defaultWallet || activeWallets[0] || 'الخزينة الرئيسية').slice(0, 80);
     try {
       const batch = writeBatch(db);
       const { id: _id, ownerId: _o, ...rest } = patch || {};
-      batch.update(doc(db, 'repairs', id), { ...rest, status, updatedAt: ts });
-      if (status === 'delivered' && current && current.status !== 'delivered') {
-        const finalCost = patch?.finalCost ?? current.finalCost ?? current.estimatedCost;
-        const remaining = Math.max(0, finalCost - current.deposit);
+      const updatePayload: Record<string, unknown> = { ...rest, status, updatedAt: ts };
+      if (status === 'delivered' && current) {
+        const finalCost = Math.max(0, Number(patch?.finalCost ?? current.finalCost ?? current.estimatedCost) || 0);
+        const alreadyPaid = Math.max(0, Number(current.paidAmount ?? current.deposit ?? 0) || 0);
+        const remaining = Math.max(0, finalCost - alreadyPaid);
+        updatePayload.finalCost = finalCost;
+        updatePayload.paidAmount = Math.max(alreadyPaid, finalCost);
         if (remaining > 0) {
           const txRef = doc(collection(db, 'transactions'));
           batch.set(txRef, {
@@ -1959,16 +2113,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             refNo: generateCode('REP-'),
             type: 'repair',
             direction: 'in',
-            walletName: 'خزينة الصيانة',
+            walletName: chosenWallet,
             amount: remaining,
             fee: 0,
             partyName: current.customerName,
             category: 'تحصيل صيانة',
             note: `تسليم تذكرة ${current.ticketNo} - ${current.deviceModel}`,
+            createdByName: getActorDisplayName(),
             createdAt: ts,
           });
         }
       }
+      batch.update(doc(db, 'repairs', id), updatePayload);
       await batch.commit();
       pushToast('تم تحديث حالة تذكرة الصيانة', 'success');
     } catch (err) {
@@ -1976,24 +2132,59 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const consumeRepairPart = async (repair: RepairTicket, product: Product) => {
+  const updateRepairDetails: StoreContextValue['updateRepairDetails'] = async (id, patch) => {
     const u = await ensureUser();
     if (!u) return;
     const ts = nowIso();
     try {
+      const { id: _id, ownerId: _o, status: _s, ...rest } = patch || {};
+      await updateDoc(doc(db, 'repairs', id), { ...rest, updatedAt: ts });
+      pushToast('تم تحديث بيانات تذكرة الصيانة', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `repairs/${id}`);
+    }
+  };
+
+  const consumeRepairPart: StoreContextValue['consumeRepairPart'] = async (
+    repair,
+    product,
+    addToFinalCost = 0
+  ) => {
+    const u = await ensureUser();
+    if (!u) return;
+    if (product.qty <= 0 && !(isOwner || currentAppUser?.perms?.allowSellUnavailableQty)) {
+      pushToast(`القطعة "${product.name}" غير متوفرة في المخزن حالياً`, 'error');
+      return;
+    }
+    const ts = nowIso();
+    try {
       const batch = writeBatch(db);
-      const nextPartsCost = repair.partsCost + product.costPrice;
-      const nextFinal = Math.max(repair.finalCost, nextPartsCost + 150);
+      const nextPartsCost = (repair.partsCost || 0) + (product.costPrice || 0);
+      const nextFinal = (repair.finalCost || 0) + Math.max(0, Number(addToFinalCost) || 0);
+      const existingLog = Array.isArray(repair.partsLog) ? repair.partsLog : [];
+      const nextLog = [
+        ...existingLog,
+        {
+          productId: product.id,
+          name: product.name.slice(0, 120),
+          cost: Math.max(0, Number(product.costPrice) || 0),
+          at: ts,
+        },
+      ].slice(-50);
       batch.update(doc(db, 'repairs', repair.id), {
         partsCost: nextPartsCost,
         finalCost: nextFinal,
-        notes: `${repair.notes ? repair.notes + ' | ' : ''}تم صرف قطعة: ${product.name} (${product.costPrice} ج.م)`.slice(0, 990),
+        partsLog: nextLog,
+        notes: `${repair.notes ? repair.notes + ' | ' : ''}تم صرف قطعة: ${product.name}`.slice(0, 990),
         updatedAt: ts,
       });
-      batch.update(doc(db, 'products', product.id), {
-        qty: Math.max(0, product.qty - 1),
-        updatedAt: ts,
-      });
+      const nextQty = Math.max(0, product.qty - 1);
+      const prodPatch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+      if (nextQty <= 0 && product.showInStore) {
+        prodPatch.showInStore = false;
+        batch.delete(doc(db, 'publicStoreItems', product.id));
+      }
+      batch.update(doc(db, 'products', product.id), prodPatch);
       await batch.commit();
       pushToast(`تم صرف "${product.name}" للتذكرة ${repair.ticketNo} وخصمها من المخزن`, 'success');
     } catch (err) {
@@ -2018,14 +2209,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     productId
   ) => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
+    const prod = productId ? products.find((p) => p.id === productId) : undefined;
+    if (prod && prod.qty <= 0 && !(isOwner || currentAppUser?.perms?.allowSellUnavailableQty)) {
+      pushToast(`المنتج "${prod.name}" غير متوفر في المخزن حالياً`, 'error');
+      return false;
+    }
     const ts = nowIso();
     const contractNo = generateCode('INS-');
     try {
       const batch = writeBatch(db);
       const ref = doc(collection(db, 'installments'));
       batch.set(ref, { ...payload, ownerId: u.uid, contractNo, createdAt: ts });
-      const upfront = payload.downPayment + payload.adminFee;
+      const upfront = Math.max(0, (payload.downPayment || 0) + (payload.adminFee || 0));
       if (upfront > 0) {
         const txRef = doc(collection(db, 'transactions'));
         batch.set(txRef, {
@@ -2039,34 +2235,45 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           partyName: payload.customerName,
           category: 'مقدم عقد تقسيط',
           note: `عقد ${contractNo} - ${payload.deviceName}`,
+          createdByName: getActorDisplayName(),
           createdAt: ts,
         });
       }
-      if (productId) {
-        const prod = products.find((p) => p.id === productId);
-        if (prod) {
-          batch.update(doc(db, 'products', prod.id), {
-            qty: Math.max(0, prod.qty - 1),
-            updatedAt: ts,
-          });
+      if (prod) {
+        const nextQty = Math.max(0, prod.qty - 1);
+        const prodPatch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+        if (nextQty <= 0 && prod.showInStore) {
+          prodPatch.showInStore = false;
+          batch.delete(doc(db, 'publicStoreItems', prod.id));
         }
+        batch.update(doc(db, 'products', prod.id), prodPatch);
       }
       await batch.commit();
       pushToast(`تم تسجيل عقد التقسيط ${contractNo} بنجاح!`, 'success');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'installments');
+      return false;
     }
   };
 
-  const payInstallmentMonth = async (contract: InstallmentContract, walletName: string) => {
+  const payInstallmentMonth: StoreContextValue['payInstallmentMonth'] = async (
+    contract,
+    walletName,
+    lateFee = 0
+  ) => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
+    if (contract.paidMonths >= contract.months || contract.status === 'completed') {
+      pushToast('تم سداد جميع أقساط هذا العقد بالفعل', 'info');
+      return false;
+    }
     const ts = nowIso();
     const nextPaid = Math.min(contract.months, contract.paidMonths + 1);
     const nextStatus = nextPaid >= contract.months ? 'completed' : 'active';
-    const d = new Date(contract.nextDueDate || ts);
-    d.setMonth(d.getMonth() + 1);
-    const nextDueDate = d.toISOString().slice(0, 10);
+    const nextDueDate = addMonthsClamped(contract.nextDueDate || ts, 1);
+    const cleanLateFee = Math.max(0, Number(lateFee) || 0);
+    const totalCollect = Math.max(0, Number(contract.monthlyAmount) || 0) + cleanLateFee;
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'installments', contract.id), {
@@ -2081,17 +2288,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         type: 'installment',
         direction: 'in',
         walletName,
-        amount: contract.monthlyAmount,
+        amount: totalCollect,
         fee: 0,
         partyName: contract.customerName,
-        category: 'تحصيل قسط شهري',
-        note: `قسط ${nextPaid}/${contract.months} - عقد ${contract.contractNo}`,
+        category: cleanLateFee > 0 ? 'تحصيل قسط + غرامة تأخير' : 'تحصيل قسط شهري',
+        note: `قسط ${nextPaid}/${contract.months} - عقد ${contract.contractNo}${cleanLateFee > 0 ? ` (غرامة تأخير: ${cleanLateFee} ${getActiveCurrencySymbol()})` : ''}`,
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       });
       await batch.commit();
       pushToast(`تم تحصيل القسط رقم ${nextPaid} للعقد ${contract.contractNo}`, 'success');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `installments/${contract.id}`);
+      return false;
     }
   };
 
@@ -2163,39 +2373,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const collectCustomerPayment = async (
-    customer: Customer,
-    amount: number,
-    walletName: string,
-    note: string
+  const collectCustomerPayment: StoreContextValue['collectCustomerPayment'] = async (
+    customer,
+    amount,
+    walletName,
+    note,
+    direction
   ) => {
     const u = await ensureUser();
     if (!u) return;
+    const cleanAmount = Math.max(0, Number(amount) || 0);
+    if (cleanAmount <= 0) return;
     const ts = nowIso();
     const isSupplier = customer.kind === 'supplier';
+    const dir: 'in' | 'out' =
+      direction || (customer.balance < 0 ? 'out' : isSupplier ? 'out' : 'in');
+    const cur = getActiveCurrencySymbol();
     try {
       const batch = writeBatch(db);
-      const nextBalance = isSupplier ? customer.balance + amount : customer.balance - amount;
+      const nextBalance = dir === 'in' ? customer.balance - cleanAmount : customer.balance + cleanAmount;
       batch.update(doc(db, 'customers', customer.id), { balance: nextBalance });
       const txRef = doc(collection(db, 'transactions'));
       batch.set(txRef, {
         ownerId: u.uid,
         refNo: generateCode('PAY-'),
         type: 'debt_payment',
-        direction: isSupplier ? 'out' : 'in',
+        direction: dir,
         walletName,
-        amount,
+        amount: cleanAmount,
         fee: 0,
         partyName: customer.name,
-        category: isSupplier ? 'سداد لمورد' : 'تحصيل مديونية عميل',
-        note: note || (isSupplier ? 'دفعة مورد' : 'دفعة من حساب عميل'),
+        category: dir === 'out'
+          ? (isSupplier ? 'سداد لمورد' : 'سند صرف لعميل')
+          : (isSupplier ? 'استرداد من مورد' : 'تحصيل مديونية عميل'),
+        note: note || (dir === 'out' ? 'سند صرف' : 'سند قبض'),
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       });
       await batch.commit();
       pushToast(
-        isSupplier
-          ? `تم تسجيل دفعة ${amount} ج.م للمورد ${customer.name}`
-          : `تم تحصيل ${amount} ج.م من العميل ${customer.name}`,
+        dir === 'out'
+          ? `تم صرف ${cleanAmount} ${cur} لـ ${customer.name}`
+          : `تم تحصيل ${cleanAmount} ${cur} من ${customer.name}`,
         'success'
       );
     } catch (err) {
@@ -2213,6 +2432,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ...payload,
         ownerId: u.uid,
         refNo: generateCode('TRX-'),
+        createdByName: getActorDisplayName(),
         createdAt: nowIso(),
       });
       pushToast('تم تسجيل الحركة المالية وتحديث الرصيد', 'success');
@@ -2235,11 +2455,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return;
     const prod = products.find((p) => p.id === productId);
     if (!prod || qty <= 0) return;
+    const isCredit = paymentMode === 'credit';
+    const supplier = supplierId ? customers.find((c) => c.id === supplierId) : undefined;
+    if (isCredit && !supplier) {
+      pushToast('يجب اختيار مورد مسجل لتسجيل عملية شراء آجل', 'warning');
+      return;
+    }
     const ts = nowIso();
     const totalCost = qty * unitCost;
-    const isCredit = paymentMode === 'credit';
-    const canEditCust = isOwner || allowedTabs.includes('customers');
-    const supplier = supplierId ? customers.find((c) => c.id === supplierId) : undefined;
+    const cur = getActiveCurrencySymbol();
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'products', prod.id), {
@@ -2247,7 +2471,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         costPrice: unitCost,
         updatedAt: ts,
       });
-      if (isCredit && supplier && canEditCust) {
+      if (isCredit && supplier) {
         batch.update(doc(db, 'customers', supplier.id), {
           balance: supplier.balance - totalCost,
         });
@@ -2263,9 +2487,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         fee: 0,
         partyName: supplier?.name || supplierName || 'مورد نقدي',
         category: isCredit ? `توريد آجل - ${prod.category}` : `توريد ${prod.category}`,
-        note:
+        note: (
           note ||
-          `شراء ${isCredit ? '(آجل) ' : ''}${prod.name} (×${qty}) بسعر ${unitCost} ج.م = ${totalCost.toLocaleString('en-US')} ج.م`,
+          `شراء ${isCredit ? '(آجل) ' : ''}${prod.name} (×${qty}) بسعر ${unitCost} ${cur} = ${totalCost.toLocaleString('en-US')} ${cur}`
+        ).slice(0, 480),
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       });
       await batch.commit();
@@ -2298,20 +2524,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast(`الكمية المتاحة بالمخزن (${prod.qty}) أقل من كمية المرتجع المطلوبة`, 'warning');
       return null;
     }
+    const isCredit = refundMode === 'credit';
+    const supplier = supplierId ? customers.find((c) => c.id === supplierId) : undefined;
+    if (isCredit && !supplier) {
+      pushToast('يجب اختيار مورد مسجل لخصم مرتجع الشراء من حسابه', 'warning');
+      return null;
+    }
     const ts = nowIso();
     const totalRefund = qty * unitCost;
-    const isCredit = refundMode === 'credit';
-    const canEditCust = isOwner || allowedTabs.includes('customers');
-    const supplier = supplierId ? customers.find((c) => c.id === supplierId) : undefined;
+    const cur = getActiveCurrencySymbol();
     try {
       const batch = writeBatch(db);
       if (!prod.isService) {
-        batch.update(doc(db, 'products', prod.id), {
-          qty: Math.max(0, prod.qty - qty),
-          updatedAt: ts,
-        });
+        const nextQty = Math.max(0, prod.qty - qty);
+        const prodPatch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+        if (nextQty <= 0 && prod.showInStore) {
+          prodPatch.showInStore = false;
+          batch.delete(doc(db, 'publicStoreItems', prod.id));
+        }
+        batch.update(doc(db, 'products', prod.id), prodPatch);
       }
-      if (isCredit && supplier && canEditCust) {
+      if (isCredit && supplier) {
         batch.update(doc(db, 'customers', supplier.id), {
           balance: supplier.balance + totalRefund,
         });
@@ -2329,7 +2562,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         category: isCredit ? 'مرتجع شراء (خصم من حساب المورد)' : 'مرتجع شراء نقدي',
         note: (
           note ||
-          `مرتجع شراء ${prod.name} (×${qty} @ ${unitCost}) = ${totalRefund.toLocaleString('en-US')} ج.م`
+          `مرتجع شراء ${prod.name} (×${qty} @ ${unitCost}) = ${totalRefund.toLocaleString('en-US')} ${cur}`
         ).slice(0, 480),
         items: [
           {
@@ -2341,6 +2574,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ],
         invoiceTotal: totalRefund,
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
@@ -2367,11 +2601,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return null;
     const prod = products.find((p) => p.id === productId);
     if (!prod || qty <= 0) return null;
+    const isCredit = refundMode === 'credit';
+    const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
+    if (isCredit && !cust) {
+      pushToast('يجب اختيار عميل مسجل لخصم مرتجع المبيعات من حسابه', 'warning');
+      return null;
+    }
     const ts = nowIso();
     const totalRefund = qty * unitPrice;
-    const isCredit = refundMode === 'credit';
-    const canEditCust = isOwner || allowedTabs.includes('customers');
-    const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
+    const cur = getActiveCurrencySymbol();
     try {
       const batch = writeBatch(db);
       if (!prod.isService) {
@@ -2380,7 +2618,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           updatedAt: ts,
         });
       }
-      if (isCredit && cust && canEditCust) {
+      if (isCredit && cust) {
         batch.update(doc(db, 'customers', cust.id), {
           balance: cust.balance - totalRefund,
         });
@@ -2398,7 +2636,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         category: isCredit ? 'مرتجع مبيعات (خصم من مديونية العميل)' : 'مرتجع مبيعات نقدي',
         note: (
           note ||
-          `مرتجع بيع ${prod.name} (×${qty} @ ${unitPrice}) = ${totalRefund.toLocaleString('en-US')} ج.م`
+          `مرتجع بيع ${prod.name} (×${qty} @ ${unitPrice}) = ${totalRefund.toLocaleString('en-US')} ${cur}`
         ).slice(0, 480),
         items: [
           {
@@ -2410,6 +2648,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ],
         invoiceTotal: totalRefund,
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
@@ -2426,6 +2665,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     items,
     discount,
     extraChargesTotal = 0,
+    extraCharges,
     supplierId,
     supplierName,
     paidAmount,
@@ -2434,22 +2674,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
-    const valid = items.filter((i) => i.qty > 0);
+    const valid = items.filter((i) => i.qty > 0).slice(0, 100);
     if (valid.length === 0) return null;
     const ts = nowIso();
     const refNo = generateCode('PUR-');
     const subtotal = valid.reduce((s, i) => s + i.qty * i.unitCost, 0);
     const cleanDiscount = Math.min(subtotal, Math.max(0, Number(discount) || 0));
-    const cleanExtra = Math.max(0, Number(extraChargesTotal) || 0);
+    const cleanExtraList = Array.isArray(extraCharges)
+      ? extraCharges
+          .map((c) => ({ label: String(c.label || 'إضافة').trim().slice(0, 60), amount: Math.max(0, Number(c.amount) || 0) }))
+          .filter((c) => c.amount > 0)
+          .slice(0, 10)
+      : [];
+    const cleanExtra = cleanExtraList.length > 0
+      ? cleanExtraList.reduce((s, c) => s + c.amount, 0)
+      : Math.max(0, Number(extraChargesTotal) || 0);
     const netTotal = Math.max(0, subtotal - cleanDiscount + cleanExtra);
     const cleanPaid = Math.min(netTotal, Math.max(0, Number(paidAmount) || 0));
     const remainingDebt = Math.max(0, netTotal - cleanPaid);
-    const canEditCust = isOwner || allowedTabs.includes('customers');
     const supplier = supplierId ? customers.find((c) => c.id === supplierId) : undefined;
+    if (remainingDebt > 0 && !supplier) {
+      pushToast('يجب اختيار مورد مسجل للفاتورة الآجلة أو المدفوعة جزئياً', 'warning');
+      return null;
+    }
+    const cur = getActiveCurrencySymbol();
 
     try {
       const batch = writeBatch(db);
-      // Aggregate purchases by productId in case an item was added twice
       const agg = new Map<string, { addQty: number; unitCost: number }>();
       valid.forEach((it) => {
         const prev = agg.get(it.productId);
@@ -2469,7 +2720,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
-      if (remainingDebt > 0 && supplier && canEditCust) {
+      if (remainingDebt > 0 && supplier) {
         batch.update(doc(db, 'customers', supplier.id), {
           balance: supplier.balance - remainingDebt,
         });
@@ -2487,7 +2738,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         fee: 0,
         partyName: supplier?.name || supplierName || 'مورد نقدي',
         category: remainingDebt > 0 ? 'فاتورة شراء (آجل / جزئي)' : 'فاتورة شراء نقدي',
-        note: `${note ? `${note} — ` : ''}${summary} | إجمالي ${netTotal.toLocaleString('en-US')} ج.م${cleanDiscount > 0 ? ` (خصم ${cleanDiscount})` : ''}${remainingDebt > 0 ? ` | متبقي للمورد ${remainingDebt.toLocaleString('en-US')} ج.م` : ''}`.slice(0, 490),
+        note: `${note ? `${note} — ` : ''}${summary} | إجمالي ${netTotal.toLocaleString('en-US')} ${cur}${cleanDiscount > 0 ? ` (خصم ${cleanDiscount})` : ''}${remainingDebt > 0 ? ` | متبقي للمورد ${remainingDebt.toLocaleString('en-US')} ${cur}` : ''}`.slice(0, 490),
         items: valid.map((i) => ({
           productId: i.productId,
           sku: i.sku || '',
@@ -2498,6 +2749,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoiceTotal: netTotal,
         discountAmount: cleanDiscount,
         extraChargesTotal: cleanExtra,
+        ...(cleanExtraList.length > 0 ? { extraCharges: cleanExtraList } : {}),
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
@@ -2514,14 +2767,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const transferStockBetweenWarehouses: StoreContextValue['transferStockBetweenWarehouses'] = async ({
     productId,
     toWarehouse,
+    toBranch,
     qty,
     note,
   }) => {
     const u = await ensureUser();
     if (!u) return false;
     const prod = products.find((p) => p.id === productId);
-    if (!prod || prod.warehouse === toWarehouse) {
-      pushToast('اختر مخزناً مختلفاً عن المخزن الحالي للصنف', 'warning');
+    if (!prod) return false;
+    const targetWarehouse = toWarehouse || prod.warehouse;
+    const targetBranch = toBranch !== undefined ? toBranch.trim().slice(0, 80) : (prod.branch || '');
+    const sameWh = targetWarehouse === prod.warehouse;
+    const sameBr = targetBranch === (prod.branch || '');
+    if (sameWh && sameBr) {
+      pushToast('اختر مخزناً أو فرعاً مختلفاً عن الموقع الحالي للصنف', 'warning');
       return false;
     }
     const moveQty = Math.min(prod.qty, Math.max(1, Math.round(qty)));
@@ -2532,28 +2791,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const ts = nowIso();
     const whLabel = (w: WarehouseType) =>
       w === 'devices' ? 'الأجهزة' : w === 'accessories' ? 'الإكسسوارات' : w === 'parts' ? 'قطع الغيار' : 'الأصول الثابتة';
+    const destLabel = `${whLabel(targetWarehouse)}${targetBranch ? ` (${targetBranch})` : ''}`;
+    const srcLabel = `${whLabel(prod.warehouse)}${prod.branch ? ` (${prod.branch})` : ''}`;
     try {
       const batch = writeBatch(db);
       const existingTarget = products.find(
         (p) =>
           p.id !== prod.id &&
-          p.warehouse === toWarehouse &&
+          p.warehouse === targetWarehouse &&
+          (p.branch || '') === targetBranch &&
           (p.sku === prod.sku || p.name.trim().toLowerCase() === prod.name.trim().toLowerCase())
       );
 
       if (moveQty >= prod.qty && !existingTarget) {
-        // Move entire item record directly to target warehouse
         batch.update(doc(db, 'products', prod.id), {
-          warehouse: toWarehouse,
-          notes: `${prod.notes ? `${prod.notes} | ` : ''}نُقل من ${whLabel(prod.warehouse)}${note ? `: ${note}` : ''}`.slice(0, 490),
+          warehouse: targetWarehouse,
+          ...(targetBranch ? { branch: targetBranch } : {}),
+          notes: `${prod.notes ? `${prod.notes} | ` : ''}نُقل من ${srcLabel}${note ? `: ${note}` : ''}`.slice(0, 490),
           updatedAt: ts,
         });
       } else {
-        // Deduct from source product
-        batch.update(doc(db, 'products', prod.id), {
-          qty: Math.max(0, prod.qty - moveQty),
-          updatedAt: ts,
-        });
+        const nextSrcQty = Math.max(0, prod.qty - moveQty);
+        const srcPatch: Record<string, unknown> = { qty: nextSrcQty, updatedAt: ts };
+        if (nextSrcQty <= 0 && prod.showInStore) {
+          srcPatch.showInStore = false;
+          batch.delete(doc(db, 'publicStoreItems', prod.id));
+        }
+        batch.update(doc(db, 'products', prod.id), srcPatch);
         if (existingTarget) {
           batch.update(doc(db, 'products', existingTarget.id), {
             qty: existingTarget.qty + moveQty,
@@ -2565,18 +2829,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           batch.set(destRef, {
             ...rest,
             ownerId: u.uid,
-            warehouse: toWarehouse,
+            warehouse: targetWarehouse,
+            ...(targetBranch ? { branch: targetBranch } : {}),
             qty: moveQty,
-            notes: `محوّل من ${whLabel(prod.warehouse)}${note ? ` — ${note}` : ''}`.slice(0, 490),
+            notes: `محوّل من ${srcLabel}${note ? ` — ${note}` : ''}`.slice(0, 490),
             updatedAt: ts,
           });
         }
       }
       await batch.commit();
-      pushToast(
-        `تم تحويل ${moveQty} من "${prod.name}" من ${whLabel(prod.warehouse)} إلى ${whLabel(toWarehouse)} بنجاح`,
-        'success'
-      );
+      pushToast(`تم تحويل ${moveQty} من "${prod.name}" إلى ${destLabel} بنجاح`, 'success');
       return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'products');
@@ -2584,15 +2846,290 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const deleteTransaction = async (id: string) => {
+  const returnPurchaseItems: StoreContextValue['returnPurchaseItems'] = async ({
+    purchaseTx,
+    items,
+    refundMode,
+    supplierId,
+    walletName,
+    note,
+  }) => {
     const u = await ensureUser();
-    if (!u) return;
-    try {
-      await deleteDoc(doc(db, 'transactions', id));
-      pushToast('تم حذف الحركة المالية', 'info');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `transactions/${id}`);
+    if (!u || items.length === 0) return null;
+    const validReqs = items.filter((i) => Number(i.qty) > 0);
+    if (validReqs.length === 0) return null;
+
+    const isCredit = refundMode === 'credit';
+    const matchedSupplier =
+      (supplierId ? customers.find((c) => c.id === supplierId) : undefined) ||
+      customers.find((c) => c.kind === 'supplier' && c.name === purchaseTx.partyName);
+    if (isCredit && !matchedSupplier) {
+      pushToast('يجب اختيار مورد مسجل لخصم مرتجع الشراء من حسابه.', 'warning');
+      return null;
     }
+
+    const ts = nowIso();
+    const actorName = getActorDisplayName();
+    const cur = getActiveCurrencySymbol();
+    const purRef = doc(db, 'transactions', purchaseTx.id);
+    const retTxRef = doc(collection(db, 'transactions'));
+
+    try {
+      const createdTx = await runTransaction(db, async (transaction) => {
+        const purSnap = await transaction.get(purRef);
+        if (!purSnap.exists()) {
+          throw new Error('لم يتم العثور على فاتورة الشراء.');
+        }
+        const freshPur = { id: purSnap.id, ...(purSnap.data() as Omit<Transaction, 'id'>) };
+        if (freshPur.voided) {
+          throw new Error('هذه الفاتورة ملغاة ولا يمكن عمل مرتجع عليها.');
+        }
+        if (freshPur.returnStatus === 'returned') {
+          throw new Error('تم إرجاع فاتورة الشراء بالكامل مسبقاً.');
+        }
+
+        const purItems = Array.isArray(freshPur.items) ? freshPur.items.map((li) => ({ ...li })) : [];
+        const resolvedItems: { productId?: string; sku?: string; name: string; qty: number; unitPrice: number }[] = [];
+
+        for (const reqItem of validReqs) {
+          const reqQty = Math.round(Number(reqItem.qty) || 0);
+          if (reqQty <= 0) continue;
+          const matchIdx =
+            typeof reqItem.lineIndex === 'number' && reqItem.lineIndex >= 0 && reqItem.lineIndex < purItems.length
+              ? reqItem.lineIndex
+              : purItems.findIndex((li) => (reqItem.productId ? li.productId === reqItem.productId : li.name === reqItem.name));
+          if (matchIdx < 0) {
+            throw new Error(`الصنف "${reqItem.name}" غير موجود في فاتورة الشراء.`);
+          }
+          const line = purItems[matchIdx];
+          const alreadyRet = Number(line.returnedQty || 0);
+          const available = Math.max(0, Number(line.qty || 0) - alreadyRet);
+          if (reqQty > available) {
+            throw new Error(`الكمية المطلوبة أكبر من المتاح للمرتجع (المتاح: ${available})`);
+          }
+          purItems[matchIdx] = { ...line, returnedQty: alreadyRet + reqQty };
+          resolvedItems.push({
+            productId: line.productId,
+            sku: line.sku || '',
+            name: line.name,
+            qty: reqQty,
+            unitPrice: line.unitPrice,
+          });
+        }
+
+        if (resolvedItems.length === 0) {
+          throw new Error('لم يتم تحديد أي كمية صالحة لمرتجع الشراء.');
+        }
+
+        const totalRefund = Math.round(resolvedItems.reduce((s, i) => s + i.qty * i.unitPrice, 0) * 100) / 100;
+
+        // Read products & supplier before writes
+        const deductMap = new Map<string, number>();
+        resolvedItems.forEach((li) => {
+          if (li.productId) {
+            deductMap.set(li.productId, (deductMap.get(li.productId) || 0) + li.qty);
+          }
+        });
+        const prodSnaps: { ref: ReturnType<typeof doc>; data: Product; subQty: number }[] = [];
+        for (const [pid, subQty] of deductMap.entries()) {
+          const pRef = doc(db, 'products', pid);
+          const pSnap = await transaction.get(pRef);
+          if (pSnap.exists()) {
+            const pData = pSnap.data() as Product;
+            if (!pData.isService) {
+              if (Number(pData.qty || 0) < subQty) {
+                throw new Error(`الكمية المتاحة بالمخزن للصنف "${pData.name}" (${pData.qty}) أقل من كمية المرتجع المطلوبة (${subQty}).`);
+              }
+              prodSnaps.push({ ref: pRef, data: pData, subQty });
+            }
+          }
+        }
+
+        let supRef: ReturnType<typeof doc> | null = null;
+        let freshSupBalance = 0;
+        if (isCredit && matchedSupplier) {
+          supRef = doc(db, 'customers', matchedSupplier.id);
+          const sSnap = await transaction.get(supRef);
+          if (!sSnap.exists()) {
+            throw new Error('لم يتم العثور على حساب المورد.');
+          }
+          freshSupBalance = Number((sSnap.data() as Customer).balance || 0);
+        }
+
+        const allReturned =
+          purItems.length > 0 && purItems.every((li) => Number(li.returnedQty || 0) >= Number(li.qty || 0));
+        const nextReturnStatus: Transaction['returnStatus'] = allReturned ? 'returned' : 'partial_returned';
+
+        transaction.update(purRef, {
+          items: purItems,
+          returnStatus: nextReturnStatus,
+        });
+
+        for (const ps of prodSnaps) {
+          const nextQty = Math.max(0, Number(ps.data.qty || 0) - ps.subQty);
+          const patch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+          if (nextQty <= 0 && ps.data.showInStore) {
+            patch.showInStore = false;
+            transaction.delete(doc(db, 'publicStoreItems', ps.ref.id));
+          }
+          transaction.update(ps.ref, patch);
+        }
+
+        if (supRef && isCredit && totalRefund > 0) {
+          transaction.update(supRef, {
+            balance: Math.round((freshSupBalance + totalRefund) * 100) / 100,
+          });
+        }
+
+        const summaryText = resolvedItems.map((i) => `${i.name} (×${i.qty} @ ${i.unitPrice})`).join('، ');
+        const txPayload: Omit<Transaction, 'id'> = {
+          ownerId: u.uid,
+          refNo: generateCode('PRET-'),
+          type: 'purchase',
+          direction: 'in',
+          walletName,
+          amount: isCredit ? 0 : totalRefund,
+          fee: 0,
+          partyName: matchedSupplier?.name || freshPur.partyName || 'مورد',
+          category: isCredit ? 'مرتجع شراء (خصم من حساب المورد)' : 'مرتجع شراء نقدي',
+          note: `${note ? `${note} — ` : ''}مرتجع شراء من ${freshPur.refNo}: ${summaryText} = ${totalRefund.toLocaleString('en-US')} ${cur}`.slice(0, 480),
+          items: resolvedItems.slice(0, 100),
+          invoiceTotal: totalRefund,
+          originalRefNo: freshPur.refNo,
+          createdByName: actorName,
+          createdAt: ts,
+        };
+        transaction.set(retTxRef, txPayload);
+        return { id: retTxRef.id, ...txPayload } as Transaction;
+      });
+
+      pushToast(`تم إصدار فاتورة مرتجع شراء ${createdTx.refNo} بنجاح`, 'warning');
+      return createdTx;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('الكمية') || msg.includes('فاتورة') || msg.includes('مورد')) {
+        pushToast(msg, 'error');
+        return null;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'transactions');
+      return null;
+    }
+  };
+
+  const voidTransaction: StoreContextValue['voidTransaction'] = async (id, reason) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    const cleanReason = String(reason || '').trim().slice(0, 280);
+    if (!cleanReason) {
+      pushToast('يرجى كتابة سبب إلغاء الحركة المالية.', 'warning');
+      return false;
+    }
+    const ts = nowIso();
+    const actorName = getActorDisplayName();
+    const txRef = doc(db, 'transactions', id);
+    const localTarget = transactions.find((t) => t.id === id);
+    const pairLocal =
+      localTarget &&
+      localTarget.type === 'transfer' &&
+      (localTarget.refNo.endsWith('-OUT') || localTarget.refNo.endsWith('-IN'))
+        ? transactions.find(
+            (t) =>
+              t.id !== id &&
+              t.refNo ===
+                (localTarget.refNo.endsWith('-OUT')
+                  ? `${localTarget.refNo.slice(0, -4)}-IN`
+                  : `${localTarget.refNo.slice(0, -3)}-OUT`)
+          )
+        : undefined;
+
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(txRef);
+        if (!snap.exists()) {
+          throw new Error('لم يتم العثور على الحركة المالية.');
+        }
+        const orig = snap.data() as Omit<Transaction, 'id'>;
+        if (orig.voided) {
+          throw new Error('هذه الحركة المالية ملغاة مسبقاً.');
+        }
+        if (orig.reversesRefNo) {
+          throw new Error('لا يمكن إلغاء قيد عكسي.');
+        }
+
+        const pairRef = pairLocal ? doc(db, 'transactions', pairLocal.id) : null;
+        const pairSnap = pairRef ? await transaction.get(pairRef) : null;
+        const pairOrig = pairSnap?.exists() ? (pairSnap.data() as Omit<Transaction, 'id'>) : null;
+
+        const voidRefNo = generateCode('VOID-');
+        transaction.update(txRef, {
+          voided: true,
+          voidedAt: ts,
+          voidedBy: actorName,
+          voidReason: cleanReason,
+          voidRefNo,
+        });
+
+        const revRef = doc(collection(db, 'transactions'));
+        transaction.set(revRef, {
+          ownerId: u.uid,
+          refNo: voidRefNo,
+          type: orig.type,
+          direction: orig.direction === 'in' ? 'out' : 'in',
+          walletName: orig.walletName,
+          amount: orig.amount,
+          fee: orig.fee || 0,
+          partyName: orig.partyName,
+          category: `قيد عكسي لإلغاء (${orig.category || orig.refNo})`,
+          note: `إلغاء الحركة ${orig.refNo} — السبب: ${cleanReason} — بواسطة: ${actorName}`.slice(0, 480),
+          reversesRefNo: orig.refNo,
+          originalRefNo: orig.refNo,
+          createdByName: actorName,
+          createdAt: ts,
+        });
+
+        if (pairRef && pairOrig && !pairOrig.voided) {
+          const pairVoidRefNo = generateCode('VOID-');
+          transaction.update(pairRef, {
+            voided: true,
+            voidedAt: ts,
+            voidedBy: actorName,
+            voidReason: cleanReason,
+            voidRefNo: pairVoidRefNo,
+          });
+          const pairRevRef = doc(collection(db, 'transactions'));
+          transaction.set(pairRevRef, {
+            ownerId: u.uid,
+            refNo: pairVoidRefNo,
+            type: pairOrig.type,
+            direction: pairOrig.direction === 'in' ? 'out' : 'in',
+            walletName: pairOrig.walletName,
+            amount: pairOrig.amount,
+            fee: pairOrig.fee || 0,
+            partyName: pairOrig.partyName,
+            category: `قيد عكسي لإلغاء تحويل (${pairOrig.refNo})`,
+            note: `إلغاء طرف التحويل ${pairOrig.refNo} — السبب: ${cleanReason} — بواسطة: ${actorName}`.slice(0, 480),
+            reversesRefNo: pairOrig.refNo,
+            originalRefNo: pairOrig.refNo,
+            createdByName: actorName,
+            createdAt: ts,
+          });
+        }
+      });
+      pushToast('تم إلغاء الحركة المالية وإنشاء قيد عكسي بنجاح', 'info');
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('ملغاة') || msg.includes('عكسي') || msg.includes('الحركة')) {
+        pushToast(msg, 'warning');
+        return false;
+      }
+      handleFirestoreError(err, OperationType.UPDATE, `transactions/${id}`);
+      return false;
+    }
+  };
+
+  const deleteTransaction = async (id: string) => {
+    await voidTransaction(id, 'إلغاء حركة مالية');
   };
 
   const addStaff = async (payload: Omit<StaffMember, 'id' | 'ownerId' | 'createdAt'>) => {
@@ -2626,7 +3163,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const u = await ensureUser();
     if (!u) return;
     try {
-      await deleteDoc(doc(db, 'staff', id));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'staff', id));
+      appUsers
+        .filter((au) => au.staffId === id)
+        .forEach((au) => {
+          batch.update(doc(db, 'appUsers', au.id), { staffId: '' });
+        });
+      await batch.commit();
       pushToast('تم حذف الموظف', 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `staff/${id}`);
@@ -2635,7 +3179,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const transferBetweenWallets: StoreContextValue['transferBetweenWallets'] = async (payload) => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
     const isOwnerNow = Boolean(user && workspaceOwnerIdRef.current && user.uid === workspaceOwnerIdRef.current);
     const forcedTarget = !isOwnerNow ? (currentAppUser?.forcedTransferTargetWallet || '').trim() : '';
     const effectiveTo = forcedTarget || payload.toWallet;
@@ -2643,10 +3187,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const fee = Math.max(0, Number(payload.fee) || 0);
     if (amount <= 0 || !payload.fromWallet || !effectiveTo || payload.fromWallet === effectiveTo) {
       pushToast('اختر خزينتين مختلفتين وأدخل مبلغاً صحيحاً', 'warning');
-      return;
+      return false;
     }
     const ts = nowIso();
     const refBase = generateCode('TRF-');
+    const cur = getActiveCurrencySymbol();
     try {
       const batch = writeBatch(db);
       batch.set(doc(collection(db, 'transactions')), {
@@ -2660,6 +3205,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: effectiveTo,
         category: 'تحويل بين الخزائن',
         note: payload.note || `تحويل صادر إلى ${effectiveTo}`,
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       });
       batch.set(doc(collection(db, 'transactions')), {
@@ -2673,12 +3219,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: payload.fromWallet,
         category: 'تحويل بين الخزائن',
         note: payload.note || `تحويل وارد من ${payload.fromWallet}`,
+        createdByName: getActorDisplayName(),
         createdAt: ts,
       });
       await batch.commit();
-      pushToast(`تم تحويل ${amount.toLocaleString('en-US')} ج.م من "${payload.fromWallet}" إلى "${effectiveTo}"`, 'success');
+      pushToast(`تم تحويل ${amount.toLocaleString('en-US')} ${cur} من "${payload.fromWallet}" إلى "${effectiveTo}"`, 'success');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
+      return false;
     }
   };
 
@@ -2688,6 +3237,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
     const ownerId = workspaceOwnerIdRef.current;
+    let rollbackAuth: (() => Promise<void>) | null = null;
     try {
       const cleanPin = payload.pin ? normalizePinDigits(payload.pin) : '';
       if (payload.pin && payload.pin.trim() !== '' && !isValidFourDigitPin(cleanPin)) {
@@ -2695,7 +3245,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
       const hashedPin = cleanPin ? await hashQuickPin(cleanPin) : { pinHash: '', pinSalt: '' };
-      const { uid, email, username } = await provisionStaffAuthUser(payload.username, payload.password);
+      const { uid, email, username, rollback } = await provisionStaffAuthUser(payload.username, payload.password);
+      rollbackAuth = rollback;
       const linkedStaff = staff.find((s) => s.id === payload.staffId);
       const ts = nowIso();
       const docData: Omit<AppUser, 'id'> = {
@@ -2746,9 +3297,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       }
       await batch.commit();
+      rollbackAuth = null;
+      await finalizeStaffProvisioning();
       pushToast(`تم إنشاء حساب المستخدم "@${username}"${linkedStaff ? ` وربطه بالموظف "${linkedStaff.name}"` : ''} بنجاح!`, 'success');
       return true;
     } catch (err) {
+      if (rollbackAuth) {
+        try {
+          await rollbackAuth();
+        } catch {
+          // best-effort rollback
+        }
+      }
       const msg = err instanceof Error ? err.message : 'تعذّر إنشاء حساب المستخدم';
       pushToast(msg, 'error');
       return false;
@@ -2863,31 +3423,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const u = await ensureUser();
     if (!u) return;
     try {
-      const nextWallets = patch.wallets ?? settings.wallets;
-      const derivedCsv =
+      const { ownerPinHash: _h, ownerPinSalt: _s, ...safePatch } = patch;
+      const nextWallets = safePatch.wallets ?? settings.wallets;
+      const derivedCsv = (
         Array.isArray(nextWallets) && nextWallets.length > 0
           ? nextWallets
               .filter((w) => w && w.active !== false && w.name.trim())
               .map((w) => w.name.trim())
               .join('\n')
-          : patch.customWalletsCsv ?? settings.customWalletsCsv ?? '';
+          : safePatch.customWalletsCsv ?? settings.customWalletsCsv ?? ''
+      ).slice(0, 1200);
       const rawMerged: ShopSettings = {
         ...DEFAULT_SETTINGS,
         ...settings,
-        ...patch,
+        ...safePatch,
+        shopName: String((safePatch.shopName ?? settings.shopName ?? DEFAULT_SETTINGS.shopName) || DEFAULT_SETTINGS.shopName).trim().slice(0, 160) || DEFAULT_SETTINGS.shopName,
         customWalletsCsv: derivedCsv,
         ownerId: u.uid,
         updatedAt: nowIso(),
       };
-      // Strip any accidental undefined fields so Firestore setDoc never rejects the write
       const cleanMerged = Object.fromEntries(
-        Object.entries(rawMerged).filter(([, v]) => v !== undefined)
+        Object.entries(rawMerged).filter(([k, v]) => v !== undefined && k !== 'ownerPinHash' && k !== 'ownerPinSalt')
       ) as ShopSettings;
       await setDoc(doc(db, 'settings', u.uid), cleanMerged, { merge: true });
       await syncPublicStoreInfoDoc(u.uid, cleanMerged);
       pushToast('تم حفظ الإعدادات وتطبيقها على كامل السيستم بنجاح', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `settings/${u.uid}`);
+    }
+  };
+
+  const saveOwnerPin: StoreContextValue['saveOwnerPin'] = async (pinHash, pinSalt) => {
+    if (!auth.currentUser || !workspaceOwnerIdRef.current || auth.currentUser.uid !== workspaceOwnerIdRef.current) {
+      pushToast('فقط مالك المؤسسة يمكنه تعديل رمز القفل السريع للمالك.', 'error');
+      return;
+    }
+    const ownerId = workspaceOwnerIdRef.current;
+    try {
+      await setDoc(
+        doc(db, 'ownerSecrets', ownerId),
+        {
+          ownerId,
+          ownerPinHash: String(pinHash || '').slice(0, 256),
+          ownerPinSalt: String(pinSalt || '').slice(0, 128),
+          updatedAt: nowIso(),
+        },
+        { merge: true }
+      );
+      pushToast(pinHash ? 'تم حفظ رمز قفل المالك بنجاح' : 'تم إلغاء رمز قفل المالك', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `ownerSecrets/${ownerId}`);
     }
   };
 
@@ -2926,13 +3511,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }, 450);
   };
 
-  const restoreBackupJson = async (backup: {
-    products?: Product[];
-    customers?: Customer[];
-    repairs?: RepairTicket[];
-    staff?: StaffMember[];
-    settings?: Partial<ShopSettings>;
-  }) => {
+  const restoreBackupJson: StoreContextValue['restoreBackupJson'] = async (backup) => {
     const u = await ensureUser();
     if (!u) return 0;
     const clampNum = (v: unknown, min = 0, max = 1000000000) => {
@@ -2940,23 +3519,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!Number.isFinite(n)) return min;
       return Math.min(max, Math.max(min, n));
     };
+    const isValidDocId = (id: unknown): id is string =>
+      typeof id === 'string' && /^[A-Za-z0-9_-]{4,128}$/.test(id);
     const ts = nowIso();
     let totalRestored = 0;
 
     try {
-      const ops: { col: string; data: Record<string, unknown> }[] = [];
+      const ops: { col: string; id?: string; data: Record<string, unknown> }[] = [];
 
       if (Array.isArray(backup.products)) {
         const validWarehouses = new Set(['devices', 'accessories', 'parts', 'assets']);
         backup.products.forEach((p, idx) => {
           ops.push({
             col: 'products',
+            id: isValidDocId(p.id) ? p.id : undefined,
             data: {
               ownerId: u.uid,
               sku: String(p.sku || `BK-${Date.now()}-${idx}`).slice(0, 64),
               barcode2: String(p.barcode2 || '').slice(0, 64),
               name: String(p.name || 'صنف مسترجع').slice(0, 200),
               warehouse: validWarehouses.has(p.warehouse) ? p.warehouse : 'parts',
+              ...(p.branch ? { branch: String(p.branch).slice(0, 80) } : {}),
               category: String(p.category || 'عام').slice(0, 80),
               brand: String(p.brand || '').slice(0, 60),
               imei: String(p.imei || '').slice(0, 64),
@@ -2978,6 +3561,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               showInStore: Boolean(p.showInStore),
               storePrice: clampNum(p.storePrice ?? p.retailPrice ?? 0),
               notes: String(p.notes || '').slice(0, 500),
+              ...(p.customFields && typeof p.customFields === 'object' ? { customFields: p.customFields } : {}),
               updatedAt: ts,
             },
           });
@@ -2990,6 +3574,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         backup.customers.forEach((c) => {
           ops.push({
             col: 'customers',
+            id: isValidDocId(c.id) ? c.id : undefined,
             data: {
               ownerId: u.uid,
               name: String(c.name || 'عميل').slice(0, 160),
@@ -3007,6 +3592,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               blacklisted: Boolean(c.blacklisted),
               blacklistReason: String(c.blacklistReason || '').slice(0, 300),
               notes: String(c.notes || '').slice(0, 500),
+              ...(c.customFields && typeof c.customFields === 'object' ? { customFields: c.customFields } : {}),
               createdAt: String(c.createdAt || ts).slice(0, 64),
             },
           });
@@ -3025,6 +3611,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         backup.repairs.forEach((r, idx) => {
           ops.push({
             col: 'repairs',
+            id: isValidDocId(r.id) ? r.id : undefined,
             data: {
               ownerId: u.uid,
               ticketNo: String(r.ticketNo || `R-BK-${idx + 1}`).slice(0, 64),
@@ -3037,11 +3624,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               technician: String(r.technician || '').slice(0, 120),
               status: validStatuses.has(r.status) ? r.status : 'received',
               deposit: clampNum(r.deposit ?? 0),
+              paidAmount: clampNum(r.paidAmount ?? r.deposit ?? 0),
               estimatedCost: clampNum(r.estimatedCost ?? 0),
               partsCost: clampNum(r.partsCost ?? 0),
               finalCost: clampNum(r.finalCost ?? 0),
               warrantyDays: clampNum(r.warrantyDays ?? 14, 0, 3650),
               notes: String(r.notes || '').slice(0, 1000),
+              ...(Array.isArray(r.partsLog) ? { partsLog: r.partsLog.slice(0, 50) } : {}),
               createdAt: String(r.createdAt || ts).slice(0, 64),
               updatedAt: ts,
             },
@@ -3055,6 +3644,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         backup.staff.forEach((s) => {
           ops.push({
             col: 'staff',
+            id: isValidDocId(s.id) ? s.id : undefined,
             data: {
               ownerId: u.uid,
               name: String(s.name || 'موظف').slice(0, 160),
@@ -3066,71 +3656,94 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               leaveBalance: clampNum(s.leaveBalance ?? 14, 0, 365),
               partnerShare: clampNum(s.partnerShare ?? 0, 0, 100),
               active: s.active !== false,
+              ...(s.linkedUserId ? { linkedUserId: String(s.linkedUserId).slice(0, 128) } : {}),
+              ...(s.linkedUsername ? { linkedUsername: String(s.linkedUsername).slice(0, 64) } : {}),
               createdAt: String(s.createdAt || ts).slice(0, 64),
             },
           });
         });
       }
 
-      for (let i = 0; i < ops.length; i += 400) {
+      if (Array.isArray(backup.sales)) {
+        backup.sales.forEach((s) => {
+          const { id: sid, ...rest } = s;
+          const clean = Object.fromEntries(
+            Object.entries(rest).filter(([, v]) => v !== undefined)
+          );
+          ops.push({
+            col: 'sales',
+            id: isValidDocId(sid) ? sid : undefined,
+            data: {
+              ...clean,
+              ownerId: u.uid,
+              createdAt: String(s.createdAt || ts).slice(0, 64),
+            },
+          });
+        });
+      }
+
+      if (Array.isArray(backup.installments)) {
+        backup.installments.forEach((ins) => {
+          const { id: iid, ...rest } = ins;
+          const clean = Object.fromEntries(
+            Object.entries(rest).filter(([, v]) => v !== undefined)
+          );
+          ops.push({
+            col: 'installments',
+            id: isValidDocId(iid) ? iid : undefined,
+            data: {
+              ...clean,
+              ownerId: u.uid,
+              createdAt: String(ins.createdAt || ts).slice(0, 64),
+            },
+          });
+        });
+      }
+
+      if (Array.isArray(backup.transactions)) {
+        backup.transactions.forEach((t) => {
+          const { id: tid, ...rest } = t;
+          const clean = Object.fromEntries(
+            Object.entries(rest).filter(([, v]) => v !== undefined)
+          );
+          ops.push({
+            col: 'transactions',
+            id: isValidDocId(tid) ? tid : undefined,
+            data: {
+              ...clean,
+              ownerId: u.uid,
+              createdAt: String(t.createdAt || ts).slice(0, 64),
+            },
+          });
+        });
+      }
+
+      for (let i = 0; i < ops.length; i += 350) {
         const batch = writeBatch(db);
-        const chunk = ops.slice(i, i + 400);
+        const chunk = ops.slice(i, i + 350);
         for (const item of chunk) {
-          const ref = doc(collection(db, item.col));
-          batch.set(ref, item.data);
+          const ref = item.id ? doc(db, item.col, item.id) : doc(collection(db, item.col));
+          batch.set(ref, item.data, { merge: true });
         }
         await batch.commit();
         totalRestored += chunk.length;
       }
 
       if (backup.settings && typeof backup.settings === 'object') {
-        const s = backup.settings;
+        const { ownerPinHash: _h, ownerPinSalt: _s, ...safeSettings } = backup.settings;
         const mergedSettings: ShopSettings = {
+          ...DEFAULT_SETTINGS,
+          ...settings,
+          ...safeSettings,
           ownerId: u.uid,
-          shopName: String(s.shopName || DEFAULT_SETTINGS.shopName).slice(0, 160),
-          shopNameEn: String(s.shopNameEn ?? DEFAULT_SETTINGS.shopNameEn).slice(0, 160),
-          tagline: String(s.tagline ?? DEFAULT_SETTINGS.tagline).slice(0, 200),
-          orderPhone: String(s.orderPhone ?? DEFAULT_SETTINGS.orderPhone).slice(0, 40),
-          supportPhone1: String(s.supportPhone1 ?? DEFAULT_SETTINGS.supportPhone1).slice(0, 40),
-          supportPhone2: String(s.supportPhone2 ?? DEFAULT_SETTINGS.supportPhone2).slice(0, 40),
-          address: String(s.address ?? DEFAULT_SETTINGS.address).slice(0, 240),
-          taxNumber: String(s.taxNumber ?? DEFAULT_SETTINGS.taxNumber ?? '').slice(0, 64),
-          commercialReg: String(s.commercialReg ?? DEFAULT_SETTINGS.commercialReg ?? '').slice(0, 64),
-          vatRate: clampNum(s.vatRate ?? DEFAULT_SETTINGS.vatRate ?? 0, 0, 100),
-          autoApplyVat: Boolean(s.autoApplyVat ?? DEFAULT_SETTINGS.autoApplyVat),
-          fontScale: clampNum(s.fontScale ?? DEFAULT_SETTINGS.fontScale ?? 100, 75, 150),
-          invoicePrefix: String(s.invoicePrefix ?? DEFAULT_SETTINGS.invoicePrefix).slice(0, 16),
-          repairPrefix: String(s.repairPrefix ?? DEFAULT_SETTINGS.repairPrefix).slice(0, 16),
-          quotePrefix: String(s.quotePrefix ?? DEFAULT_SETTINGS.quotePrefix ?? 'QT').slice(0, 16),
-          printWidth: s.printWidth === '58mm' || s.printWidth === 'A4' ? s.printWidth : '80mm',
-          showImeiOnInvoice: Boolean(s.showImeiOnInvoice ?? DEFAULT_SETTINGS.showImeiOnInvoice),
-          showBalanceOnInvoice: Boolean(s.showBalanceOnInvoice ?? DEFAULT_SETTINGS.showBalanceOnInvoice),
-          showSellerOnInvoice: Boolean(s.showSellerOnInvoice ?? DEFAULT_SETTINGS.showSellerOnInvoice),
-          lossSalePolicy:
-            s.lossSalePolicy === 'block' || s.lossSalePolicy === 'allow' ? s.lossSalePolicy : 'warn',
-          autoMarkupDevices: clampNum(s.autoMarkupDevices ?? DEFAULT_SETTINGS.autoMarkupDevices, 0, 500),
-          autoMarkupAccessories: clampNum(
-            s.autoMarkupAccessories ?? DEFAULT_SETTINGS.autoMarkupAccessories,
-            0,
-            500
-          ),
-          autoMarkupParts: clampNum(s.autoMarkupParts ?? DEFAULT_SETTINGS.autoMarkupParts, 0, 500),
-          commissionTiming: s.commissionTiming === 'on_ready' ? 'on_ready' : 'on_delivery',
-          storeOpen: s.storeOpen !== false,
-          hideStorePrices: Boolean(s.hideStorePrices ?? false),
-          facebookUrl: String(s.facebookUrl ?? '').slice(0, 300),
-          instagramUrl: String(s.instagramUrl ?? '').slice(0, 300),
-          whatsappRepairTemplate: String(
-            s.whatsappRepairTemplate ?? DEFAULT_SETTINGS.whatsappRepairTemplate
-          ).slice(0, 1500),
-          whatsappDebtTemplate: String(
-            s.whatsappDebtTemplate ?? DEFAULT_SETTINGS.whatsappDebtTemplate ?? ''
-          ).slice(0, 1500),
-          invoiceFooter: String(s.invoiceFooter ?? DEFAULT_SETTINGS.invoiceFooter).slice(0, 300),
+          shopName: String(safeSettings.shopName || settings.shopName || DEFAULT_SETTINGS.shopName).trim().slice(0, 160) || DEFAULT_SETTINGS.shopName,
           updatedAt: ts,
         };
-        await setDoc(doc(db, 'settings', u.uid), mergedSettings);
-        await syncPublicStoreInfoDoc(u.uid, mergedSettings);
+        const cleanSettings = Object.fromEntries(
+          Object.entries(mergedSettings).filter(([k, v]) => v !== undefined && k !== 'ownerPinHash' && k !== 'ownerPinSalt')
+        ) as ShopSettings;
+        await setDoc(doc(db, 'settings', u.uid), cleanSettings, { merge: true });
+        await syncPublicStoreInfoDoc(u.uid, cleanSettings);
         totalRestored += 1;
       }
 
@@ -3195,6 +3808,141 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return unique;
   }, [settings.branches, isOwner, currentAppUser?.allowedWarehouses]);
 
+  const ownerPinHash = ownerSecretsPin.pinHash || settings.ownerPinHash || '';
+  const ownerPinSalt = ownerSecretsPin.pinSalt || settings.ownerPinSalt || '';
+
+  const logAudit: StoreContextValue['logAudit'] = async (
+    action,
+    entityType,
+    entityRef,
+    beforeSummary = '',
+    afterSummary = ''
+  ) => {
+    const u = await ensureUser();
+    if (!u) return;
+    try {
+      await addDoc(collection(db, 'auditLogs'), {
+        ownerId: u.uid,
+        actorName: getActorDisplayName(),
+        action: String(action).slice(0, 120),
+        entityType: String(entityType).slice(0, 60),
+        entityRef: String(entityRef).slice(0, 80),
+        beforeSummary: String(beforeSummary).slice(0, 300),
+        afterSummary: String(afterSummary).slice(0, 300),
+        createdAt: nowIso(),
+      });
+    } catch {
+      // non-blocking audit log
+    }
+  };
+
+  const openShift: StoreContextValue['openShift'] = async (openingCash, walletName) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    const cleanOpening = Math.max(0, Number(openingCash) || 0);
+    const chosenWallet = (walletName || activeWallets[0] || 'خزينة المحل').slice(0, 80);
+    const existingOpen = shifts.find((s) => s.status === 'open' && s.walletName === chosenWallet);
+    if (existingOpen) {
+      pushToast(`توجد وردية مفتوحة بالفعل على "${chosenWallet}" بواسطة ${existingOpen.cashierName}.`, 'warning');
+      return false;
+    }
+    const ts = nowIso();
+    const actorName = getActorDisplayName();
+    try {
+      await addDoc(collection(db, 'shifts'), {
+        ownerId: u.uid,
+        cashierName: actorName,
+        walletName: chosenWallet,
+        openingCash: cleanOpening,
+        expectedCash: cleanOpening,
+        countedCash: 0,
+        diff: 0,
+        tolerance: 5,
+        reason: '',
+        status: 'open',
+        openedAt: ts,
+      });
+      void logAudit('فتح وردية', 'shift', chosenWallet, '', `رصيد افتتاحي ${cleanOpening} ${getActiveCurrencySymbol()}`);
+      pushToast(`تم فتح الوردية على "${chosenWallet}" برصيد افتتاحي ${cleanOpening.toLocaleString('en-US')} ${getActiveCurrencySymbol()}`, 'success');
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'shifts');
+      return false;
+    }
+  };
+
+  const closeShift: StoreContextValue['closeShift'] = async (shift, countedCash, reason) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    const cleanCounted = Math.max(0, Number(countedCash) || 0);
+    const sinceTx = transactions.filter(
+      (t) =>
+        !t.voided &&
+        t.walletName === shift.walletName &&
+        t.createdAt >= shift.openedAt
+    );
+    const inSum = sinceTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + (t.fee || 0), 0);
+    const outSum = sinceTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount + (t.fee || 0), 0);
+    const expectedCash = Math.round((shift.openingCash + inSum - outSum) * 100) / 100;
+    const diff = Math.round((cleanCounted - expectedCash) * 100) / 100;
+    const tolerance = shift.tolerance ?? 5;
+    const cleanReason = String(reason || '').trim().slice(0, 280);
+    if (Math.abs(diff) > tolerance && !cleanReason) {
+      pushToast(`يوجد فرق نقدي (${diff > 0 ? '+' : ''}${diff}) أكبر من حد التسامح (${tolerance}) — يرجى كتابة السبب.`, 'warning');
+      return false;
+    }
+    const ts = nowIso();
+    const actorName = getActorDisplayName();
+    const cur = getActiveCurrencySymbol();
+    const shiftRef = doc(db, 'shifts', shift.id);
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(shiftRef);
+        if (!snap.exists()) throw new Error('لم يتم العثور على الوردية.');
+        if ((snap.data() as ShiftSession).status !== 'open') throw new Error('هذه الوردية مغلقة مسبقاً.');
+
+        transaction.update(shiftRef, {
+          expectedCash,
+          countedCash: cleanCounted,
+          diff,
+          reason: cleanReason,
+          status: 'closed',
+          closedAt: ts,
+        });
+
+        if (diff !== 0) {
+          const diffTxRef = doc(collection(db, 'transactions'));
+          transaction.set(diffTxRef, {
+            ownerId: u.uid,
+            refNo: generateCode('SHF-'),
+            type: 'expense',
+            direction: diff > 0 ? 'in' : 'out',
+            walletName: shift.walletName,
+            amount: Math.abs(diff),
+            fee: 0,
+            partyName: shift.cashierName,
+            category: diff > 0 ? 'زيادة عدّ وردية' : 'عجز عدّ وردية',
+            note: `إقفال وردية (${shift.walletName}): متوقع ${expectedCash}، معدود ${cleanCounted}، فرق ${diff > 0 ? '+' : ''}${diff} ${cur}${cleanReason ? ` — السبب: ${cleanReason}` : ''}`.slice(0, 480),
+            createdByName: actorName,
+            createdAt: ts,
+          });
+        }
+      });
+      void logAudit(
+        'إقفال وردية',
+        'shift',
+        shift.walletName,
+        `متوقع ${expectedCash} ${cur}`,
+        `معدود ${cleanCounted} ${cur} (فرق ${diff > 0 ? '+' : ''}${diff})`
+      );
+      pushToast(`تم إقفال الوردية بنجاح (الفرق: ${diff > 0 ? '+' : ''}${diff} ${cur})`, diff === 0 ? 'success' : 'warning');
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `shifts/${shift.id}`);
+      return false;
+    }
+  };
+
   const value = useMemo<StoreContextValue>(
     () => ({
       user,
@@ -3219,9 +3967,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       staff,
       appUsers,
       settings,
+      ownerPinHash,
+      ownerPinSalt,
+      saveOwnerPin,
       allActiveWallets,
       activeWallets,
       activeBranches,
+      shifts,
+      auditLogs,
+      openShift,
+      closeShift,
+      logAudit,
       toasts,
       pushToast,
       syncPublicStore,
@@ -3238,6 +3994,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       returnSaleItems,
       createRepair,
       updateRepairStatus,
+      updateRepairDetails,
       consumeRepairPart,
       deleteRepair,
       createInstallment,
@@ -3252,8 +4009,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       recordPurchase,
       completePurchaseInvoice,
       recordPurchaseReturn,
+      returnPurchaseItems,
       recordSalesReturn,
       transferStockBetweenWarehouses,
+      voidTransaction,
       deleteTransaction,
       addStaff,
       updateStaff,
@@ -3283,8 +4042,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       customers,
       transactions,
       staff,
+      shifts,
+      auditLogs,
       appUsers,
       settings,
+      ownerSecretsPin,
       userTablePrefs,
       allActiveWallets,
       activeWallets,

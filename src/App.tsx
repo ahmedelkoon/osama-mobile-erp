@@ -14,6 +14,7 @@ import { InventoryAndStorePage } from './pages/InventoryAndStorePage';
 import { SalesAndTreasuryPage, type SalesSubTab } from './pages/SalesAndTreasuryPage';
 import { CustomersAndStaffPage } from './pages/CustomersAndStaffPage';
 import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
+import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
 import type { NavSection, UiMode } from './types';
 
 function isPublicStoreRoute(): boolean {
@@ -44,13 +45,14 @@ function loadInitialDarkMode(): boolean {
 }
 
 function AppShell() {
-  const { user, isOwner, currentAppUser, authLoading, settings, allowedTabs, signOut } = useStore();
+  const { user, isOwner, currentAppUser, authLoading, settings, ownerPinHash, ownerPinSalt, allowedTabs, signOut } = useStore();
   const [routeMode, setRouteMode] = useState<'erp' | 'store'>(() =>
     isPublicStoreRoute() ? 'store' : 'erp'
   );
   const [active, setActive] = useState<NavSection>('dashboard');
   const [openTabs, setOpenTabs] = useState<NavSection[]>(['dashboard']);
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('sales');
+  const [voucherDir, setVoucherDir] = useState<VoucherDirection>('in');
   const [searchOpen, setSearchOpen] = useState(false);
   const [blacklistJump, setBlacklistJump] = useState(false);
   const [uiMode, setUiMode] = useState<UiMode>(loadInitialUiMode);
@@ -251,19 +253,27 @@ function AppShell() {
     }
   }, [user, settings.shopName]);
 
+  const canAccessTab = (t: NavSection) =>
+    allowedTabs.includes(t) ||
+    (t === 'voucher' &&
+      (isOwner ||
+        allowedTabs.includes('transfers') ||
+        allowedTabs.includes('sales') ||
+        allowedTabs.includes('customers')));
+
   useEffect(() => {
-    if (user && !allowedTabs.includes(active)) {
+    if (user && !canAccessTab(active)) {
       const fallback = allowedTabs[0] || 'dashboard';
       setActive(fallback);
       setOpenTabs([fallback]);
     } else if (user) {
       setOpenTabs((prev) => {
-        const filtered = prev.filter((t) => allowedTabs.includes(t));
+        const filtered = prev.filter((t) => canAccessTab(t));
         if (!filtered.includes(active)) filtered.push(active);
         return filtered.length ? filtered : [active];
       });
     }
-  }, [user, allowedTabs, active]);
+  }, [user, allowedTabs, active, isOwner]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -338,6 +348,12 @@ function AppShell() {
     setActive('sales');
   };
 
+  const openVoucher = (dir: VoucherDirection) => {
+    setVoucherDir(dir);
+    setOpenTabs((prev) => (prev.includes('voucher') ? prev : [...prev, 'voucher']));
+    setActive('voucher');
+  };
+
   const renderTabContent = (tab: NavSection) => {
     switch (tab) {
       case 'dashboard':
@@ -363,6 +379,8 @@ function AppShell() {
         return <SalesAndTreasuryPage mode="sales" initialSubTab={salesSubTab} />;
       case 'transfers':
         return <SalesAndTreasuryPage mode="transfers" />;
+      case 'voucher':
+        return <VoucherPage initialDirection={voucherDir} />;
       case 'customers':
         return (
           <CustomersAndStaffPage
@@ -388,8 +406,8 @@ function AppShell() {
     : currentAppUser
     ? `@${currentAppUser.username}`
     : 'حساب موظف';
-  const activePinHash = isOwner ? settings.ownerPinHash : currentAppUser?.pinHash;
-  const activePinSalt = isOwner ? settings.ownerPinSalt : currentAppUser?.pinSalt;
+  const activePinHash = isOwner ? ownerPinHash : currentAppUser?.pinHash;
+  const activePinSalt = isOwner ? ownerPinSalt : currentAppUser?.pinSalt;
 
   return (
     <Layout
@@ -399,6 +417,7 @@ function AppShell() {
       onChangeUiMode={changeUiMode}
       onNavigate={navigate}
       onOpenSalesTab={openSalesTab}
+      onOpenVoucher={openVoucher}
       onCloseTab={closeTab}
       onOpenSearch={() => setSearchOpen(true)}
       onOpenBlacklist={() => {

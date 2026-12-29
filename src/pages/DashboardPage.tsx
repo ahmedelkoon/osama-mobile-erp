@@ -72,8 +72,8 @@ export function DashboardPage({
   const totalDebts = debtors.reduce((s, c) => s + c.balance, 0);
   const highDebtors = debtors.filter((c) => c.balance >= 5000);
 
-  const outOfStock = products.filter((p) => p.qty === 0);
-  const lowStock = products.filter((p) => p.qty > 0 && p.qty <= p.minQty);
+  const outOfStock = products.filter((p) => !p.isService && !p.inactive && p.qty === 0);
+  const lowStock = products.filter((p) => !p.isService && !p.inactive && p.qty > 0 && p.qty <= p.minQty);
   const stockCapital = products.reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
 
   const repairsReceived = repairs.filter((r) => r.status === 'received' || r.status === 'diagnosing').length;
@@ -83,15 +83,34 @@ export function DashboardPage({
   const activeInstallments = installments.filter((i) => i.status !== 'completed');
 
   const chartSeries = useMemo(() => {
-    const days = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'اليوم'];
-    const baseSales = totalSales || 15200;
-    const baseProfit = totalProfit || 3450;
-    return days.map((name, idx) => ({
-      name,
-      مبيعات: Math.round((baseSales / 7) * (0.65 + ((idx * 17) % 10) * 0.08)),
-      أرباح: Math.round((baseProfit / 7) * (0.65 + ((idx * 13) % 10) * 0.08)),
-    }));
-  }, [totalSales, totalProfit]);
+    const dayNames = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const buckets: { key: string; name: string; مبيعات: number; أرباح: number }[] = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      buckets.push({
+        key,
+        name: i === 0 ? 'اليوم' : dayNames[d.getDay()],
+        مبيعات: 0,
+        أرباح: 0,
+      });
+    }
+    const map = new Map(buckets.map((b) => [b.key, b]));
+    sales
+      .filter((s) => s.status === 'completed')
+      .forEach((s) => {
+        const dt = new Date(s.createdAt);
+        if (Number.isNaN(dt.getTime())) return;
+        const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        const bucket = map.get(key);
+        if (bucket) {
+          bucket.مبيعات += Math.round(s.total || 0);
+          bucket.أرباح += Math.round(s.profit || 0);
+        }
+      });
+    return buckets.map(({ name, مبيعات, أرباح }) => ({ name, مبيعات, أرباح }));
+  }, [sales]);
 
   const warehouseMix = useMemo(() => {
     const map = [

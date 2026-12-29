@@ -370,7 +370,7 @@ export function UserPermissionsModal({
       allowCreditSale: true,
       hideTreasuryBalance: false,
       hideCustomerBalances: false,
-      perms: DEFAULT_PERMS_BY_ROLE('manager'),
+      perms: DEFAULT_PERMS_BY_ROLE('cashier'),
       quickPin: '',
       clearPin: false,
     };

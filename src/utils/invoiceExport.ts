@@ -338,7 +338,10 @@ export function installmentToInvoiceDoc(
 ): UnifiedInvoiceDoc {
   const cust = customers.find((c) => c.id === contract.customerId);
   const paidInstallments = Math.max(0, contract.paidMonths) * Math.max(0, contract.monthlyAmount);
-  const totalPaid = Math.min(contract.totalPayable, contract.downPayment + paidInstallments);
+  const totalPaid = Math.min(
+    contract.totalPayable,
+    Math.max(0, contract.downPayment || 0) + Math.max(0, contract.adminFee || 0) + paidInstallments
+  );
   const remaining = Math.max(0, contract.totalPayable - totalPaid);
 
   return {
@@ -1139,15 +1142,26 @@ export function buildInvoiceWhatsAppText(doc: UnifiedInvoiceDoc, settings: ShopS
   }
   lines.push('━━━━━━━━━━━━');
   if ((doc.discount || 0) > 0) lines.push(`🏷️ الخصم: -${formatEGP(doc.discount || 0)}`);
+  if ((doc.taxAmount || 0) > 0) lines.push(`🧾 ضريبة القيمة المضافة: +${formatEGP(doc.taxAmount || 0)}`);
   if ((doc.additionAmount || 0) > 0) {
     lines.push(`➕ ${doc.additionLabel || 'إضافة'}: +${formatEGP(doc.additionAmount || 0)}`);
   }
   for (const chg of doc.extraCharges || []) {
     if (chg.amount > 0) lines.push(`➕ ${chg.label}: +${formatEGP(chg.amount)}`);
   }
+  if ((doc.tradeInCredit || 0) > 0) {
+    lines.push(`🔄 خصم استبدال جهاز: -${formatEGP(doc.tradeInCredit || 0)}`);
+  }
   lines.push(`💰 *الإجمالي النهائي: ${formatEGP(doc.total)}*`);
   if (doc.paidAmount !== undefined) lines.push(`✅ المدفوع: ${formatEGP(doc.paidAmount)}`);
   if ((doc.remainingAmount || 0) > 0) lines.push(`⏳ المتبقي: ${formatEGP(doc.remainingAmount || 0)}`);
+  if (settings.showBalanceOnInvoice && typeof doc.partyBalance === 'number' && doc.partyBalance !== 0) {
+    lines.push(
+      doc.partyBalance > 0
+        ? `📌 رصيد الحساب الحالي (عليه): ${formatEGP(doc.partyBalance)}`
+        : `📌 رصيد الحساب الحالي (له): ${formatEGP(Math.abs(doc.partyBalance))}`
+    );
+  }
   if (doc.note) lines.push(`📝 ملاحظة: ${doc.note}`);
   if (settings.invoiceFooter) lines.push(`\n${settings.invoiceFooter}`);
   return lines.join('\n');

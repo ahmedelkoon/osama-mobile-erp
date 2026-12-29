@@ -52,6 +52,7 @@ export function SalesAndTreasuryPage({
     recordSalesReturn,
     addTransaction,
     transferBetweenWallets,
+    voidTransaction,
     deleteTransaction,
   } = useStore();
 
@@ -112,6 +113,7 @@ export function SalesAndTreasuryPage({
   const [expandedReturnSaleId, setExpandedReturnSaleId] = useState<string | null>(null);
   const [returnItemQtys, setReturnItemQtys] = useState<Record<string, number>>({});
   const [invRetRefundMode, setInvRetRefundMode] = useState<'cash' | 'credit'>('cash');
+  const [invRetExcessMode, setInvRetExcessMode] = useState<'cash' | 'customer_credit'>('cash');
   const [invRetWallet, setInvRetWallet] = useState<string>(activeWallets[0] || 'خزينة المحل');
   const [invRetNote, setInvRetNote] = useState('');
 
@@ -300,6 +302,16 @@ export function SalesAndTreasuryPage({
     }
   };
 
+  const getSaleLineAvailableQty = (s: Sale, it: NonNullable<Sale['items']>[number], idx: number) => {
+    const itemKey = `${it.productId || 'item'}_${idx}`;
+    const prevMap = s.returnedItems || {};
+    const alreadyRet = Math.max(
+      Number(it.returnedQty || 0),
+      Number(prevMap[itemKey] || prevMap[it.productId] || 0)
+    );
+    return Math.max(0, Number(it.qty || 0) - alreadyRet);
+  };
+
   const toggleExpandReturnSale = (s: Sale) => {
     if (expandedReturnSaleId === s.id) {
       setExpandedReturnSaleId(null);
@@ -309,41 +321,49 @@ export function SalesAndTreasuryPage({
     setExpandedReturnSaleId(s.id);
     const initial: Record<string, number> = {};
     (s.items || []).forEach((it, idx) => {
-      initial[`${it.productId}::${idx}`] = it.qty;
+      initial[`${it.productId}::${idx}`] = getSaleLineAvailableQty(s, it, idx);
     });
     setReturnItemQtys(initial);
     setInvRetRefundMode(s.customerId && s.paidAmount < s.total ? 'credit' : 'cash');
+    setInvRetExcessMode('cash');
     setInvRetWallet(s.walletName || activeWallets[0] || 'خزينة المحل');
     setInvRetNote('');
   };
 
   const handleItemizedReturn = async (s: Sale) => {
     const items = (s.items || [])
-      .map((it, idx) => ({
-        productId: it.productId,
-        name: it.name,
-        qty: Math.min(it.qty, Math.max(0, Number(returnItemQtys[`${it.productId}::${idx}`]) || 0)),
-        unitPrice: it.unitPrice,
-        isService: it.isService,
-      }))
+      .map((it, idx) => {
+        const available = getSaleLineAvailableQty(s, it, idx);
+        return {
+          lineIndex: idx,
+          productId: it.productId,
+          name: it.name,
+          qty: Math.min(available, Math.max(0, Number(returnItemQtys[`${it.productId}::${idx}`]) || 0)),
+          unitPrice: it.unitPrice,
+          isService: it.isService,
+        };
+      })
       .filter((it) => it.qty > 0);
     if (items.length === 0) return;
-    const isFullReturn =
-      (s.items || []).every(
-        (it, idx) => (Number(returnItemQtys[`${it.productId}::${idx}`]) || 0) >= it.qty
-      );
+    const isFullReturn = (s.items || []).every((it, idx) => {
+      const available = getSaleLineAvailableQty(s, it, idx);
+      return (Number(returnItemQtys[`${it.productId}::${idx}`]) || 0) >= available;
+    });
     const retTx = await returnSaleItems({
       sale: s,
       items,
       refundMode: invRetRefundMode,
+      excessCreditMode: invRetExcessMode,
       walletName: invRetWallet,
       note: invRetNote.trim(),
       markInvoiceReturned: isFullReturn,
     });
-    setExpandedReturnSaleId(null);
-    setReturnItemQtys({});
-    setInvRetNote('');
-    if (retTx) setPrintTx(retTx);
+    if (retTx) {
+      setExpandedReturnSaleId(null);
+      setReturnItemQtys({});
+      setInvRetNote('');
+      setPrintTx(retTx);
+    }
   };
 
   const handlePurchaseReturn = async (e: React.FormEvent) => {
@@ -707,7 +727,7 @@ export function SalesAndTreasuryPage({
                         : 'bg-rose-500/15 text-rose-500'
                     }`}
                   >
-                    {s.status === 'completed' ? 'مكتملة' : 'مرتجع'}
+                    {s.status === 'completed' ? 'مكتملة' : s.status === 'partial_returned' ? 'مرتجعة جزئياً' : 'مرتجعة بالكامل'}
                   </span>
                 ),
               },
@@ -793,7 +813,7 @@ export function SalesAndTreasuryPage({
                             : 'bg-rose-500/15 text-rose-500'
                         }`}
                       >
-                        {s.status === 'completed' ? 'مكتملة' : 'مرتجع'}
+                        {s.status === 'completed' ? 'مكتملة' : s.status === 'partial_returned' ? 'مرتجعة جزئياً' : 'مرتجعة بالكامل'}
                       </span>
                     </div>
                     <div className="text-xs text-slate-500 line-clamp-2">{s.itemsSummary}</div>
@@ -999,7 +1019,7 @@ export function SalesAndTreasuryPage({
                 {sales
                   .filter(
                     (s) =>
-                      s.status === 'completed' &&
+                      (s.status === 'completed' || s.status === 'partial_returned') &&
                       (!retInvoiceSearch.trim() ||
                         s.invoiceNo.toLowerCase().includes(retInvoiceSearch.trim().toLowerCase()) ||
                         s.customerName.toLowerCase().includes(retInvoiceSearch.trim().toLowerCase()) ||
@@ -1011,10 +1031,13 @@ export function SalesAndTreasuryPage({
                     const isExpanded = expandedReturnSaleId === s.id;
                     const selectedRefundTotal = isExpanded
                       ? (s.items || []).reduce((sum, it, idx) => {
-                          const q = Math.min(it.qty, Math.max(0, Number(returnItemQtys[`${it.productId}::${idx}`]) || 0));
+                          const avail = getSaleLineAvailableQty(s, it, idx);
+                          const q = Math.min(avail, Math.max(0, Number(returnItemQtys[`${it.productId}::${idx}`]) || 0));
                           return sum + q * it.unitPrice;
                         }, 0)
                       : 0;
+                    const unpaidOnInvoice = Math.max(0, (s.total || 0) - (s.paidAmount || 0));
+                    const excessOverDebt = Math.max(0, Math.round((selectedRefundTotal - unpaidOnInvoice) * 100) / 100);
 
                     return (
                       <div
@@ -1025,6 +1048,11 @@ export function SalesAndTreasuryPage({
                           <div className="min-w-0">
                             <span className="font-mono font-bold text-cyan-500">{s.invoiceNo}</span> —{' '}
                             <span className="font-extrabold">{s.customerName}</span>
+                            {s.status === 'partial_returned' && (
+                              <span className="mr-2 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-black">
+                                مرتجعة جزئياً
+                              </span>
+                            )}
                             <span className="text-[11px] text-slate-400 mr-2">
                               ({formatDateTimeAr(s.createdAt)})
                             </span>
@@ -1067,7 +1095,7 @@ export function SalesAndTreasuryPage({
                                 <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-500 font-bold">
                                   <tr>
                                     <th className="p-2">الصنف</th>
-                                    <th className="p-2 text-center">المباع</th>
+                                    <th className="p-2 text-center">المتاح للمرتجع</th>
                                     <th className="p-2 text-center">سعر البيع</th>
                                     <th className="p-2 text-center">الكمية المرتجعة</th>
                                     <th className="p-2 text-left">قيمة المرتجع</th>
@@ -1076,9 +1104,12 @@ export function SalesAndTreasuryPage({
                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                   {(s.items || []).map((it, idx) => {
                                     const key = `${it.productId}::${idx}`;
-                                    const rq = returnItemQtys[key] ?? 0;
+                                    const available = getSaleLineAvailableQty(s, it, idx);
+                                    const alreadyRet = Math.max(0, Number(it.qty || 0) - available);
+                                    const rq = Math.min(available, Math.max(0, Number(returnItemQtys[key] ?? 0)));
+                                    const locked = available <= 0;
                                     return (
-                                      <tr key={key}>
+                                      <tr key={key} className={locked ? 'opacity-55 bg-slate-50/70 dark:bg-slate-900/40' : ''}>
                                         <td className="p-2 font-bold">
                                           {it.name}{' '}
                                           {it.sku && (
@@ -1086,8 +1117,21 @@ export function SalesAndTreasuryPage({
                                               #{it.sku}
                                             </span>
                                           )}
+                                          {alreadyRet > 0 && (
+                                            <span className="mr-1.5 text-[10px] font-bold text-amber-600">
+                                              (مرتجع سابقاً: {alreadyRet} من {it.qty})
+                                            </span>
+                                          )}
                                         </td>
-                                        <td className="p-2 text-center font-bold">{it.qty}</td>
+                                        <td className="p-2 text-center font-black">
+                                          {locked ? (
+                                            <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-500 text-[10px]">
+                                              0 (مرتجع بالكامل)
+                                            </span>
+                                          ) : (
+                                            <span className="text-emerald-600 dark:text-emerald-400">{available}</span>
+                                          )}
+                                        </td>
                                         <td className="p-2 text-center font-semibold">
                                           {formatEGP(it.unitPrice)}
                                         </td>
@@ -1095,18 +1139,19 @@ export function SalesAndTreasuryPage({
                                           <input
                                             type="number"
                                             min={0}
-                                            max={it.qty}
+                                            max={available}
+                                            disabled={locked}
                                             value={rq}
                                             onChange={(e) =>
                                               setReturnItemQtys((prev) => ({
                                                 ...prev,
                                                 [key]: Math.min(
-                                                  it.qty,
+                                                  available,
                                                   Math.max(0, Number(e.target.value) || 0)
                                                 ),
                                               }))
                                             }
-                                            className="w-20 px-2 py-1 text-center rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black"
+                                            className="w-20 px-2 py-1 text-center rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black disabled:opacity-40 disabled:cursor-not-allowed"
                                           />
                                         </td>
                                         <td className="p-2 text-left font-black text-rose-500">
@@ -1118,6 +1163,34 @@ export function SalesAndTreasuryPage({
                                 </tbody>
                               </table>
                             </div>
+
+                            {invRetRefundMode === 'credit' && excessOverDebt > 0 && (
+                              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 text-xs space-y-2">
+                                <div className="font-bold text-amber-800 dark:text-amber-300">
+                                  متبقي المديونية على الفاتورة: {formatEGP(unpaidOnInvoice)} — قيمة المرتجع أكبر بـ {formatEGP(excessOverDebt)}. كيف تتصرف في الفرق؟
+                                </div>
+                                <div className="flex flex-wrap gap-3">
+                                  <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                                    <input
+                                      type="radio"
+                                      name={`excess_${s.id}`}
+                                      checked={invRetExcessMode === 'cash'}
+                                      onChange={() => setInvRetExcessMode('cash')}
+                                    />
+                                    <span>رد الفرق ({formatEGP(excessOverDebt)}) نقدي من الخزينة المختارة</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                                    <input
+                                      type="radio"
+                                      name={`excess_${s.id}`}
+                                      checked={invRetExcessMode === 'customer_credit'}
+                                      onChange={() => setInvRetExcessMode('customer_credit')}
+                                    />
+                                    <span>تحويل الفرق لرصيد دائن للعميل</span>
+                                  </label>
+                                </div>
+                              </div>
+                            )}
 
                             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
                               <div>
@@ -1171,7 +1244,7 @@ export function SalesAndTreasuryPage({
                       </div>
                     );
                   })}
-                {sales.filter((s) => s.status === 'completed').length === 0 && (
+                {sales.filter((s) => s.status === 'completed' || s.status === 'partial_returned').length === 0 && (
                   <div className="text-center py-6 text-slate-400">
                     لا توجد فواتير مبيعات مكتملة حالياً
                   </div>
@@ -2371,13 +2444,24 @@ export function SalesAndTreasuryPage({
               >
                 <Share2 className="w-3.5 h-3.5" />
               </button>
-              <button
-                onClick={() => deleteTransaction(t.id)}
-                className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
-                title="حذف الحركة"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              {!t.voided && !t.reversesRefNo ? (
+                <button
+                  onClick={() => {
+                    const reason = window.prompt(`اكتب سبب إلغاء الحركة المالية ${t.refNo} (سيتم إنشاء قيد عكسي بدون حذف):`);
+                    if (reason && reason.trim()) {
+                      void voidTransaction(t.id, reason.trim());
+                    }
+                  }}
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                  title="إلغاء الحركة (قيد عكسي)"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold text-slate-500">
+                  {t.voided ? 'ملغاة' : 'عكسي'}
+                </span>
+              )}
             </div>
           )}
           renderFooterSummary={(rowsNow) => {

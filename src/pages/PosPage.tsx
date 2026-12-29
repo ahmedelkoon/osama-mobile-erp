@@ -968,6 +968,9 @@ export function PosPage({
     }
   };
 
+  const handleCheckoutRef = useRef(handleCheckout);
+  handleCheckoutRef.current = handleCheckout;
+
   // Complete Hotkey Suite: F4..F12 (works in BOTH Classic & ELOS modes)
   useEffect(() => {
     if (!isActive) return;
@@ -1011,7 +1014,7 @@ export function PosPage({
         if (targetRowKey) removeRow(targetRowKey);
       } else if (e.key === 'F9') {
         e.preventDefault();
-        if (cart.length > 0 && !submitting) handleCheckout('completed', { autoPrint: localBehavior.posAutoPrint });
+        if (cart.length > 0 && !submitting) handleCheckoutRef.current('completed', { autoPrint: localBehavior.posAutoPrint });
       } else if (e.key === 'F10') {
         e.preventDefault();
         resetInvoice();
@@ -1024,7 +1027,7 @@ export function PosPage({
         }
       } else if (e.key === 'F12') {
         e.preventDefault();
-        if (cart.length > 0 && !submitting) handleCheckout('completed', { autoPrint: true });
+        if (cart.length > 0 && !submitting) handleCheckoutRef.current('completed', { autoPrint: true });
       }
     };
     window.addEventListener('keydown', onKey);

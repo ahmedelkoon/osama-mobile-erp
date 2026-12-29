@@ -39,6 +39,7 @@ interface LayoutProps {
   onChangeUiMode: (m: UiMode) => void;
   onNavigate: (s: NavSection) => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
+  onOpenVoucher?: (dir: 'in' | 'out') => void;
   onCloseTab: (s: NavSection) => void;
   onOpenSearch: () => void;
   onOpenBlacklist: () => void;
@@ -100,6 +101,7 @@ export function Layout({
   onChangeUiMode,
   onNavigate,
   onOpenSalesTab,
+  onOpenVoucher,
   onCloseTab,
   onOpenSearch,
   onOpenBlacklist,
@@ -208,32 +210,57 @@ export function Layout({
                     ? openRepairsCount
                     : null;
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onNavigate(item.id)}
-                    className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-extrabold whitespace-nowrap transition ${
-                      isCurrent
-                        ? 'bg-emerald-600 text-white shadow-sm'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-slate-800 hover:text-emerald-700 dark:hover:text-emerald-400'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{item.classicLabel}</span>
-                    {badge !== null && (
-                      <span
-                        className={`px-1.5 py-0.2 rounded-full text-[9px] font-black leading-tight ${
-                          isCurrent
-                            ? 'bg-amber-400 text-slate-950'
-                            : item.id === 'inventory'
-                            ? 'bg-rose-500 text-white'
-                            : 'bg-sky-500 text-white'
-                        }`}
-                      >
-                        {badge}
-                      </span>
+                  <React.Fragment key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(item.id)}
+                      className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-extrabold whitespace-nowrap transition ${
+                        isCurrent
+                          ? 'bg-[#0f766e] text-white shadow-sm'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-teal-50 dark:hover:bg-slate-800 hover:text-[#0f766e]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{item.classicLabel}</span>
+                      {badge !== null && (
+                        <span
+                          className={`px-1.5 py-0.2 rounded-full text-[9px] font-black leading-tight ${
+                            isCurrent
+                              ? 'bg-amber-400 text-slate-950'
+                              : item.id === 'inventory'
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-sky-500 text-white'
+                          }`}
+                        >
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                    {item.id === 'pos' && onOpenVoucher && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onOpenVoucher('in')}
+                          className={`relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-extrabold whitespace-nowrap transition ${
+                            active === 'voucher'
+                              ? 'bg-[#0f766e] text-white shadow-sm'
+                              : 'text-teal-700 dark:text-teal-300 bg-teal-50/70 dark:bg-teal-950/30 hover:bg-teal-100'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                          <span>قبض</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenVoucher('out')}
+                          className="relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-extrabold whitespace-nowrap transition text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100"
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                          <span>صرف</span>
+                        </button>
+                      </>
                     )}
-                  </button>
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -617,48 +644,75 @@ export function Layout({
       {/* ===================================================================== */}
       {!isClassic && (
         <footer className="no-print hidden lg:block fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0b1324]/95 backdrop-blur-lg border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]">
-          {/* Icon Dock Strip */}
-          <div className="max-w-[1720px] mx-auto px-3 py-1.5 flex items-center justify-center gap-1 overflow-x-auto">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const isCurrent = active === item.id;
-              const badge =
-                item.id === 'inventory' && lowStockCount > 0
-                  ? lowStockCount
-                  : item.id === 'repairs' && openRepairsCount > 0
-                  ? openRepairsCount
-                  : null;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onNavigate(item.id)}
-                  className={`relative flex flex-col items-center justify-center min-w-[74px] px-2.5 py-1.5 rounded-xl transition-all shrink-0 ${
-                    isCurrent
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25 -translate-y-0.5'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-blue-600 dark:hover:text-blue-400'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span className="text-[10px] font-extrabold mt-0.5 whitespace-nowrap">
-                    {item.shortLabel}
-                  </span>
-                  {badge !== null && (
-                    <span
-                      className={`absolute top-0.5 left-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-black flex items-center justify-center ${
+          {/* Icon Dock Strip — Full-Width per Spec Section 8.3 */}
+          <div className="w-full px-4 py-1.5 flex items-center justify-start xl:justify-center gap-1 overflow-x-auto">
+            {visibleNavItems
+              .filter((it) => it.id !== 'voucher')
+              .map((item) => {
+                const Icon = item.icon;
+                const isCurrent = active === item.id;
+                const badge =
+                  item.id === 'inventory' && lowStockCount > 0
+                    ? lowStockCount
+                    : item.id === 'repairs' && openRepairsCount > 0
+                    ? openRepairsCount
+                    : null;
+                return (
+                  <React.Fragment key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(item.id)}
+                      className={`relative flex flex-col items-center justify-center min-w-[74px] px-2.5 py-1.5 rounded-xl transition-all shrink-0 ${
                         isCurrent
-                          ? 'bg-white text-blue-700'
-                          : item.id === 'inventory'
-                          ? 'bg-rose-500 text-white'
-                          : 'bg-blue-600 text-white'
+                          ? 'bg-[#0f766e] text-white shadow-md shadow-teal-600/25 -translate-y-0.5'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-[#0f766e]'
                       }`}
                     >
-                      {badge > 99 ? '99+' : badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <Icon className="w-4 h-4" />
+                      <span className="text-[11px] font-extrabold mt-0.5 whitespace-nowrap">
+                        {item.shortLabel}
+                      </span>
+                      {badge !== null && (
+                        <span
+                          className={`absolute top-0.5 left-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-black flex items-center justify-center ${
+                            isCurrent
+                              ? 'bg-white text-[#0f766e]'
+                              : item.id === 'inventory'
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-[#0f766e] text-white'
+                          }`}
+                        >
+                          {badge > 99 ? '99+' : badge}
+                        </span>
+                      )}
+                    </button>
+                    {item.id === 'pos' && onOpenVoucher && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onOpenVoucher('in')}
+                          className={`relative flex flex-col items-center justify-center min-w-[74px] px-2.5 py-1.5 rounded-xl transition-all shrink-0 ${
+                            active === 'voucher'
+                              ? 'bg-[#0f766e] text-white shadow-md'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 hover:text-[#0f766e]'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-4 h-4" />
+                          <span className="text-[11px] font-extrabold mt-0.5 whitespace-nowrap">قبض</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenVoucher('out')}
+                          className="relative flex flex-col items-center justify-center min-w-[74px] px-2.5 py-1.5 rounded-xl transition-all shrink-0 text-slate-600 dark:text-slate-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 hover:text-[#0f766e]"
+                        >
+                          <ArrowLeftRight className="w-4 h-4" />
+                          <span className="text-[11px] font-extrabold mt-0.5 whitespace-nowrap">صرف</span>
+                        </button>
+                      </>
+                    )}
+                  </React.Fragment>
+                );
+              })}
 
             <div className="h-8 w-px bg-slate-200 dark:bg-slate-800 mx-1 shrink-0" />
 
@@ -828,6 +882,36 @@ export function Layout({
             </div>
 
             <div className="grid grid-cols-3 gap-2.5">
+              {onOpenVoucher && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenVoucher('in');
+                      setMobileMoreOpen(false);
+                    }}
+                    className="p-3 rounded-2xl border border-teal-500/40 bg-teal-500/10 flex flex-col items-center text-center gap-2 transition"
+                  >
+                    <div className="w-10 h-10 rounded-xl flex items-center justify-center text-white bg-[#0f766e]">
+                      <ArrowLeftRight className="w-5 h-5" />
+                    </div>
+                    <span className="text-[11px] font-extrabold leading-tight">سند قبض</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenVoucher('out');
+                      setMobileMoreOpen(false);
+                    }}
+                    className="p-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 flex flex-col items-center text-center gap-2 transition"
+                  >
+                    <div className="w-10 h-10 rounded-xl flex items-center justify-center text-white bg-rose-600">
+                      <ArrowLeftRight className="w-5 h-5" />
+                    </div>
+                    <span className="text-[11px] font-extrabold leading-tight">سند صرف</span>
+                  </button>
+                </>
+              )}
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isCurrent = active === item.id;
