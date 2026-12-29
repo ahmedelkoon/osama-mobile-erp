@@ -1253,6 +1253,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             qtyByProduct.set(existing.id, (qtyByProduct.get(existing.id) || 0) + ci.qty);
           }
         });
+        const allowUnavailable =
+          !settings.blockZeroStockSale &&
+          !isOwner &&
+          Boolean(currentAppUser?.perms?.allowSellUnavailableQty);
+        if (!allowUnavailable) {
+          for (const [pid, deductQty] of qtyByProduct.entries()) {
+            const existing = products.find((p) => p.id === pid);
+            if (existing && deductQty > existing.qty) {
+              pushToast(
+                `الكمية المطلوبة من "${existing.name}" (${deductQty}) أكبر من المتاح بالمخزن (${existing.qty})!`,
+                'error'
+              );
+              return null;
+            }
+          }
+        }
         qtyByProduct.forEach((deductQty, pid) => {
           const existing = products.find((p) => p.id === pid);
           if (existing) {

@@ -486,14 +486,16 @@ export function PosPage({
       .slice(0, 48);
   }, [activeProducts, elosWarehouse, elosBrand, elosCondition, elosSearch]);
 
-  const canSellUnavailableQty = isOwner
-    ? true
-    : Boolean(currentAppUser?.perms?.allowSellUnavailableQty);
+  const canSellUnavailableQty =
+    !settings.blockZeroStockSale &&
+    !isOwner &&
+    Boolean(currentAppUser?.perms?.allowSellUnavailableQty);
 
   const addToCart = (p: Product) => {
-    if (!p.isService && p.qty <= 0) {
+    const liveQty = Math.max(0, Number(p.qty) || 0);
+    if (!p.isService && liveQty <= 0) {
       if (!canSellUnavailableQty) {
-        pushToast(`الصنف "${p.name}" نفد من المخزن!`, 'warning');
+        pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
         return;
       }
       pushToast(`تنبيه: "${p.name}" كميته غير متاحة (0) — أُضيف بصلاحية البيع بكميات غير متاحة`, 'info');
@@ -505,16 +507,29 @@ export function PosPage({
 
     setViewedSaleIndex(null);
     setCart((prev) => {
+      const totalInCart = prev
+        .filter((i) => i.productId === p.id)
+        .reduce((sum, i) => sum + (Number(i.qty) || 0), 0);
+
+      if (!p.isService && !canSellUnavailableQty && totalInCart >= liveQty) {
+        pushToast(`الكمية المتاحة من "${p.name}" هي ${liveQty} فقط — لا يمكن إضافة عدد أكبر!`, 'warning');
+        return prev;
+      }
+
       if (!localBehavior.posAllowDuplicateRows) {
         const idx = prev.findIndex((i) => i.productId === p.id);
         if (idx >= 0) {
-          if (!p.isService && !canSellUnavailableQty && prev[idx].qty >= p.qty) {
-            pushToast('وصلت للحد الأقصى المتاح بالمخزن', 'warning');
-            return prev;
-          }
           const updatedRowId = prev[idx].rowId || prev[idx].productId;
           setSelectedRowId(updatedRowId);
-          return prev.map((i, k) => (k === idx ? { ...i, qty: i.qty + 1 } : i));
+          return prev.map((i, k) =>
+            k === idx
+              ? {
+                  ...i,
+                  qty: i.qty + 1,
+                  maxQty: p.isService || canSellUnavailableQty ? 9999 : liveQty,
+                }
+              : i
+          );
         }
       }
       setSelectedRowId(newRowId);
@@ -531,7 +546,7 @@ export function PosPage({
           unitPrice,
           costPrice: p.costPrice,
           minPrice: p.minPrice || 0,
-          maxQty: p.isService || canSellUnavailableQty ? 9999 : p.qty,
+          maxQty: p.isService || canSellUnavailableQty ? 9999 : liveQty,
           isService: Boolean(p.isService),
           lastCustomerPrice: remembered !== null,
         },
@@ -540,14 +555,39 @@ export function PosPage({
   };
 
   const updateRowQty = (rowKey: string, nextQty: number) => {
-    setCart((prev) =>
-      prev
+    setCart((prev) => {
+      const target = prev.find((x) => (x.rowId || x.productId) === rowKey);
+      if (!target) return prev;
+      const liveProd = products.find((p) => p.id === target.productId);
+      const isSrv = Boolean(target.isService || liveProd?.isService);
+      const stockQty = Math.max(0, Number(liveProd?.qty ?? target.maxQty) || 0);
+      const otherRowsQty = prev
+        .filter((x) => x.productId === target.productId && (x.rowId || x.productId) !== rowKey)
+        .reduce((sum, x) => sum + (Number(x.qty) || 0), 0);
+
+      let clampedQty = Math.max(0, Number(nextQty) || 0);
+      if (!isSrv && !canSellUnavailableQty) {
+        const maxForRow = Math.max(0, stockQty - otherRowsQty);
+        if (clampedQty > maxForRow) {
+          pushToast(
+            `الكمية المطلوبة أكبر من المتاح من "${target.name}" (المتاح بالمخزن: ${stockQty})`,
+            'warning'
+          );
+          clampedQty = maxForRow;
+        }
+      }
+
+      return prev
         .map((x) => {
           if ((x.rowId || x.productId) !== rowKey) return x;
-          return { ...x, qty: Math.min(x.maxQty, nextQty) };
+          return {
+            ...x,
+            qty: clampedQty,
+            maxQty: isSrv || canSellUnavailableQty ? 9999 : stockQty,
+          };
         })
-        .filter((x) => x.qty > 0)
-    );
+        .filter((x) => x.qty > 0);
+    });
   };
 
   const updateRowPrice = (rowKey: string, nextPrice: number) => {
@@ -791,6 +831,29 @@ export function PosPage({
     if (cart.length === 0) {
       pushToast('السلة فارغة — اختر أصنافاً أولاً لإتمام الفاتورة', 'warning');
       return;
+    }
+    if (status === 'completed' && !canSellUnavailableQty) {
+      const requestedByProduct = new Map<string, { name: string; qty: number }>();
+      for (const item of cart) {
+        const liveProd = products.find((p) => p.id === item.productId);
+        if (item.isService || liveProd?.isService) continue;
+        const prevEntry = requestedByProduct.get(item.productId);
+        requestedByProduct.set(item.productId, {
+          name: item.name,
+          qty: (prevEntry?.qty || 0) + (Number(item.qty) || 0),
+        });
+      }
+      for (const [pid, req] of requestedByProduct.entries()) {
+        const liveProd = products.find((p) => p.id === pid);
+        const avail = Math.max(0, Number(liveProd?.qty) || 0);
+        if (req.qty > avail) {
+          pushToast(
+            `الكمية المطلوبة من "${req.name}" (${req.qty}) أكبر من المتاح في المخزن (${avail})!`,
+            'error'
+          );
+          return;
+        }
+      }
     }
     const effectivePaid =
       options?.overridePaid !== undefined ? options.overridePaid : status === 'completed' ? paidAmount : 0;
