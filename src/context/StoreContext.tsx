@@ -133,7 +133,7 @@ interface StoreContextValue {
   syncPublicStore: () => Promise<number>;
   addProduct: (item: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>) => Promise<boolean>;
   updateProduct: (id: string, patch: Partial<Product>) => Promise<boolean>;
-  deleteProduct: (id: string) => Promise<void>;
+  deleteProduct: (id: string) => Promise<boolean>;
   bulkImportProducts: (items: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>[]) => Promise<number>;
   applyStocktakeAdjustments: (adjustments: { productId: string; actualQty: number }[]) => Promise<void>;
   bulkUpdateCategoryPrices: (
@@ -985,10 +985,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const deleteProduct = async (id: string) => {
+  const deleteProduct = async (id: string): Promise<boolean> => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
     const prod = products.find((p) => p.id === id);
+    if (prod && prod.qty > 0) {
+      pushToast(
+        `لا يمكن حذف "${prod.name}" لأن رصيده في المخزن (${prod.qty}) أكبر من صفر. صفّر الكمية أولاً أو عطّله (غير نشط).`,
+        'error'
+      );
+      return false;
+    }
     const hasSaleMovement = sales.some((s) =>
       Array.isArray(s.items) && s.items.some((it) => it.productId === id)
     );
@@ -1003,15 +1010,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         `لا يمكن حذف "${prod?.name || 'هذا الصنف'}" لأنه مرتبط بحركات بيع أو شراء أو صيانة. يمكنك تعطيله (غير نشط) بدلاً من حذفه.`,
         'error'
       );
-      return;
+      return false;
     }
     try {
       await deleteDoc(doc(db, 'products', id));
       await deleteDoc(doc(db, 'publicStoreItems', id)).catch(() => {});
       void logAudit('حذف صنف', 'product', prod?.sku || id, prod?.name || id, 'تم الحذف');
       pushToast('تم حذف الصنف من المخزن', 'info');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
+      return false;
     }
   };
 

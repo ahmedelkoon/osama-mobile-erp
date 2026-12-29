@@ -588,7 +588,7 @@ service cloud.firestore {
 
     match /products/{productId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.qty <= 0;
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
         && isValidProduct(request.resource.data);
       allow update: if (

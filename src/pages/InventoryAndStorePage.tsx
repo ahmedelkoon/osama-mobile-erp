@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
@@ -287,6 +287,39 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     await saveProductWithMode('close');
+  };
+
+  const [undoDeleted, setUndoDeleted] = useState<{ product: Product; secondsLeft: number } | null>(null);
+
+  useEffect(() => {
+    if (!undoDeleted) return;
+    if (undoDeleted.secondsLeft <= 0) {
+      setUndoDeleted(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUndoDeleted((prev) => (prev ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [undoDeleted]);
+
+  const handleDeleteProduct = async (p: Product) => {
+    if (p.qty > 0) {
+      pushToast(`لا يمكن حذف "${p.name}" لأن رصيده في المخزن (${p.qty}) أكبر من صفر`, 'error');
+      return;
+    }
+    if (!window.confirm(`هل أنت متأكد من حذف الصنف "${p.name}"؟`)) return;
+    const ok = await deleteProduct(p.id);
+    if (ok) {
+      setUndoDeleted({ product: p, secondsLeft: 10 });
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    if (!undoDeleted) return;
+    const { id: _id, ownerId: _o, updatedAt: _u, ...rest } = undoDeleted.product;
+    setUndoDeleted(null);
+    await addProduct(rest);
   };
 
   const handleSaveStocktake = async () => {
@@ -1073,9 +1106,10 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                       تعديل
                     </button>
                     <button
-                      onClick={() => deleteProduct(p.id)}
-                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
-                      title="حذف الصنف"
+                      disabled={p.qty > 0}
+                      onClick={() => void handleDeleteProduct(p)}
+                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
+                      title={p.qty > 0 ? 'غير متاح الحذف — الصنف له كمية في المخزن' : 'حذف الصنف'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1171,13 +1205,10 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                           تعديل الصنف
                         </button>
                         <button
-                          onClick={() => {
-                            if (window.confirm(`هل أنت متأكد من حذف الصنف "${p.name}"؟`)) {
-                              void deleteProduct(p.id);
-                            }
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-rose-500/10 text-rose-500"
-                          title="حذف الصنف"
+                          disabled={p.qty > 0}
+                          onClick={() => void handleDeleteProduct(p)}
+                          className="px-3.5 py-2 rounded-xl bg-rose-500/10 text-rose-500 disabled:opacity-30 disabled:cursor-not-allowed"
+                          title={p.qty > 0 ? 'غير متاح الحذف — الصنف له كمية في المخزن' : 'حذف الصنف'}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1985,6 +2016,21 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
           </div>
         );
       })()}
+      {undoDeleted && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-900 text-white shadow-2xl border border-slate-700 text-xs font-bold">
+          <span>
+            تم حذف الصنف «{undoDeleted.product.name}» — تراجع خلال{' '}
+            <span className="font-mono font-black text-amber-400">{undoDeleted.secondsLeft}</span> ث
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleUndoDelete()}
+            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black transition"
+          >
+            تراجع عن الحذف
+          </button>
+        </div>
+      )}
     </div>
   );
 }
