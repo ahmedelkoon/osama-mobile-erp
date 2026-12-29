@@ -407,7 +407,9 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data, [
           'ownerId', 'name', 'phone', 'role', 'salary', 'payCycle',
           'commissionRate', 'leaveBalance', 'partnerShare', 'active',
-          'linkedUserId', 'linkedUsername', 'createdAt'
+          'linkedUserId', 'linkedUsername', 'createdAt',
+          'memberType', 'loginRole', 'branch', 'withdrawals',
+          'deductions', 'custodyNote', 'hireDate'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.name, 160)
@@ -421,6 +423,13 @@ service cloud.firestore {
         && data.active is bool
         && (!('linkedUserId' in data) || isOptionalString(data.linkedUserId, 128))
         && (!('linkedUsername' in data) || isOptionalString(data.linkedUsername, 64))
+        && (!('memberType' in data) || data.memberType in ['employee', 'technician', 'partner'])
+        && (!('loginRole' in data) || data.loginRole in ['manager', 'cashier', 'technician', 'viewer'])
+        && (!('branch' in data) || isOptionalString(data.branch, 100))
+        && (!('withdrawals' in data) || isNonNegativeNumber(data.withdrawals))
+        && (!('deductions' in data) || isNonNegativeNumber(data.deductions))
+        && (!('custodyNote' in data) || isOptionalString(data.custodyNote, 240))
+        && (!('hireDate' in data) || isOptionalString(data.hireDate, 32))
         && isNonEmptyString(data.createdAt, 64);
     }
 

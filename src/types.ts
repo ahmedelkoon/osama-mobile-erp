@@ -247,9 +247,16 @@ export interface StaffMember {
   name: string;
   phone: string;
   role: 'manager' | 'technician' | 'cashier' | 'partner';
+  memberType?: 'employee' | 'technician' | 'partner';
+  loginRole?: AppUserRole;
+  branch?: string;
   salary: number;
   payCycle: 'monthly' | 'weekly';
   commissionRate: number;
+  withdrawals?: number;
+  deductions?: number;
+  custodyNote?: string;
+  hireDate?: string;
   leaveBalance: number;
   partnerShare: number;
   active: boolean;
@@ -421,6 +428,7 @@ export interface AppUser {
   pinHash?: string;
   pinSalt?: string;
   active: boolean;
+  lastLoginAt?: string;
   createdAt: string;
 }
 

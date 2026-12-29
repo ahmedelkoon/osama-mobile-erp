@@ -64,6 +64,7 @@ export function CustomersAndStaffPage({
     deleteCustomer,
     collectCustomerPayment,
     addStaff,
+    updateStaff,
     deleteStaff,
     createAppUser,
     updateAppUser,
@@ -86,7 +87,14 @@ export function CustomersAndStaffPage({
     [isOwner, currentAppUser?.perms]
   );
 
-  const [staffSubTab, setStaffSubTab] = useState<'employees' | 'users'>('employees');
+  const [staffSubTab, setStaffSubTab] = useState<'employees' | 'partners' | 'users'>('employees');
+  const [staffSearch, setStaffSearch] = useState('');
+  const [staffQuickFilter, setStaffQuickFilter] = useState<'all' | 'unlinked' | 'inactive'>('all');
+  const [staffSort, setStaffSort] = useState<'newest' | 'name' | 'salary'>('newest');
+  const [staffModalOpen, setStaffModalOpen] = useState(false);
+  const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
+  const [staffSaving, setStaffSaving] = useState(false);
+  const [slipTarget, setSlipTarget] = useState<StaffMember | null>(null);
   const [permModalOpen, setPermModalOpen] = useState(false);
   const [permEditingUser, setPermEditingUser] = useState<AppUser | null>(null);
   const [permInitialStaff, setPermInitialStaff] = useState<{ id: string; name: string }>({
@@ -233,16 +241,57 @@ export function CustomersAndStaffPage({
     await deleteCustomer(c.id);
   };
 
-  const [staffForm, setStaffForm] = useState({
+  const blankStaffForm = (kind: 'employee' | 'technician' | 'partner' = 'employee') => ({
     name: '',
     phone: '',
-    role: 'technician' as StaffMember['role'],
-    salary: 4500,
+    memberType: kind as 'employee' | 'technician' | 'partner',
+    loginRole: (kind === 'technician' ? 'technician' : 'cashier') as AppUserRole,
+    role: (kind === 'partner' ? 'partner' : kind === 'technician' ? 'technician' : 'cashier') as StaffMember['role'],
+    branch: '',
+    salary: 0,
     payCycle: 'monthly' as 'monthly' | 'weekly',
-    commissionRate: 15,
+    commissionRate: 0,
+    withdrawals: 0,
+    deductions: 0,
+    custodyNote: '',
+    hireDate: new Date().toISOString().slice(0, 10),
     leaveBalance: 21,
     partnerShare: 0,
   });
+
+  const [staffForm, setStaffForm] = useState(() => blankStaffForm('employee'));
+
+  const openAddStaff = (kind: 'employee' | 'technician' | 'partner' = 'employee') => {
+    setEditingStaff(null);
+    setStaffForm(blankStaffForm(kind));
+    setStaffModalOpen(true);
+  };
+
+  const openEditStaff = (m: StaffMember) => {
+    const inferredType: 'employee' | 'technician' | 'partner' =
+      m.memberType || (m.role === 'partner' ? 'partner' : m.role === 'technician' ? 'technician' : 'employee');
+    const inferredLoginRole: AppUserRole =
+      m.loginRole || (m.role === 'manager' ? 'manager' : m.role === 'technician' ? 'technician' : 'cashier');
+    setEditingStaff(m);
+    setStaffForm({
+      name: m.name || '',
+      phone: m.phone || '',
+      memberType: inferredType,
+      loginRole: inferredLoginRole,
+      role: m.role,
+      branch: m.branch || '',
+      salary: Number(m.salary) || 0,
+      payCycle: m.payCycle || 'monthly',
+      commissionRate: Number(m.commissionRate) || 0,
+      withdrawals: Number(m.withdrawals) || 0,
+      deductions: Number(m.deductions) || 0,
+      custodyNote: m.custodyNote || '',
+      hireDate: m.hireDate || (m.createdAt ? m.createdAt.slice(0, 10) : ''),
+      leaveBalance: Number(m.leaveBalance ?? 21),
+      partnerShare: Number(m.partnerShare) || 0,
+    });
+    setStaffModalOpen(true);
+  };
 
   const [creatingUser, setCreatingUser] = useState(false);
   const [showUserPassword, setShowUserPassword] = useState(false);
@@ -1130,234 +1179,645 @@ export function CustomersAndStaffPage({
   // Staff, Technicians Commissions & System Users (Username/Password + Linking) Mode
   return (
     <div className="space-y-5">
-      {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
-        <button
-          type="button"
-          onClick={() => setStaffSubTab('employees')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-extrabold transition ${
-            staffSubTab === 'employees'
-              ? 'bg-cyan-600 text-white shadow'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <UserCog className="w-4 h-4" /> الموظفين والفنيين والعمولات ({staff.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setStaffSubTab('users')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-extrabold transition ${
-            staffSubTab === 'users'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <KeyRound className="w-4 h-4" /> مستخدمي البرنامج والصلاحيات ({appUsers.length})
-        </button>
-      </div>
+      {/* Sub-navigation Tabs (separated Team, Partners, and Program Users with descriptive subtitles) */}
+      {(() => {
+        const teamMembers = staff.filter((m) => (m.memberType || (m.role === 'partner' ? 'partner' : 'employee')) !== 'partner');
+        const partnerMembers = staff.filter((m) => (m.memberType || (m.role === 'partner' ? 'partner' : 'employee')) === 'partner');
+        const unlinkedTeamCount = teamMembers.filter(
+          (m) => m.active !== false && !appUsers.some((u) => u.staffId === m.id || u.id === m.linkedUserId) && !m.linkedUsername
+        ).length;
+        const inactiveTeamCount = teamMembers.filter((m) => m.active === false).length;
 
-      {staffSubTab === 'employees' ? (
-        <>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!staffForm.name.trim()) return;
-              await addStaff({ ...staffForm, active: true });
-              setStaffForm({
-                name: '',
-                phone: '',
-                role: 'technician',
-                salary: 4500,
-                payCycle: 'monthly',
-                commissionRate: 15,
-                leaveBalance: 21,
-                partnerShare: 0,
-              });
-            }}
-            className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-3 text-xs"
-          >
-            <div className="font-extrabold text-sm flex items-center gap-2">
-              <UserCog className="w-4 h-4 text-cyan-500" /> إضافة موظف / فني صيانة / شريك
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-              <input
-                required
-                placeholder="الاسم *"
-                value={staffForm.name}
-                onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })}
-                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-              />
-              <input
-                placeholder="الموبايل"
-                value={staffForm.phone}
-                onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
-                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-              />
-              <select
-                value={staffForm.role}
-                onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value as StaffMember['role'] })}
-                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-              >
-                <option value="technician">فني صيانة</option>
-                <option value="cashier">كاشير / مبيعات</option>
-                <option value="manager">مدير نظام</option>
-                <option value="partner">شريك</option>
-              </select>
-              <input
-                type="number"
-                placeholder="الراتب ج.م"
-                value={staffForm.salary}
-                onChange={(e) => setStaffForm({ ...staffForm, salary: Number(e.target.value) || 0 })}
-                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-              />
-              <input
-                type="number"
-                placeholder="عمولة صيانة %"
-                value={staffForm.commissionRate}
-                onChange={(e) => setStaffForm({ ...staffForm, commissionRate: Number(e.target.value) || 0 })}
-                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-              />
-              <button
-                type="submit"
-                className="py-2 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold"
-              >
-                إضافة للفريق
-              </button>
-            </div>
-          </form>
+        const getMemberRepairs = (m: StaffMember) =>
+          repairs.filter(
+            (r) =>
+              r.technician === m.name &&
+              (settings.commissionTiming === 'on_ready'
+                ? r.status === 'ready' || r.status === 'delivered'
+                : r.status === 'delivered')
+          );
+        const getEarnedCommission = (m: StaffMember) => {
+          const techRepairs = getMemberRepairs(m);
+          const laborProfit = techRepairs.reduce(
+            (s, r) => s + Math.max(0, (r.finalCost || r.estimatedCost) - r.partsCost),
+            0
+          );
+          return Math.round((laborProfit * (Number(m.commissionRate) || 0)) / 100);
+        };
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {staff.map((m) => {
-              const techRepairs = repairs.filter(
-                (r) =>
-                  r.technician === m.name &&
-                  (settings.commissionTiming === 'on_ready'
-                    ? r.status === 'ready' || r.status === 'delivered'
-                    : r.status === 'delivered')
-              );
-              const laborProfit = techRepairs.reduce(
-                (s, r) => s + Math.max(0, (r.finalCost || r.estimatedCost) - r.partsCost),
-                0
-              );
-              const earnedCommission = Math.round((laborProfit * m.commissionRate) / 100);
-              const linkedUser = appUsers.find((u) => u.staffId === m.id || u.id === m.linkedUserId);
+        const roleLabel = (r: StaffMember['role'] | AppUserRole) =>
+          r === 'technician'
+            ? 'فني صيانة'
+            : r === 'cashier'
+            ? 'كاشير'
+            : r === 'manager'
+            ? 'مدير فرع'
+            : r === 'partner'
+            ? 'شريك'
+            : 'مشاهدة فقط';
 
-              return (
-                <div
-                  key={m.id}
-                  className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3"
+        const memberTypeLabel = (m: StaffMember) => {
+          const t = m.memberType || (m.role === 'partner' ? 'partner' : m.role === 'technician' ? 'technician' : 'employee');
+          return t === 'partner' ? 'شريك' : t === 'technician' ? 'فني صيانة' : 'موظف';
+        };
+
+        const formatLastLogin = (iso?: string) => {
+          if (!iso) return 'لم يدخل بعد';
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return '—';
+          return d.toLocaleString('ar-EG', {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+        };
+
+        const formatTenure = (hireDate?: string) => {
+          if (!hireDate) return '';
+          const d = new Date(hireDate);
+          if (Number.isNaN(d.getTime())) return '';
+          const months = Math.max(
+            0,
+            Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24 * 30.4))
+          );
+          if (months === 0) return 'أقل من شهر';
+          if (months === 1) return 'شهر واحد';
+          return `${months} أشهر`;
+        };
+
+        const totalMonthlySalaries = teamMembers
+          .filter((m) => m.active !== false)
+          .reduce((s, m) => s + (Number(m.salary) || 0), 0);
+        const totalWithdrawals = teamMembers
+          .filter((m) => m.active !== false)
+          .reduce((s, m) => s + (Number(m.withdrawals) || 0), 0);
+        const employeesWithWithdrawals = teamMembers.filter(
+          (m) => m.active !== false && (Number(m.withdrawals) || 0) > 0
+        ).length;
+        const totalCommissions = teamMembers
+          .filter((m) => m.active !== false)
+          .reduce((s, m) => s + getEarnedCommission(m), 0);
+
+        const q = staffSearch.trim().toLowerCase();
+        const filteredTeam = teamMembers
+          .filter((m) => {
+            if (staffQuickFilter === 'unlinked') {
+              const linked =
+                appUsers.some((u) => u.staffId === m.id || u.id === m.linkedUserId) || Boolean(m.linkedUsername);
+              if (linked) return false;
+            }
+            if (staffQuickFilter === 'inactive' && m.active !== false) return false;
+            if (!q) return true;
+            return (
+              m.name.toLowerCase().includes(q) ||
+              (m.phone || '').toLowerCase().includes(q) ||
+              (m.branch || '').toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => {
+            if (staffSort === 'name') return a.name.localeCompare(b.name, 'ar');
+            if (staffSort === 'salary') return (Number(b.salary) || 0) - (Number(a.salary) || 0);
+            const da = a.hireDate || a.createdAt || '';
+            const db = b.hireDate || b.createdAt || '';
+            return db.localeCompare(da);
+          });
+
+        const totalPartnerShare = partnerMembers
+          .filter((p) => p.active !== false)
+          .reduce((s, p) => s + (Number(p.partnerShare) || 0), 0);
+
+        return (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0f172a] p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStaffSubTab('employees')}
+                  className={`flex flex-col items-start px-4 py-2 rounded-xl transition ${
+                    staffSubTab === 'employees'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
                 >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="font-extrabold text-sm">{m.name}</div>
-                      <div className="text-xs text-slate-500">
-                        {m.role === 'technician'
-                          ? 'فني صيانة'
-                          : m.role === 'cashier'
-                          ? 'كاشير ومبيعات'
-                          : m.role === 'partner'
-                          ? 'شريك'
-                          : 'مدير النظام'}{' '}
-                        • {m.phone || '—'}
-                      </div>
+                  <span className="inline-flex items-center gap-1.5 font-extrabold">
+                    <UserCog className="w-4 h-4" /> الفريق ({teamMembers.length})
+                  </span>
+                  <span
+                    className={`text-[10px] ${
+                      staffSubTab === 'employees' ? 'text-emerald-100' : 'text-slate-400'
+                    }`}
+                  >
+                    موظفون وفنيو صيانة بأجر
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStaffSubTab('partners')}
+                  className={`flex flex-col items-start px-4 py-2 rounded-xl transition ${
+                    staffSubTab === 'partners'
+                      ? 'bg-indigo-600 text-white shadow'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-extrabold">
+                    <Users className="w-4 h-4" /> الشركاء ({partnerMembers.length})
+                  </span>
+                  <span
+                    className={`text-[10px] ${
+                      staffSubTab === 'partners' ? 'text-indigo-100' : 'text-slate-400'
+                    }`}
+                  >
+                    نسب ملكية بدون رواتب
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStaffSubTab('users')}
+                  className={`flex flex-col items-start px-4 py-2 rounded-xl transition ${
+                    staffSubTab === 'users'
+                      ? 'bg-cyan-600 text-white shadow'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-extrabold">
+                    <KeyRound className="w-4 h-4" /> مستخدمو البرنامج والصلاحيات ({appUsers.length})
+                  </span>
+                  <span
+                    className={`text-[10px] ${
+                      staffSubTab === 'users' ? 'text-cyan-100' : 'text-slate-400'
+                    }`}
+                  >
+                    حسابات الدخول وقوالب الأدوار
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {staffSubTab === 'employees' ? (
+              <div className="space-y-4">
+                {/* Summary KPI Bar (#6) */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-4 rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">عدد الفريق</div>
+                    <div className="text-2xl font-black mt-1 text-slate-900 dark:text-white font-mono">
+                      {teamMembers.filter((m) => m.active !== false).length}
                     </div>
-                    <button
-                      onClick={() => deleteStaff(m.id)}
-                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                    <div
+                      className={`text-[11px] mt-1 font-bold ${
+                        unlinkedTeamCount > 0 ? 'text-rose-500' : 'text-emerald-500'
+                      }`}
                     >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                      <div className="text-slate-500">الراتب ({m.payCycle === 'weekly' ? 'أسبوعي' : 'شهري'})</div>
-                      <div className="font-extrabold mt-0.5">{formatEGP(m.salary)}</div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                      <div className="text-slate-500">حافز الصيانة ({m.commissionRate}%)</div>
-                      <div className="font-extrabold text-emerald-500 mt-0.5">{formatEGP(earnedCommission)}</div>
+                      {unlinkedTeamCount > 0
+                        ? `منهم ${unlinkedTeamCount} بلا حساب دخول`
+                        : 'جميعهم مرتبطون بحساب دخول'}
                     </div>
                   </div>
 
-                  {/* Linked System User Account Badge / Action */}
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-                    {linkedUser || m.linkedUsername ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-500 font-bold">
-                        <UserCheck className="w-3.5 h-3.5" />
-                        مرتبط بالمستخدم: @{linkedUser?.username || m.linkedUsername}
-                      </span>
-                    ) : isOwner ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const mappedRole: AppUserRole =
-                            m.role === 'manager'
-                              ? 'manager'
-                              : m.role === 'technician'
-                              ? 'technician'
-                              : 'cashier';
-                          setUserForm({
-                            username: '',
-                            password: '',
-                            displayName: m.name,
-                            role: mappedRole,
-                            staffId: m.id,
-                            allowedTabs: DEFAULT_ROLE_TABS[mappedRole],
-                            canViewCosts: mappedRole === 'manager',
-                            defaultWallet: activeWallets[0] || 'خزينة المحل',
-                            maxDiscountPercent: mappedRole === 'manager' ? 100 : 10,
-                            maxDiscountAmount: 0,
-                            canEditSalePrice: mappedRole === 'manager',
-                            allowCreditSale: true,
-                            todaySalesOnly: mappedRole !== 'manager',
-                            hideTreasuryBalance: mappedRole !== 'manager',
-                            hideCustomerBalances: false,
-                          });
-                          setStaffSubTab('users');
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-500 font-bold transition"
-                      >
-                        <Link2 className="w-3.5 h-3.5" /> إنشاء حساب دخول وربطه بالموظف
-                      </button>
-                    ) : (
-                      <span className="text-slate-400">غير مرتبط بحساب دخول</span>
-                    )}
-                    <span className="text-slate-500">تذاكر: {techRepairs.length}</span>
+                  <div className="p-4 rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      إجمالي الرواتب المسجّلة
+                    </div>
+                    <div className="text-2xl font-black mt-1 text-slate-900 dark:text-white font-mono">
+                      {formatEGP(totalMonthlySalaries)}
+                    </div>
+                    <div className="text-[11px] mt-1 text-slate-400">
+                      {teamMembers.filter((m) => m.active !== false).length} موظف نشط (بدون الشركاء)
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                      مسحوبات مستحقة
+                    </div>
+                    <div className="text-2xl font-black mt-1 text-amber-600 dark:text-amber-300 font-mono">
+                      {formatEGP(totalWithdrawals)}
+                    </div>
+                    <div className="text-[11px] mt-1 text-slate-400">
+                      {employeesWithWithdrawals > 0
+                        ? `على ${employeesWithWithdrawals} موظف`
+                        : 'لا توجد مسحوبات حالياً'}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                      حوافز الصيانة المستحقة
+                    </div>
+                    <div className="text-2xl font-black mt-1 text-emerald-600 dark:text-emerald-300 font-mono">
+                      {formatEGP(totalCommissions)}
+                    </div>
+                    <div className="text-[11px] mt-1 text-slate-400">من صافي إيراد الصيانة</div>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </>
-      ) : (
-        <div className="space-y-5 text-xs">
-          {!isOwner ? (
-            <div className="p-8 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 text-center space-y-2">
-              <ShieldCheck className="w-10 h-10 mx-auto text-amber-500" />
-              <div className="font-extrabold text-sm">إدارة حسابات المستخدمين متاحة فقط لمالك المؤسسة</div>
-              <p className="text-slate-500">
-                سجّل الدخول بحساب مدير المؤسسة الرئيسي (Google) لإنشاء حسابات الموظفين أو تعديل صلاحياتهم.
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Clean Top Bar: Search + Role/Status/Branch Filters + Add User Button (No permanently open form!) */}
-              {(() => {
-                const branchOptions = Array.from(
-                  new Set(
-                    appUsers
-                      .flatMap((u) => u.allowedWarehouses || [])
-                      .filter(Boolean)
-                  )
-                );
-                const roleName = (r: AppUserRole) =>
-                  r === 'manager'
-                    ? 'مدير / مشرف'
-                    : r === 'cashier'
-                    ? 'كاشير'
-                    : r === 'technician'
-                    ? 'فني صيانة'
+
+                {/* Search, Filter Pills, Sort & Add Employee Button (#12) */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-[#0f172a] p-3 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        value={staffSearch}
+                        onChange={(e) => setStaffSearch(e.target.value)}
+                        placeholder="بحث بالاسم أو الموبايل..."
+                        className="w-56 pr-9 pl-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 font-bold outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStaffQuickFilter('all')}
+                      className={`px-3 py-1.5 rounded-xl font-bold transition ${
+                        staffQuickFilter === 'all'
+                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      الكل ({teamMembers.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStaffQuickFilter('unlinked')}
+                      className={`px-3 py-1.5 rounded-xl font-bold transition ${
+                        staffQuickFilter === 'unlinked'
+                          ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      بلا حساب دخول ({unlinkedTeamCount})
+                    </button>
+                    {inactiveTeamCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setStaffQuickFilter('inactive')}
+                        className={`px-3 py-1.5 rounded-xl font-bold transition ${
+                          staffQuickFilter === 'inactive'
+                            ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        موقوف ({inactiveTeamCount})
+                      </button>
+                    )}
+                    <select
+                      value={staffSort}
+                      onChange={(e) => setStaffSort(e.target.value as 'newest' | 'name' | 'salary')}
+                      className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    >
+                      <option value="newest">الترتيب: الأحدث تعييناً</option>
+                      <option value="name">الترتيب: الأبجدي</option>
+                      <option value="salary">الترتيب: الأعلى راتباً</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openAddStaff('employee')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black shadow-lg shadow-emerald-600/20 transition"
+                  >
+                    <Plus className="w-4 h-4" /> إضافة موظف
+                  </button>
+                </div>
+
+                {/* Employee Cards (#1-#5, #7, #8) */}
+                {filteredTeam.length === 0 ? (
+                  <div className="p-10 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 text-center space-y-2 text-xs text-slate-400">
+                    <UserCog className="w-10 h-10 mx-auto opacity-40" />
+                    <div className="font-bold text-slate-600 dark:text-slate-300">لا يوجد موظفون مطابقون للبحث أو التصفية</div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {filteredTeam.map((m) => {
+                      const techRepairs = getMemberRepairs(m);
+                      const earnedCommission = getEarnedCommission(m);
+                      const linkedUser = appUsers.find((u) => u.staffId === m.id || u.id === m.linkedUserId);
+                      const withdrawals = Number(m.withdrawals) || 0;
+                      const deductions = Number(m.deductions) || 0;
+                      const netPayable = (Number(m.salary) || 0) + earnedCommission - withdrawals - deductions;
+                      const activePermCount = linkedUser
+                        ? Object.values(linkedUser.perms || {}).filter(Boolean).length
+                        : 0;
+                      const displayRole = linkedUser ? roleLabel(linkedUser.role) : roleLabel(m.loginRole || m.role);
+                      const isLinked = Boolean(linkedUser || m.linkedUsername);
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`rounded-2xl bg-white dark:bg-[#0c1a2e] border p-5 flex flex-col justify-between gap-4 transition ${
+                            m.active === false
+                              ? 'border-amber-500/40 opacity-80'
+                              : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/40'
+                          }`}
+                        >
+                          {/* Card Header */}
+                          <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-black text-base text-slate-700 dark:text-slate-200 shrink-0">
+                                {m.name.trim().charAt(0) || 'م'}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-black text-sm text-slate-900 dark:text-white truncate">{m.name}</div>
+                                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                  {m.phone || 'بدون رقم موبايل'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                  m.active === false
+                                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {m.active === false ? 'موقوف' : 'نشط'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                {displayRole}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Aligned Details Rows */}
+                          <div className="space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">النوع</span>
+                              <span className="font-bold text-slate-800 dark:text-slate-200">{memberTypeLabel(m)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">الدور والقالب</span>
+                              <span className="font-bold text-slate-800 dark:text-slate-200">
+                                {displayRole}
+                                {linkedUser && activePermCount > 0 ? ` • ${activePermCount} صلاحية` : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/70">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                الراتب ({m.payCycle === 'weekly' ? 'أسبوعي' : 'شهري'})
+                              </span>
+                              <span className="font-mono font-black text-slate-900 dark:text-white">
+                                {formatEGP(m.salary)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">المسحوبات</span>
+                              <span
+                                className={`font-mono font-black ${
+                                  withdrawals > 0 ? 'text-amber-500' : 'text-slate-400'
+                                }`}
+                              >
+                                {formatEGP(withdrawals)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">الخصومات</span>
+                              <span className={`font-mono font-bold ${deductions > 0 ? 'text-rose-500' : 'text-slate-400'}`}>
+                                {formatEGP(deductions)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/70">
+                              <span className="font-bold text-slate-600 dark:text-slate-300">الصافي المتوقع</span>
+                              <span className="font-mono font-black text-emerald-500 text-sm">
+                                {formatEGP(netPayable)}
+                              </span>
+                            </div>
+
+                            {Number(m.commissionRate) > 0 && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  حافز الصيانة ({m.commissionRate}% من إيراد الصيانة)
+                                </span>
+                                <span className="font-mono font-bold text-cyan-500">
+                                  {formatEGP(earnedCommission)} ({techRepairs.length})
+                                </span>
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">الدفاتر / العهد</span>
+                              <span className="font-bold text-slate-700 dark:text-slate-300 truncate max-w-[180px]" title={m.custodyNote || ''}>
+                                {m.custodyNote?.trim() || 'لا يوجد'}
+                              </span>
+                            </div>
+
+                            {m.hireDate && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400">تاريخ التعيين</span>
+                                <span className="font-bold text-slate-700 dark:text-slate-300">
+                                  {m.hireDate}
+                                  {formatTenure(m.hireDate) ? ` • ${formatTenure(m.hireDate)}` : ''}
+                                </span>
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">آخر دخول</span>
+                              <span className="font-bold text-slate-600 dark:text-slate-300">
+                                {formatLastLogin(linkedUser?.lastLoginAt)}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">حساب الدخول</span>
+                              {isLinked ? (
+                                <span className="font-bold text-emerald-500 inline-flex items-center gap-1">
+                                  <UserCheck className="w-3.5 h-3.5" /> مرتبط • @{linkedUser?.username || m.linkedUsername}
+                                </span>
+                              ) : (
+                                <span className="font-bold text-rose-500">غير مرتبط</span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Card Footer Actions (#1, #2, #3) */}
+                          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-[11px]">
+                            {!isLinked && isOwner ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPermEditingUser(null);
+                                  setPermInitialStaff({ id: m.id, name: m.name });
+                                  setPermModalOpen(true);
+                                }}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black transition whitespace-nowrap"
+                              >
+                                <Link2 className="w-3.5 h-3.5" /> إنشاء حساب وربطه
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openEditStaff(m)}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black transition"
+                              >
+                                <Pencil className="w-3.5 h-3.5" /> تعديل
+                              </button>
+                            )}
+
+                            {!isLinked && isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => openEditStaff(m)}
+                                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition"
+                              >
+                                <Pencil className="w-3.5 h-3.5" /> تعديل
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => setSlipTarget(m)}
+                              className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> كشف الراتب
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const nextActive = m.active === false;
+                                const msg = nextActive
+                                  ? `هل تريد إعادة تفعيل الموظف «${m.name}»${linkedUser ? ' وحساب الدخول المرتبط به' : ''}؟`
+                                  : `هل تريد إيقاف الموظف «${m.name}»${linkedUser ? ' وإيقاف حساب الدخول المرتبط به فوراً' : ''}؟`;
+                                if (!window.confirm(msg)) return;
+                                await updateStaff(m.id, { active: nextActive });
+                                if (linkedUser && isOwner) {
+                                  await updateAppUser(linkedUser.id, { active: nextActive });
+                                }
+                              }}
+                              className={`inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl font-bold transition ${
+                                m.active === false
+                                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/15 text-slate-600 dark:text-slate-300 hover:text-rose-500'
+                              }`}
+                            >
+                              <Power className="w-3.5 h-3.5" /> {m.active === false ? 'تفعيل' : 'إيقاف'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : staffSubTab === 'partners' ? (
+              <div className="space-y-4">
+                {/* Partners Summary (#11) */}
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
+                  <div>
+                    <h3 className="font-black text-sm text-slate-900 dark:text-white">
+                      الشركاء ونسب الملكية (منفصلون تماماً عن الرواتب)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      إجمالي نسب الشركاء النشطين:{' '}
+                      <span className="font-mono font-black text-indigo-500">{totalPartnerShare}%</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openAddStaff('partner')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition"
+                  >
+                    <Plus className="w-4 h-4" /> إضافة شريك
+                  </button>
+                </div>
+
+                {partnerMembers.length === 0 ? (
+                  <div className="p-10 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 text-center space-y-2 text-xs text-slate-400">
+                    <Users className="w-10 h-10 mx-auto opacity-40" />
+                    <div className="font-bold text-slate-600 dark:text-slate-300">لا يوجد شركاء مسجلون حالياً</div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {partnerMembers.map((p) => (
+                      <div
+                        key={p.id}
+                        className="rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-800 p-5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                          <div>
+                            <div className="font-black text-sm text-slate-900 dark:text-white">{p.name}</div>
+                            <div className="text-[11px] font-mono text-slate-500">{p.phone || 'بدون موبايل'}</div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                              p.active === false
+                                ? 'bg-rose-500/15 text-rose-500'
+                                : 'bg-indigo-500/15 text-indigo-500'
+                            }`}
+                          >
+                            {p.active === false ? 'موقوف' : 'شريك نشط'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-500">نسبة الشراكة</span>
+                          <span className="font-mono font-black text-lg text-indigo-500">{p.partnerShare || 0}%</span>
+                        </div>
+                        {p.hireDate && (
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-500">تاريخ الانضمام</span>
+                            <span className="font-bold text-slate-700 dark:text-slate-300">{p.hireDate}</span>
+                          </div>
+                        )}
+                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => openEditStaff(p)}
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black transition"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> تعديل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextActive = p.active === false;
+                              if (
+                                !window.confirm(
+                                  nextActive ? `إعادة تفعيل الشريك «${p.name}»؟` : `إيقاف الشريك «${p.name}»؟`
+                                )
+                              ) {
+                                return;
+                              }
+                              await updateStaff(p.id, { active: nextActive });
+                            }}
+                            className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold"
+                          >
+                            <Power className="w-3.5 h-3.5" /> {p.active === false ? 'تفعيل' : 'إيقاف'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-5 text-xs">
+                {!isOwner ? (
+                  <div className="p-8 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 text-center space-y-2">
+                    <ShieldCheck className="w-10 h-10 mx-auto text-amber-500" />
+                    <div className="font-extrabold text-sm">إدارة حسابات المستخدمين متاحة فقط لمالك المؤسسة</div>
+                    <p className="text-slate-500">
+                      سجّل الدخول بحساب مدير المؤسسة الرئيسي (Google) لإنشاء حسابات الموظفين أو تعديل صلاحياتهم.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Clean Top Bar: Search + Role/Status/Branch Filters + Add User Button (No permanently open form!) */}
+                    {(() => {
+                      const branchOptions = Array.from(
+                        new Set(
+                          appUsers
+                            .flatMap((u) => u.allowedWarehouses || [])
+                            .filter(Boolean)
+                        )
+                      );
+                      const roleName = (r: AppUserRole) =>
+                        r === 'manager'
+                          ? 'مدير / مشرف'
+                          : r === 'cashier'
+                          ? 'كاشير'
+                          : r === 'technician'
+                          ? 'فني صيانة'
                     : 'مشاهد';
                 const filteredUsers = appUsers.filter((u) => {
                   const q = userSearch.trim().toLowerCase();
@@ -1610,6 +2070,435 @@ export function CustomersAndStaffPage({
           )}
         </div>
       )}
+          </>
+        );
+      })()}
+
+      {/* Add / Edit Employee, Technician, or Partner Modal (#9) */}
+      {staffModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setStaffModalOpen(false)}
+        >
+          {(() => {
+            const isPartner = staffForm.memberType === 'partner';
+            const cleanPhone = staffForm.phone.trim();
+            const duplicatePhone =
+              cleanPhone.length >= 6 &&
+              staff.some(
+                (s) =>
+                  s.id !== editingStaff?.id &&
+                  (s.phone || '').replace(/\s+/g, '') === cleanPhone.replace(/\s+/g, '')
+              );
+            const canSave =
+              staffForm.name.trim().length > 0 &&
+              cleanPhone.length > 0 &&
+              !duplicatePhone &&
+              (isPartner ? staffForm.partnerShare >= 0 && staffForm.partnerShare <= 100 : staffForm.salary >= 0);
+
+            const linkedRepairsCount = editingStaff
+              ? repairs.filter((r) => r.technician === editingStaff.name).length
+              : 0;
+            const hasActivity = Boolean(
+              editingStaff &&
+                (linkedRepairsCount > 0 || (Number(editingStaff.withdrawals) || 0) > 0)
+            );
+
+            return (
+              <form
+                onClick={(e) => e.stopPropagation()}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!canSave || staffSaving) return;
+                  setStaffSaving(true);
+                  try {
+                    const effectiveRole: StaffMember['role'] = isPartner
+                      ? 'partner'
+                      : staffForm.memberType === 'technician'
+                      ? 'technician'
+                      : staffForm.loginRole === 'manager'
+                      ? 'manager'
+                      : staffForm.loginRole === 'technician'
+                      ? 'technician'
+                      : 'cashier';
+
+                    const payload = {
+                      name: staffForm.name.trim(),
+                      phone: cleanPhone,
+                      role: effectiveRole,
+                      memberType: staffForm.memberType,
+                      loginRole: isPartner ? 'viewer' : staffForm.loginRole,
+                      branch: staffForm.branch.trim(),
+                      salary: isPartner ? 0 : Math.max(0, Number(staffForm.salary) || 0),
+                      payCycle: staffForm.payCycle,
+                      commissionRate: isPartner ? 0 : Math.min(100, Math.max(0, Number(staffForm.commissionRate) || 0)),
+                      withdrawals: isPartner ? 0 : Math.max(0, Number(staffForm.withdrawals) || 0),
+                      deductions: isPartner ? 0 : Math.max(0, Number(staffForm.deductions) || 0),
+                      custodyNote: staffForm.custodyNote.trim(),
+                      hireDate: staffForm.hireDate,
+                      leaveBalance: Math.max(0, Number(staffForm.leaveBalance) || 0),
+                      partnerShare: isPartner ? Math.min(100, Math.max(0, Number(staffForm.partnerShare) || 0)) : 0,
+                    };
+
+                    if (editingStaff) {
+                      await updateStaff(editingStaff.id, payload);
+                    } else {
+                      await addStaff({ ...payload, active: true });
+                    }
+                    setStaffModalOpen(false);
+                  } finally {
+                    setStaffSaving(false);
+                  }
+                }}
+                className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl bg-[#071120] text-white border border-slate-700/80 shadow-2xl p-6 space-y-5 text-xs"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <div>
+                    <h3 className="font-black text-base">
+                      {editingStaff
+                        ? isPartner
+                          ? `تعديل بيانات الشريك: ${editingStaff.name}`
+                          : `تعديل بيانات الموظف: ${editingStaff.name}`
+                        : isPartner
+                        ? 'إضافة شريك جديد'
+                        : 'إضافة عضو جديد للفريق'}
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      الحقول المعلّمة بـ * إلزامية، ولا يتفعّل زر الحفظ قبل اكتمالها.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStaffModalOpen(false)}
+                    className="p-2 rounded-xl hover:bg-slate-800 text-slate-400"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">الاسم *</label>
+                    <input
+                      required
+                      value={staffForm.name}
+                      onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })}
+                      placeholder="مثال: حسن علي"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-bold text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">الموبايل *</label>
+                    <input
+                      required
+                      value={staffForm.phone}
+                      onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
+                      placeholder="010xxxxxxxx"
+                      className={`w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border font-mono font-bold text-white outline-none ${
+                        duplicatePhone ? 'border-rose-500' : 'border-slate-700 focus:border-emerald-500'
+                      }`}
+                    />
+                    {duplicatePhone && (
+                      <div className="text-[10px] font-bold text-rose-400 mt-1">
+                        رقم الموبايل مسجّل بالفعل لموظف آخر!
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">النوع *</label>
+                    <select
+                      value={staffForm.memberType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as 'employee' | 'technician' | 'partner';
+                        setStaffForm({
+                          ...staffForm,
+                          memberType: nextType,
+                          loginRole: nextType === 'technician' ? 'technician' : staffForm.loginRole,
+                        });
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-bold text-white outline-none focus:border-emerald-500"
+                    >
+                      <option value="employee">موظف</option>
+                      <option value="technician">فني صيانة</option>
+                      <option value="partner">شريك</option>
+                    </select>
+                  </div>
+
+                  {!isPartner ? (
+                    <>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                          الدور الوظيفي (قالب الصلاحيات) *
+                        </label>
+                        <select
+                          value={staffForm.loginRole}
+                          onChange={(e) => setStaffForm({ ...staffForm, loginRole: e.target.value as AppUserRole })}
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-bold text-white outline-none focus:border-emerald-500"
+                        >
+                          <option value="cashier">كاشير</option>
+                          <option value="technician">فني صيانة</option>
+                          <option value="manager">مدير فرع / مشرف</option>
+                          <option value="viewer">مشاهدة فقط</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">الراتب *</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={staffForm.salary}
+                          onChange={(e) => setStaffForm({ ...staffForm, salary: Math.max(0, Number(e.target.value) || 0) })}
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-mono font-bold text-white outline-none focus:border-emerald-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">دورة الصرف</label>
+                        <select
+                          value={staffForm.payCycle}
+                          onChange={(e) => setStaffForm({ ...staffForm, payCycle: e.target.value as 'monthly' | 'weekly' })}
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-bold text-white outline-none focus:border-emerald-500"
+                        >
+                          <option value="monthly">شهري</option>
+                          <option value="weekly">أسبوعي</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                          حافز الصيانة (% من إيراد الصيانة)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={staffForm.commissionRate}
+                          onChange={(e) =>
+                            setStaffForm({
+                              ...staffForm,
+                              commissionRate: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                            })
+                          }
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-mono font-bold text-white outline-none focus:border-emerald-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">المسحوبات / السلف</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={staffForm.withdrawals}
+                          onChange={(e) =>
+                            setStaffForm({ ...staffForm, withdrawals: Math.max(0, Number(e.target.value) || 0) })
+                          }
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-mono font-bold text-amber-300 outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">الخصومات</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={staffForm.deductions}
+                          onChange={(e) =>
+                            setStaffForm({ ...staffForm, deductions: Math.max(0, Number(e.target.value) || 0) })
+                          }
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-mono font-bold text-rose-300 outline-none focus:border-rose-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                          الدفاتر / العهد المسلّمة
+                        </label>
+                        <input
+                          value={staffForm.custodyNote}
+                          onChange={(e) => setStaffForm({ ...staffForm, custodyNote: e.target.value })}
+                          placeholder="مثال: دفتر شفت + جهاز صيانة"
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-bold text-white outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                        نسبة الشراكة / الملكية (%) *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={staffForm.partnerShare}
+                        onChange={(e) =>
+                          setStaffForm({
+                            ...staffForm,
+                            partnerShare: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                          })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-indigo-500/60 font-mono font-black text-indigo-300 outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                      {isPartner ? 'تاريخ الانضمام' : 'تاريخ التعيين'}
+                    </label>
+                    <input
+                      type="date"
+                      value={staffForm.hireDate}
+                      onChange={(e) => setStaffForm({ ...staffForm, hireDate: e.target.value })}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#0c1a2e] border border-slate-700 font-bold text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  {editingStaff ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (hasActivity) {
+                          pushToast(
+                            `لا يمكن حذف «${editingStaff.name}» لوجود تذاكر صيانة (${linkedRepairsCount}) أو مسحوبات مسجّلة عليه. استخدم «إيقاف» للاحتفاظ بالسجلات.`,
+                            'error'
+                          );
+                          return;
+                        }
+                        if (
+                          !window.confirm(
+                            `تحذير: هل أنت متأكد من حذف «${editingStaff.name}» نهائياً؟`
+                          )
+                        ) {
+                          return;
+                        }
+                        await deleteStaff(editingStaff.id);
+                        setStaffModalOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-black transition"
+                    >
+                      <Trash2 className="w-4 h-4" /> حذف نهائي
+                    </button>
+                  ) : (
+                    <div />
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStaffModalOpen(false)}
+                      className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold text-slate-200"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!canSave || staffSaving}
+                      className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed font-black text-white transition"
+                    >
+                      {staffSaving ? 'جاري الحفظ...' : editingStaff ? 'حفظ التعديلات' : isPartner ? 'إضافة الشريك' : 'إضافة للفريق'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Printable Salary Slip Modal (كشف الراتب - #3) */}
+      {slipTarget && (() => {
+        const slipRepairs = repairs.filter(
+          (r) =>
+            r.technician === slipTarget.name &&
+            (settings.commissionTiming === 'on_ready'
+              ? r.status === 'ready' || r.status === 'delivered'
+              : r.status === 'delivered')
+        );
+        const laborProfit = slipRepairs.reduce(
+          (s, r) => s + Math.max(0, (r.finalCost || r.estimatedCost) - r.partsCost),
+          0
+        );
+        const earnedCommission = Math.round((laborProfit * (Number(slipTarget.commissionRate) || 0)) / 100);
+        const withdrawals = Number(slipTarget.withdrawals) || 0;
+        const deductions = Number(slipTarget.deductions) || 0;
+        const net = (Number(slipTarget.salary) || 0) + earnedCommission - withdrawals - deductions;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setSlipTarget(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-3xl bg-[#071120] text-white border border-slate-700/80 shadow-2xl p-6 space-y-4 text-xs"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="font-black text-base">كشف راتب — {slipTarget.name}</h3>
+                  <p className="text-[11px] text-slate-400">
+                    {slipTarget.payCycle === 'weekly' ? 'دورة أسبوعية' : 'دورة شهرية'} • {new Date().toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' })}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSlipTarget(null)}
+                  className="p-2 rounded-xl hover:bg-slate-800 text-slate-400"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 bg-[#0c1a2e] rounded-2xl p-4 border border-slate-800">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">الراتب الأساسي</span>
+                  <span className="font-mono font-black">{formatEGP(slipTarget.salary)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">
+                    حافز الصيانة ({slipTarget.commissionRate || 0}% • {slipRepairs.length} تذكرة)
+                  </span>
+                  <span className="font-mono font-black text-cyan-400">+ {formatEGP(earnedCommission)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">المسحوبات / السلف</span>
+                  <span className="font-mono font-black text-amber-400">- {formatEGP(withdrawals)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">الخصومات</span>
+                  <span className="font-mono font-black text-rose-400">- {formatEGP(deductions)}</span>
+                </div>
+                <div className="pt-3 border-t border-slate-700 flex justify-between items-center text-sm">
+                  <span className="font-black">الصافي المستحق</span>
+                  <span className="font-mono font-black text-emerald-400 text-lg">{formatEGP(net)}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-white"
+                >
+                  <Printer className="w-4 h-4" /> طباعة الكشف
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSlipTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 font-bold"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Full 7-Tab Sahl User Data & Permissions Screen */}
       <UserPermissionsModal
