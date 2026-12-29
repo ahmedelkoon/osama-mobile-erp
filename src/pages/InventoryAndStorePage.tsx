@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Barcode,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Copy,
   Download,
@@ -53,6 +55,8 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const canPrintBarcodes = isOwner
     ? true
     : currentAppUser?.perms?.printBarcodeLabels !== false;
+  const canSeeInventorySummary = isOwner || Boolean(currentAppUser?.perms?.viewInventorySummary);
+  const [showInventorySummary, setShowInventorySummary] = useState(false);
   const publicStoreHref = workspaceOwnerId ? `/store?shop=${encodeURIComponent(workspaceOwnerId)}` : '/store';
   const publicStoreFullUrl = `${window.location.origin}${publicStoreHref}`;
 
@@ -473,26 +477,41 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     <div className="space-y-4 lg:space-y-5">
       {mode === 'inventory' ? (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-3">
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">رأس المال المخزني</div>
-              <div className="text-base lg:text-xl font-black text-cyan-500 mt-1">
-                {canViewCosts ? formatEGP(totalCapital) : '••••••'}
-              </div>
+          {canSeeInventorySummary && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowInventorySummary((v) => !v)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f172a] hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs font-black text-slate-700 dark:text-slate-200 shadow-sm transition"
+              >
+                <span>{showInventorySummary ? 'إخفاء ملخص المخزون ورأس المال' : 'ملخص المخزون ورأس المال المخزني'}</span>
+                {showInventorySummary ? <ChevronUp className="w-4 h-4 text-cyan-500" /> : <ChevronDown className="w-4 h-4 text-cyan-500" />}
+              </button>
+
+              {showInventorySummary && (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-3">
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">رأس المال المخزني</div>
+                    <div className="text-base lg:text-xl font-black text-cyan-500 mt-1">
+                      {canViewCosts ? formatEGP(totalCapital) : '••••••'}
+                    </div>
+                  </div>
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">إجمالي الأصناف</div>
+                    <div className="text-base lg:text-xl font-black mt-1">{products.length.toLocaleString('en-US')}</div>
+                  </div>
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">إجمالي القطع</div>
+                    <div className="text-base lg:text-xl font-black text-emerald-500 mt-1">{totalQty.toLocaleString('en-US')}</div>
+                  </div>
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">نواقص التوريد</div>
+                    <div className="text-base lg:text-xl font-black text-rose-500 mt-1">{lowCount} صنف</div>
+                  </div>
+                </div>
+              )}
             </div>
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">إجمالي الأصناف</div>
-              <div className="text-base lg:text-xl font-black mt-1">{products.length.toLocaleString('en-US')}</div>
-            </div>
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">إجمالي القطع</div>
-              <div className="text-base lg:text-xl font-black text-emerald-500 mt-1">{totalQty.toLocaleString('en-US')}</div>
-            </div>
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">نواقص التوريد</div>
-              <div className="text-base lg:text-xl font-black text-rose-500 mt-1">{lowCount} صنف</div>
-            </div>
-          </div>
+          )}
 
           {/* Sahl Power Tools Strip */}
           <div className="flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">

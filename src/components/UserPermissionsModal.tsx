@@ -152,6 +152,7 @@ const DEFAULT_PERMS_BY_ROLE = (role: AppUserRole): UserPermissionsMap => {
     goods_delete: isMgr,
     report_itemMovement: isMgr || isCash || isTech,
     report_warehouseStock: isMgr, // حساسة (علامة حمراء)
+    viewInventorySummary: false, // للمالك افتراضياً أو من يحدده المالك
     report_warehouseMovement: isMgr || isCash || isTech,
     allowSellUnavailableQty: isMgr, // حساسة (علامة حمراء)
     printBarcodeLabels: isMgr, // حساسة (علامة حمراء)
@@ -1770,6 +1771,18 @@ export function UserPermissionsModal({
                     className="w-4 h-4 accent-blue-600"
                   />
                   <span>طباعة ملصقات الباركود</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">
+                  <Dot color="red" />
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.perms.viewInventorySummary)}
+                    disabled={isLocked}
+                    onChange={() => togglePermKey('viewInventorySummary')}
+                    className="w-4 h-4 accent-blue-600"
+                  />
+                  <span>عرض ملخص المخزون ورأس المال المخزني</span>
                 </label>
               </div>
 
