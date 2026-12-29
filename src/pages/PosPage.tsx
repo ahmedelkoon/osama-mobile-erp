@@ -2041,8 +2041,8 @@ export function PosPage({
         </div>
 
         {/* ================= SAHL CLASSIC DESKTOP VIEW (lg+) ================= */}
-        <div className="hidden lg:block bg-white dark:bg-[#0f172a] border-2 border-slate-300 dark:border-slate-700 rounded-lg shadow-sm overflow-hidden">
-          <div className="grid grid-cols-1 lg:grid-cols-12">
+        <div className="hidden lg:flex flex-col min-h-[calc(100dvh-110px)] bg-white dark:bg-[#0f172a] border-2 border-slate-300 dark:border-slate-700 rounded-lg shadow-sm overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0">
             {/* ===== RIGHT VERTICAL SAHL ACTION COLUMN (lg:col-span-2) ===== */}
             <div className="lg:col-span-2 bg-slate-50 dark:bg-[#0b1324] border-b lg:border-b-0 lg:border-l border-slate-300 dark:border-slate-700 p-2.5 flex flex-col justify-between gap-2.5">
               <div className="space-y-2">
@@ -2212,7 +2212,7 @@ export function PosPage({
             </div>
 
             {/* ===== LEFT 10 COLS: NUMBERED ENTRY BAR + GREEN TOTAL CARD + GRID + QUICK SHELF ===== */}
-            <div className="lg:col-span-10 flex flex-col">
+            <div className="lg:col-span-10 flex flex-col min-h-0 h-full">
               {/* Top Entry Bar + Green Invoice Total Card */}
               <div className="grid grid-cols-1 xl:grid-cols-12 border-b border-slate-300 dark:border-slate-700">
                 {/* Right 9 cols: Numbered 1-2-3-4 Entry + Account/Payment Row */}
@@ -2446,9 +2446,9 @@ export function PosPage({
               </div>
 
               {/* Middle: Wide Bordered Classic Invoice Grid + Left F5-F8 Vertical Strip */}
-              <div className="flex flex-col md:flex-row flex-1 min-h-[270px]">
+              <div className="flex flex-col md:flex-row flex-1 min-h-[420px]">
                 {/* Wide Bordered Table */}
-                <div className="flex-1 overflow-x-auto max-h-[42vh] overflow-y-auto bg-white dark:bg-[#0f172a]">
+                <div className="flex-1 overflow-x-auto overflow-y-auto min-h-[420px] bg-white dark:bg-[#0f172a]">
                   <table className="w-full text-xs text-right border-collapse">
                     <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-black">
                       <tr>
