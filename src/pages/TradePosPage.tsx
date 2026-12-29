@@ -12,10 +12,12 @@ import {
   FileText,
   Printer,
   Package,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { CustomerSearchPicker } from '../components/CustomerSearchPicker';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
+import { PurchaseInvoiceImportModal } from '../components/PurchaseInvoiceImportModal';
 import type { Product, PurchaseCartItem, Transaction } from '../types';
 import { formatEGP } from '../utils/format';
 
@@ -103,6 +105,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   // Reset cart when switching between modes
   useEffect(() => {
@@ -301,11 +304,24 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             <p className="text-[11px] text-white/85 font-bold">{meta.subtitle}</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs font-black bg-black/15 px-3 py-1.5 rounded-xl">
-          <ShoppingCart className="w-4 h-4" />
-          <span>{cart.reduce((s, r) => s + r.qty, 0)} قطعة</span>
-          <span className="opacity-60">•</span>
-          <span>{formatEGP(netTotal)}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === 'purchase' && isOwner && (
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 px-3 py-1.5 rounded-xl shadow-sm transition"
+              title="استيراد فواتير شراء من Excel/CSV أو لصق جدول (للمالك فقط)"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>استيراد فواتير شراء</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2 text-xs font-black bg-black/15 px-3 py-1.5 rounded-xl">
+            <ShoppingCart className="w-4 h-4" />
+            <span>{cart.reduce((s, r) => s + r.qty, 0)} قطعة</span>
+            <span className="opacity-60">•</span>
+            <span>{formatEGP(netTotal)}</span>
+          </div>
         </div>
       </div>
 
@@ -617,6 +633,15 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
       </div>
 
       <InvoicePrintModal transaction={printTx} onClose={() => setPrintTx(null)} />
+      {mode === 'purchase' && isOwner && (
+        <PurchaseInvoiceImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          onImported={(txs) => {
+            if (txs.length > 0) setPrintTx(txs[txs.length - 1]);
+          }}
+        />
+      )}
     </div>
   );
 }

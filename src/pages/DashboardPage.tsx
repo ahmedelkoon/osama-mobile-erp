@@ -53,20 +53,29 @@ export function DashboardPage({
   const [showCharts, setShowCharts] = useState(false);
 
   const filteredSales = useMemo(() => {
-    const now = Date.now();
-    const msMap = {
-      today: 24 * 3600 * 1000,
-      week: 7 * 24 * 3600 * 1000,
-      month: 30 * 24 * 3600 * 1000,
-      all: Infinity,
-    };
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfWeek = startOfToday - 6 * 24 * 3600 * 1000;
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     return sales.filter((s) => {
       if (s.status !== 'completed') return false;
       if (period === 'all') return true;
       const t = new Date(s.createdAt).getTime();
-      return now - t <= msMap[period];
+      if (Number.isNaN(t)) return false;
+      if (period === 'today') return t >= startOfToday;
+      if (period === 'week') return t >= startOfWeek;
+      return t >= startOfMonth;
     });
   }, [sales, period]);
+
+  const periodLabel =
+    period === 'today'
+      ? 'اليوم'
+      : period === 'week'
+      ? 'آخر 7 أيام'
+      : period === 'month'
+      ? 'هذا الشهر'
+      : 'الكل';
 
   const totalSales = filteredSales.reduce((s, x) => s + x.total, 0);
   const totalProfit = filteredSales.reduce((s, x) => s + x.profit, 0);
@@ -393,7 +402,7 @@ export function DashboardPage({
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 lg:gap-4">
         <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
           <div className="flex items-center justify-between mb-2 lg:mb-3">
-            <span className="text-[11px] lg:text-xs font-bold text-slate-500">المبيعات</span>
+            <span className="text-[11px] lg:text-xs font-bold text-slate-500">المبيعات ({periodLabel})</span>
             <div className="p-1.5 lg:p-2 rounded-xl bg-cyan-500/10 text-cyan-500">
               <ShoppingCart className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
             </div>
@@ -410,7 +419,7 @@ export function DashboardPage({
 
         <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
           <div className="flex items-center justify-between mb-2 lg:mb-3">
-            <span className="text-[11px] lg:text-xs font-bold text-slate-500">صافي الربح</span>
+            <span className="text-[11px] lg:text-xs font-bold text-slate-500">صافي الربح ({periodLabel})</span>
             <div className="p-1.5 lg:p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
               <TrendingUp className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
             </div>
