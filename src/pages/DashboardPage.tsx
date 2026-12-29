@@ -51,6 +51,7 @@ export function DashboardPage({
   const { products, sales, repairs, customers, transactions, installments, isOwner, allowedTabs } = useStore();
   const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'all'>('month');
   const [showCharts, setShowCharts] = useState(false);
+  const [showMoreCards, setShowMoreCards] = useState(false);
 
   const filteredSales = useMemo(() => {
     const now = new Date();
@@ -188,21 +189,33 @@ export function DashboardPage({
     { key: 'settings', title: 'الإعدادات والسياسات', subtitle: 'الخزائن والطباعة والنسخ', icon: Settings, gradient: 'from-slate-800 to-slate-600 shadow-slate-600/25', tab: 'settings', onClick: () => onNavigate('settings') },
   ];
   const sahlCards = sahlCardsAll.filter((c) => canSee(c.tab));
+  const primaryKeys = isOwner
+    ? new Set(['pos', 'sale_return', 'sales', 'inventory', 'customers', 'repairs', 'voucher_in', 'voucher_out'])
+    : new Set(['pos', 'sale_return', 'repairs', 'inventory', 'customers']);
+  const primaryCards = sahlCards.filter((c) => primaryKeys.has(c.key));
+  const secondaryCards = sahlCards.filter((c) => !primaryKeys.has(c.key));
 
   return (
     <div className="space-y-4 lg:space-y-6">
-      {/* ================= SAHL-STYLE COLORFUL LAUNCHER CARDS ================= */}
+      {/* ================= SAHL-STYLE CLEAN LAUNCHER (Essential + Collapsible More) ================= */}
       <div className="bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-black text-slate-800 dark:text-white">
-            الاختصارات السريعة للنظام
+            {isOwner ? 'الأقسام الأساسية للتشغيل' : 'الوصول السريع'}
           </h2>
-          <span className="text-[11px] font-bold text-slate-400">
-            اضغط على أي كارت للانتقال المباشر
-          </span>
+          {secondaryCards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowMoreCards((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-black text-slate-700 dark:text-slate-200 transition"
+            >
+              <span>{showMoreCards ? 'إخفاء الأقسام الإضافية' : `المزيد من الأقسام (${secondaryCards.length})`}</span>
+              {showMoreCards ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-4 gap-2.5">
-          {sahlCards.map((card) => {
+          {primaryCards.map((card) => {
             const Icon = card.icon;
             return (
               <button
@@ -224,6 +237,32 @@ export function DashboardPage({
             );
           })}
         </div>
+
+        {showMoreCards && secondaryCards.length > 0 && (
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-4 gap-2.5">
+            {secondaryCards.map((card) => {
+              const Icon = card.icon;
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={card.onClick}
+                  className={`group relative overflow-hidden p-3.5 rounded-2xl bg-gradient-to-l ${card.gradient} text-white shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all text-right flex items-center gap-3`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4 text-white" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-black leading-tight truncate">{card.title}</div>
+                    <div className="text-[10px] text-white/85 font-semibold truncate mt-0.5">
+                      {card.subtitle}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* ================= MOBILE QUICK-ACTION LAUNCHER (< md) ================= */}
