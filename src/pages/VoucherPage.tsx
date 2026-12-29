@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Printer, RotateCcw, Search, Wallet, X } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Printer, RotateCcw, Search, Share2, Wallet, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatDateTimeAr, formatEGP, getActiveCurrencySymbol } from '../utils/format';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
@@ -593,6 +593,90 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
           </div>
         </div>
       </form>
+
+      {/* سجل آخر سندات القبض والصرف مع زر مشاركة وطباعة لكل سند */}
+      {(() => {
+        const voucherRows = transactions
+          .filter(
+            (t) =>
+              t.type === 'debt_payment' ||
+              t.type === 'expense' ||
+              t.type === 'salary' ||
+              t.type === 'transfer'
+          )
+          .slice(0, 30);
+        if (voucherRows.length === 0) return null;
+        return (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-black text-slate-800 dark:text-white">
+                آخر سندات القبض والصرف ({voucherRows.length})
+              </h3>
+              <span className="text-[11px] font-bold text-slate-500">
+                مشاركة (صورة / PDF / Excel / واتساب) أو طباعة
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-right">
+                <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="py-2 px-3 font-extrabold">النوع</th>
+                    <th className="py-2 px-3 font-extrabold">الرقم</th>
+                    <th className="py-2 px-3 font-extrabold">التاريخ</th>
+                    <th className="py-2 px-3 font-extrabold">الطرف / البيان</th>
+                    <th className="py-2 px-3 font-extrabold">الخزنة</th>
+                    <th className="py-2 px-3 font-extrabold">المبلغ</th>
+                    <th className="py-2 px-3 font-extrabold text-center">مشاركة / طباعة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {voucherRows.map((tx) => (
+                    <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                            tx.direction === 'in'
+                              ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {tx.direction === 'in' ? 'سند قبض' : 'سند صرف'}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 font-mono font-bold whitespace-nowrap">{tx.refNo}</td>
+                      <td className="py-2 px-3 text-slate-500 whitespace-nowrap font-mono text-[11px]">
+                        {formatDateTimeAr(tx.createdAt)}
+                      </td>
+                      <td className="py-2 px-3 font-bold">
+                        {tx.partyName || tx.category || '-'}
+                        {tx.note ? <span className="text-slate-400 font-normal"> — {tx.note}</span> : null}
+                      </td>
+                      <td className="py-2 px-3 whitespace-nowrap font-bold text-slate-600 dark:text-slate-300">
+                        {tx.walletName}
+                      </td>
+                      <td className="py-2 px-3 font-black whitespace-nowrap">
+                        <span className={tx.direction === 'in' ? 'text-emerald-600' : 'text-rose-600'}>
+                          {tx.direction === 'in' ? '+' : '-'} {formatEGP(tx.amount)}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setPrintTx(tx)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f766e] hover:bg-[#0d645d] text-white font-bold text-[11px]"
+                        >
+                          <Share2 className="w-3 h-3" />
+                          <span>مشاركة / طباعة</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       <InvoicePrintModal
         transaction={printTx}

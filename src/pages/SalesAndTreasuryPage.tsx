@@ -22,9 +22,10 @@ import { formatDateTimeAr, formatEGP } from '../utils/format';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerField, ProductPickerModal } from '../components/ProductPickerModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
+import { UnifiedInvoicesHub } from '../components/UnifiedInvoicesHub';
 import type { Product, PurchaseCartItem, Sale, Transaction } from '../types';
 
-export type SalesSubTab = 'sales' | 'sales_return' | 'purchases' | 'purchase_return' | 'quotes';
+export type SalesSubTab = 'all_hub' | 'sales' | 'sales_return' | 'purchases' | 'purchase_return' | 'quotes';
 
 export function SalesAndTreasuryPage({
   mode,
@@ -67,7 +68,7 @@ export function SalesAndTreasuryPage({
 
   const [printSale, setPrintSale] = useState<Sale | null>(null);
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
-  const [saleTab, setSaleTab] = useState<SalesSubTab>(initialSubTab || 'sales');
+  const [saleTab, setSaleTab] = useState<SalesSubTab>(initialSubTab || 'all_hub');
 
   useEffect(() => {
     if (initialSubTab) setSaleTab(initialSubTab);
@@ -442,6 +443,16 @@ export function SalesAndTreasuryPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
+              onClick={() => setSaleTab('all_hub')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold ${
+                saleTab === 'all_hub'
+                  ? 'bg-slate-900 dark:bg-cyan-600 text-white shadow'
+                  : 'bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              كل الفواتير والحركات
+            </button>
+            <button
               onClick={() => setSaleTab('sales')}
               className={`px-3.5 py-2 rounded-xl text-xs font-extrabold ${
                 saleTab === 'sales'
@@ -546,6 +557,13 @@ export function SalesAndTreasuryPage({
             </div>
           )}
         </div>
+
+        {saleTab === 'all_hub' && (
+          <UnifiedInvoicesHub
+            onShareSale={(s) => setPrintSale(s)}
+            onShareTransaction={(t) => setPrintTx(t)}
+          />
+        )}
 
         {saleTab === 'sales' &&
           (() => {
