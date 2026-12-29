@@ -251,25 +251,36 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     }));
   };
 
-  const saveProductWithMode = async (after: 'close' | 'new' | 'duplicate') => {
-    if (!form.name.trim()) return;
-    if (editing) await updateProduct(editing.id, form);
-    else await addProduct(form);
+  const [savingProduct, setSavingProduct] = useState(false);
 
-    if (after === 'close') {
-      setShowModal(false);
-    } else if (after === 'new') {
-      setEditing(null);
-      setForm(blankProductForm());
-    } else {
-      setEditing(null);
-      setForm((prev) => ({
-        ...prev,
-        sku: String(Math.floor(1000 + Math.random() * 8999)),
-        barcode2: '',
-        name: '',
-        imei: '',
-      }));
+  const saveProductWithMode = async (after: 'close' | 'new' | 'duplicate') => {
+    if (savingProduct) return;
+    if (!form.name.trim()) {
+      pushToast('يرجى إدخال اسم الصنف أولاً', 'error');
+      return;
+    }
+    setSavingProduct(true);
+    try {
+      const ok = editing ? await updateProduct(editing.id, form) : await addProduct(form);
+      if (!ok) return;
+
+      if (after === 'close') {
+        setShowModal(false);
+      } else if (after === 'new') {
+        setEditing(null);
+        setForm(blankProductForm());
+      } else {
+        setEditing(null);
+        setForm((prev) => ({
+          ...prev,
+          sku: String(Math.floor(1000 + Math.random() * 8999)),
+          barcode2: '',
+          name: '',
+          imei: '',
+        }));
+      }
+    } finally {
+      setSavingProduct(false);
     }
   };
 
@@ -1793,23 +1804,26 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                 </button>
                 <button
                   type="button"
+                  disabled={savingProduct}
                   onClick={() => void saveProductWithMode('duplicate')}
-                  className="px-3.5 py-2 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 font-bold"
+                  className="px-3.5 py-2 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 disabled:opacity-50 font-bold"
                 >
                   حفظ وتكرار (Alt+Enter)
                 </button>
                 <button
                   type="button"
+                  disabled={savingProduct}
                   onClick={() => void saveProductWithMode('new')}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 disabled:opacity-50 font-bold"
                 >
                   حفظ وجديد (Ctrl+Enter)
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold"
+                  disabled={savingProduct}
+                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold"
                 >
-                  حفظ وإغلاق
+                  {savingProduct ? 'جاري الحفظ...' : 'حفظ وإغلاق'}
                 </button>
               </div>
             </div>

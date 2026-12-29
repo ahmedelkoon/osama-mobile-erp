@@ -128,8 +128,8 @@ interface StoreContextValue {
   toasts: ToastItem[];
   pushToast: (text: string, tone?: ToastItem['tone']) => void;
   syncPublicStore: () => Promise<number>;
-  addProduct: (item: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>) => Promise<void>;
-  updateProduct: (id: string, patch: Partial<Product>) => Promise<void>;
+  addProduct: (item: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>) => Promise<boolean>;
+  updateProduct: (id: string, patch: Partial<Product>) => Promise<boolean>;
   deleteProduct: (id: string) => Promise<void>;
   bulkImportProducts: (items: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>[]) => Promise<number>;
   applyStocktakeAdjustments: (adjustments: { productId: string; actualQty: number }[]) => Promise<void>;
@@ -898,35 +898,87 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const addProduct = async (item: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>) => {
+  const sanitizeProductPayload = (item: Partial<Product>) => {
+    const num = (v: unknown, fallback = 0) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
+    };
+    const raw: Record<string, unknown> = {
+      ...item,
+      sku: String(item.sku || '').trim().slice(0, 64) || String(Math.floor(1000 + Math.random() * 8999)),
+      barcode2: String(item.barcode2 || '').trim().slice(0, 64),
+      name: String(item.name || '').trim().slice(0, 200),
+      warehouse: ['devices', 'accessories', 'parts', 'assets'].includes(String(item.warehouse))
+        ? item.warehouse
+        : 'parts',
+      category: String(item.category || '').trim().slice(0, 80) || 'عام',
+      brand: String(item.brand || '').trim().slice(0, 60),
+      imei: String(item.imei || '').trim().slice(0, 64),
+      condition: String(item.condition || '').trim().slice(0, 40),
+      unit: String(item.unit || 'قطعة').trim().slice(0, 32),
+      alternatives: String(item.alternatives || '').trim().slice(0, 200),
+      monthlyTarget: num(item.monthlyTarget, 0),
+      qty: num(item.qty, 0),
+      minQty: num(item.minQty, 0),
+      costPrice: num(item.costPrice, 0),
+      minPrice: num(item.minPrice, 0),
+      retailPrice: num(item.retailPrice, 0),
+      wholesalePrice: num(item.wholesalePrice, 0),
+      superWholesalePrice: num(item.superWholesalePrice, 0),
+      defaultDiscountPercent: Math.min(100, num(item.defaultDiscountPercent, 0)),
+      isService: Boolean(item.isService),
+      isQuickItem: Boolean(item.isQuickItem),
+      inactive: Boolean(item.inactive),
+      showInStore: Boolean(item.showInStore),
+      storePrice: num(item.storePrice, 0),
+      notes: String(item.notes || '').trim().slice(0, 500),
+    };
+    return Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
+  };
+
+  const addProduct = async (item: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>): Promise<boolean> => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
     try {
+      const clean = sanitizeProductPayload(item);
+      if (!clean.name) {
+        pushToast('يرجى إدخال اسم الصنف أولاً', 'error');
+        return false;
+      }
       const ref = await addDoc(collection(db, 'products'), {
-        ...item,
+        ...clean,
         ownerId: u.uid,
         updatedAt: nowIso(),
       });
-      await syncSinglePublicItem(u.uid, ref.id, item);
-      pushToast(`تمت إضافة الصنف "${item.name}" للمخزن`, 'success');
+      await syncSinglePublicItem(u.uid, ref.id, { ...item, ...(clean as Partial<Product>) });
+      pushToast(`تمت إضافة الصنف "${clean.name}" للمخزن`, 'success');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'products');
+      return false;
     }
   };
 
-  const updateProduct = async (id: string, patch: Partial<Product>) => {
+  const updateProduct = async (id: string, patch: Partial<Product>): Promise<boolean> => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
     try {
       const { id: _id, ownerId: _o, ...rest } = patch;
-      await updateDoc(doc(db, 'products', id), { ...rest, updatedAt: nowIso() });
       const existing = products.find((p) => p.id === id);
+      const clean = sanitizeProductPayload({ ...existing, ...rest });
+      if (!clean.name) {
+        pushToast('يرجى إدخال اسم الصنف أولاً', 'error');
+        return false;
+      }
+      await updateDoc(doc(db, 'products', id), { ...clean, updatedAt: nowIso() });
       if (existing) {
-        await syncSinglePublicItem(u.uid, id, { ...existing, ...rest });
+        await syncSinglePublicItem(u.uid, id, { ...existing, ...(clean as Partial<Product>) });
       }
       pushToast('تم تحديث بيانات الصنف', 'success');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `products/${id}`);
+      return false;
     }
   };
 
