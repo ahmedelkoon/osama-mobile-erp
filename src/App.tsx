@@ -314,7 +314,7 @@ function AppShell() {
   // Strict authentication gate: show ONLY loading or LoginPage until authenticated
   if (authLoading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#060b16] text-slate-200 gap-4">
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-[#060b16] text-slate-200 gap-4">
         <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500 via-sky-500 to-emerald-500 flex items-center justify-center shadow-2xl shadow-cyan-500/30 animate-pulse">
           <Smartphone className="w-7 h-7 text-white" />
         </div>

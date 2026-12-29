@@ -174,7 +174,7 @@ export function Layout({
 
   return (
     <div
-      className={`min-h-screen flex flex-col overflow-x-clip ${
+      className={`min-h-[100dvh] w-full flex flex-col overflow-x-clip ${
         isClassic
           ? 'bg-[#eef2f5] dark:bg-[#070d19] text-slate-900 dark:text-slate-100'
           : 'bg-[#f4f7fb] dark:bg-[#070d19] text-slate-900 dark:text-slate-100'
@@ -579,7 +579,7 @@ export function Layout({
 
       {/* ================= NOTICES & NEW SHOP BANNER ================= */}
       {(authNotice || (isOwner && products.length === 0)) && (
-        <div className="no-print px-3.5 lg:px-5 pt-2.5 space-y-2 max-w-[1680px] w-full mx-auto">
+        <div className="no-print px-2.5 sm:px-3.5 lg:px-5 pt-2.5 space-y-2 w-full">
           {authNotice && (
             <div
               role="alert"
@@ -633,10 +633,10 @@ export function Layout({
 
       {/* ================= MAIN WORKSPACE ================= */}
       <main
-        className={`flex-1 w-full mx-auto ${
+        className={`flex-1 w-full min-w-0 ${
           isClassic
-            ? 'p-2.5 lg:p-3.5 pb-24 lg:pb-5 max-w-[1760px]'
-            : 'p-3 lg:p-4 pb-24 lg:pb-28 max-w-[1720px]'
+            ? 'p-2 sm:p-3 lg:p-4 pb-[calc(5.2rem+env(safe-area-inset-bottom))] lg:pb-6'
+            : 'p-2 sm:p-3 lg:p-4 pb-[calc(5.2rem+env(safe-area-inset-bottom))] lg:pb-28'
         }`}
       >
         {children}
@@ -773,7 +773,7 @@ export function Layout({
         }`}
       >
         <div
-          className="grid gap-1 max-w-lg mx-auto"
+          className="grid gap-1 w-full"
           style={{ gridTemplateColumns: `repeat(${visibleMobilePrimary.length + 1}, minmax(0, 1fr))` }}
         >
           {visibleMobilePrimary.map((id) => {
