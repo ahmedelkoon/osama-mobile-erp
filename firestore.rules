@@ -688,8 +688,7 @@ service cloud.firestore {
           || (resource.data.type == 'purchase'
             && resource.data.direction == 'out'
             && (isWorkspaceManager(resource.data.ownerId)
-              || hasTabPermission(resource.data.ownerId, 'sales')
-              || hasTabPermission(resource.data.ownerId, 'transfers'))
+              || canWriteWithAnyTab(resource.data.ownerId, ['sales', 'transfers']))
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus']))
         );
     }
