@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Barcode,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Copy,
   Download,
@@ -53,6 +55,8 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const canPrintBarcodes = isOwner
     ? true
     : currentAppUser?.perms?.printBarcodeLabels !== false;
+  const canSeeInventorySummary = isOwner || Boolean(currentAppUser?.perms?.viewInventorySummary);
+  const [showInventorySummary, setShowInventorySummary] = useState(false);
   const publicStoreHref = workspaceOwnerId ? `/store?shop=${encodeURIComponent(workspaceOwnerId)}` : '/store';
   const publicStoreFullUrl = `${window.location.origin}${publicStoreHref}`;
 
@@ -78,12 +82,18 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const [stocktakeMode, setStocktakeMode] = useState(false);
   const [countedMap, setCountedMap] = useState<Record<string, number>>({});
   const [showBulkPrice, setShowBulkPrice] = useState(false);
+  const [bulkScope, setBulkScope] = useState<'screen' | 'selected' | 'category' | 'warehouse' | 'all'>('screen');
   const [bulkCat, setBulkCat] = useState('all');
+  const [bulkWh, setBulkWh] = useState<WarehouseType>('parts');
   const [bulkTarget, setBulkTarget] = useState<'retail' | 'wholesale' | 'both'>('both');
   const [bulkMode, setBulkMode] = useState<'percent' | 'fixed'>('percent');
   const [bulkBase, setBulkBase] = useState<'current' | 'cost'>('current');
   const [bulkPct, setBulkPct] = useState(5);
   const [showBarcodes, setShowBarcodes] = useState(false);
+  const [barcodePrintScope, setBarcodePrintScope] = useState<'screen' | 'selected'>('screen');
+  const [barcodeMenuOpen, setBarcodeMenuOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
 
   // Warehouse stock transfer modal state (تحويل بين المخازن)
@@ -449,8 +459,18 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     }
   };
 
-  const handleExcelExport = () => {
-    const data = filtered.map((p, idx) => ({
+  const handleExcelExport = (scope: 'screen' | 'selected' | 'all' = 'screen') => {
+    const source =
+      scope === 'selected'
+        ? products.filter((p) => selectedIds.includes(p.id))
+        : scope === 'all'
+        ? products
+        : filtered;
+    if (source.length === 0) {
+      pushToast('لا توجد أصناف لتصديرها بهذا الاختيار', 'warning');
+      return;
+    }
+    const data = source.map((p, idx) => ({
       '#': idx + 1,
       'رقم الصنف': p.sku,
       'اسم الصنف': p.name,
@@ -465,81 +485,100 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'المخزون');
-    XLSX.writeFile(wb, `osama-inventory-${new Date().toISOString().slice(0, 10)}.xlsx`);
-    pushToast('تم تصدير ملف Excel للمخزون بنجاح', 'success');
+    const tag = scope === 'selected' ? 'selected' : scope === 'all' ? 'all' : 'filtered';
+    XLSX.writeFile(wb, `osama-inventory-${tag}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    pushToast(`تم تصدير ${source.length} صنف إلى Excel بنجاح`, 'success');
+    setExportMenuOpen(false);
   };
 
   return (
     <div className="space-y-4 lg:space-y-5">
       {mode === 'inventory' ? (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-3">
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">رأس المال المخزني</div>
-              <div className="text-base lg:text-xl font-black text-cyan-500 mt-1">
-                {canViewCosts ? formatEGP(totalCapital) : '••••••'}
+          {canSeeInventorySummary && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowInventorySummary((v) => !v)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f172a] hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs font-black text-slate-700 dark:text-slate-200 shadow-sm transition"
+              >
+                <span>{showInventorySummary ? 'إخفاء ملخص المخزون ورأس المال' : 'ملخص المخزون ورأس المال المخزني'}</span>
+                {showInventorySummary ? <ChevronUp className="w-4 h-4 text-cyan-500" /> : <ChevronDown className="w-4 h-4 text-cyan-500" />}
+              </button>
+
+              {showInventorySummary && (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-3">
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">رأس المال المخزني</div>
+                    <div className="text-base lg:text-xl font-black text-cyan-500 mt-1">
+                      {canViewCosts ? formatEGP(totalCapital) : '••••••'}
+                    </div>
+                  </div>
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">إجمالي الأصناف</div>
+                    <div className="text-base lg:text-xl font-black mt-1">{products.length.toLocaleString('en-US')}</div>
+                  </div>
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">إجمالي القطع</div>
+                    <div className="text-base lg:text-xl font-black text-emerald-500 mt-1">{totalQty.toLocaleString('en-US')}</div>
+                  </div>
+                  <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold text-slate-500">نواقص التوريد</div>
+                    <div className="text-base lg:text-xl font-black text-rose-500 mt-1">{lowCount} صنف</div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Compact Selection Action Bar (shown only when rows are checked) */}
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-cyan-50 dark:bg-cyan-950/35 border border-cyan-300 dark:border-cyan-800 text-xs">
+              <span className="font-black text-cyan-800 dark:text-cyan-200">
+                تم تحديد {selectedIds.length} صنف
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkScope('selected');
+                    setShowBulkPrice(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold"
+                >
+                  تعديل أسعار المحدد
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!canPrintBarcodes) {
+                      pushToast('صلاحية حسابك لا تسمح بطباعة ملصقات الباركود', 'error');
+                      return;
+                    }
+                    setBarcodePrintScope('selected');
+                    setShowBarcodes(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black"
+                >
+                  طباعة باركود المحدد
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExcelExport('selected')}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                >
+                  تصدير المحدد
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold"
+                >
+                  إلغاء التحديد
+                </button>
               </div>
             </div>
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">إجمالي الأصناف</div>
-              <div className="text-base lg:text-xl font-black mt-1">{products.length.toLocaleString('en-US')}</div>
-            </div>
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">إجمالي القطع</div>
-              <div className="text-base lg:text-xl font-black text-emerald-500 mt-1">{totalQty.toLocaleString('en-US')}</div>
-            </div>
-            <div className="p-3.5 lg:p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">نواقص التوريد</div>
-              <div className="text-base lg:text-xl font-black text-rose-500 mt-1">{lowCount} صنف</div>
-            </div>
-          </div>
-
-          {/* Sahl Power Tools Strip */}
-          <div className="flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-            <button
-              onClick={() => {
-                setStocktakeMode((v) => !v);
-                setCountedMap({});
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
-                stocktakeMode
-                  ? 'bg-amber-600 text-white border-amber-500'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              <ClipboardCheck className="w-4 h-4" />
-              {stocktakeMode ? 'إلغاء وضع الجرد' : 'جرد وتسوية المخزن'}
-            </button>
-
-            {stocktakeMode && (
-              <button
-                onClick={handleSaveStocktake}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
-              >
-                اعتماد فروقات الجرد ({Object.keys(countedMap).length})
-              </button>
-            )}
-
-            <button
-              onClick={() => setShowBulkPrice(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
-            >
-              <Percent className="w-4 h-4 text-violet-500" /> تعديل أسعار قسم بالكامل
-            </button>
-
-            <button
-              onClick={() => {
-                if (!canPrintBarcodes) {
-                  pushToast('صلاحية حسابك لا تسمح بطباعة ملصقات الباركود', 'error');
-                  return;
-                }
-                setShowBarcodes(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
-            >
-              <Barcode className="w-4 h-4 text-cyan-500" /> طباعة ملصقات باركود
-            </button>
-          </div>
+          )}
         </>
       ) : (
         <div className="p-4 lg:p-5 rounded-2xl bg-gradient-to-l from-cyan-600/15 via-sky-600/10 to-emerald-600/10 border border-cyan-500/30 space-y-4">
@@ -653,19 +692,6 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
             <option value="assets">الأصول الثابتة</option>
           </select>
 
-          <button
-            type="button"
-            onClick={() => {
-              setBarcodePrintProduct(null);
-              setBarcodeSettingsOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shrink-0 shadow-sm"
-            title="إعداد مقاسات وطريقة طباعة ملصق الباركود"
-          >
-            <Barcode className="w-4 h-4" />
-            <span>إعداد الباركود</span>
-          </button>
-
           <select
             value={catFilter}
             onChange={(e) => setCatFilter(e.target.value)}
@@ -740,8 +766,108 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
         </div>
 
         {mode === 'inventory' && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 w-full lg:w-auto">
             <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelImport} className="hidden" />
+            <button
+              type="button"
+              onClick={() => {
+                setStocktakeMode((v) => !v);
+                setCountedMap({});
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                stocktakeMode
+                  ? 'bg-amber-600 text-white border-amber-500'
+                  : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              {stocktakeMode ? 'إلغاء الجرد' : 'جرد وتسوية'}
+            </button>
+            {stocktakeMode && (
+              <button
+                type="button"
+                onClick={handleSaveStocktake}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
+              >
+                اعتماد ({Object.keys(countedMap).length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setBulkScope(selectedIds.length > 0 ? 'selected' : 'screen');
+                setShowBulkPrice(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 hover:border-violet-400 text-xs font-bold"
+            >
+              <Percent className="w-3.5 h-3.5 text-violet-500" />
+              <span>تعديل أسعار البيع</span>
+            </button>
+
+            {/* Barcode Print Dropdown (includes Barcode Settings inside!) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  setBarcodeMenuOpen((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-sm"
+              >
+                <Barcode className="w-3.5 h-3.5" />
+                <span>طباعة باركود</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              {barcodeMenuOpen && (
+                <div className="absolute left-0 top-10 z-30 w-56 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-1 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBarcodeMenuOpen(false);
+                      if (!canPrintBarcodes) {
+                        pushToast('صلاحية حسابك لا تسمح بطباعة ملصقات الباركود', 'error');
+                        return;
+                      }
+                      setBarcodePrintScope('screen');
+                      setShowBarcodes(true);
+                    }}
+                    className="w-full text-right px-3 py-2 rounded-lg hover:bg-amber-50 dark:hover:bg-slate-800"
+                  >
+                    المعروض على الشاشة ({filtered.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedIds.length === 0}
+                    onClick={() => {
+                      setBarcodeMenuOpen(false);
+                      if (!canPrintBarcodes) {
+                        pushToast('صلاحية حسابك لا تسمح بطباعة ملصقات الباركود', 'error');
+                        return;
+                      }
+                      setBarcodePrintScope('selected');
+                      setShowBarcodes(true);
+                    }}
+                    className="w-full text-right px-3 py-2 rounded-lg hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    الأصناف المحددة ({selectedIds.length})
+                  </button>
+                  <div className="border-t border-slate-200 dark:border-slate-800 my-1" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBarcodeMenuOpen(false);
+                      setBarcodePrintProduct(null);
+                      setBarcodeSettingsOpen(true);
+                    }}
+                    className="w-full text-right px-3 py-2 rounded-lg text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-slate-800"
+                  >
+                    إعدادات مقاسات الباركود
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => {
@@ -750,28 +876,65 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                 setTrfNote('');
                 setShowTransfer(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm"
             >
-              <ArrowLeftRight className="w-4 h-4" /> تحويل بين المخازن
+              <ArrowLeftRight className="w-3.5 h-3.5" /> تحويل بين المخازن
             </button>
             <button
               disabled={importing}
               onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
             >
-              <Upload className="w-4 h-4" /> {importing ? 'جاري الاستيراد...' : 'استيراد Excel'}
+              <Upload className="w-3.5 h-3.5" /> {importing ? 'جاري الاستيراد...' : 'استيراد Excel'}
             </button>
-            <button
-              onClick={handleExcelExport}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 text-xs font-bold"
-            >
-              <Download className="w-4 h-4 text-emerald-500" /> تصدير
-            </button>
+
+            {/* Scoped Export Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setBarcodeMenuOpen(false);
+                  setExportMenuOpen((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 hover:border-emerald-400 text-xs font-bold"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-500" />
+                <span>تصدير</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              {exportMenuOpen && (
+                <div className="absolute left-0 top-10 z-30 w-52 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-1 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => handleExcelExport('screen')}
+                    className="w-full text-right px-3 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-slate-800"
+                  >
+                    تصدير المعروض ({filtered.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedIds.length === 0}
+                    onClick={() => handleExcelExport('selected')}
+                    className="w-full text-right px-3 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    تصدير المحدد ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExcelExport('all')}
+                    className="w-full text-right px-3 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-slate-800"
+                  >
+                    تصدير البضاعة بالكامل ({products.length})
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               onClick={openAdd}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/20"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/20"
             >
-              <Plus className="w-4 h-4" /> صنف جديد
+              <Plus className="w-3.5 h-3.5" /> صنف جديد
             </button>
           </div>
         )}
@@ -841,7 +1004,43 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
               ? 'جدول كل المخازن'
               : `مخزن ${WAREHOUSE_NAMES[warehouseFilter]}`;
 
+          const allVisibleSelected =
+            filtered.length > 0 && filtered.slice(0, 250).every((p) => selectedIds.includes(p.id));
           const invColumns: SmartColumn<Product>[] = [
+            {
+              key: 'select',
+              label: (
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={() => {
+                    const visibleIds = filtered.slice(0, 250).map((p) => p.id);
+                    if (allVisibleSelected) {
+                      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+                    } else {
+                      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                    }
+                  }}
+                  className="w-4 h-4 accent-cyan-600 cursor-pointer"
+                  title="تحديد / إلغاء تحديد كل الظاهر"
+                />
+              ) as unknown as string,
+              defaultWidth: 46,
+              align: 'center',
+              render: (p) => (
+                <input
+                  type="checkbox"
+                  checked={selectedIds.includes(p.id)}
+                  onChange={() =>
+                    setSelectedIds((prev) =>
+                      prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                    )
+                  }
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-4 h-4 accent-cyan-600 cursor-pointer"
+                />
+              ),
+            },
             {
               key: 'sku',
               label: 'رقم الصنف',
@@ -1327,40 +1526,103 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
         })()
       )}
 
-      {/* Bulk Price Update Modal (Sahl Advanced Pricing) */}
+      {/* Bulk Price Update Modal (تعديل أسعار البيع) */}
       {showBulkPrice && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await bulkUpdateCategoryPrices(bulkCat, bulkTarget, bulkPct, bulkMode, bulkBase);
+              if (bulkScope === 'category' || bulkScope === 'all') {
+                await bulkUpdateCategoryPrices(
+                  bulkScope === 'all' ? 'all' : bulkCat,
+                  bulkTarget,
+                  bulkPct,
+                  bulkMode,
+                  bulkBase
+                );
+              } else {
+                const targets =
+                  bulkScope === 'selected'
+                    ? products.filter((p) => selectedIds.includes(p.id))
+                    : bulkScope === 'warehouse'
+                    ? products.filter((p) => p.warehouse === bulkWh)
+                    : filtered;
+                if (targets.length === 0) {
+                  pushToast('لا توجد أصناف في النطاق المحدد', 'warning');
+                  return;
+                }
+                for (const p of targets) {
+                  const baseRetail = bulkBase === 'cost' ? p.costPrice : p.retailPrice;
+                  const baseWhole = bulkBase === 'cost' ? p.costPrice : p.wholesalePrice;
+                  const calc = (v: number) =>
+                    Math.max(0, roundUpTo5(bulkMode === 'fixed' ? v + bulkPct : v * (1 + bulkPct / 100)));
+                  const patch: Partial<Product> = {};
+                  if (bulkTarget === 'retail' || bulkTarget === 'both') patch.retailPrice = calc(baseRetail);
+                  if (bulkTarget === 'wholesale' || bulkTarget === 'both') patch.wholesalePrice = calc(baseWhole);
+                  await updateProduct(p.id, patch);
+                }
+                pushToast(`تم تعديل أسعار ${targets.length} صنف بنجاح ✓`, 'success');
+              }
               setShowBulkPrice(false);
             }}
             className="w-full max-w-md bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-4 text-xs"
           >
             <div className="flex justify-between items-center pb-2 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-extrabold text-sm flex items-center gap-2">
-                <Percent className="w-4 h-4 text-violet-500" /> تعديل أسعار البيع المتقدم (نسبة أو قيمة)
+                <Percent className="w-4 h-4 text-violet-500" /> تعديل أسعار البيع
               </h3>
               <button type="button" onClick={() => setShowBulkPrice(false)}>
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div>
-              <label className="block font-bold mb-1">التصنيف المستهدف</label>
+              <label className="block font-bold mb-1">نطاق التعديل</label>
               <select
-                value={bulkCat}
-                onChange={(e) => setBulkCat(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                value={bulkScope}
+                onChange={(e) => setBulkScope(e.target.value as 'screen' | 'selected' | 'category' | 'warehouse' | 'all')}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
               >
-                <option value="all">كل الأصناف ({products.length})</option>
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
+                <option value="screen">الأصناف المعروضة حالياً على الشاشة ({filtered.length})</option>
+                <option value="selected" disabled={selectedIds.length === 0}>
+                  الأصناف المحددة فقط ({selectedIds.length})
+                </option>
+                <option value="category">قسم / تصنيف معيّن</option>
+                <option value="warehouse">مخزن معيّن</option>
+                <option value="all">كل البضاعة ({products.length})</option>
               </select>
             </div>
+            {bulkScope === 'category' && (
+              <div>
+                <label className="block font-bold mb-1">التصنيف المستهدف</label>
+                <select
+                  value={bulkCat}
+                  onChange={(e) => setBulkCat(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="all">كل الأقسام ({products.length})</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {bulkScope === 'warehouse' && (
+              <div>
+                <label className="block font-bold mb-1">المخزن المستهدف</label>
+                <select
+                  value={bulkWh}
+                  onChange={(e) => setBulkWh(e.target.value as WarehouseType)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="devices">الأجهزة</option>
+                  <option value="accessories">الإكسسوارات</option>
+                  <option value="parts">قطع الغيار</option>
+                  <option value="assets">الأصول الثابتة</option>
+                </select>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-bold mb-1">طريقة الحساب</label>
@@ -1505,25 +1767,43 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
       )}
 
       {/* Printable Barcode Labels Sheet Modal */}
-      {showBarcodes && (
+      {showBarcodes && (() => {
+        const printList =
+          barcodePrintScope === 'selected' && selectedIds.length > 0
+            ? products.filter((p) => selectedIds.includes(p.id))
+            : filtered;
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
           <div className="w-full max-w-3xl bg-white text-slate-900 rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="no-print flex items-center justify-between px-4 py-3 bg-slate-100 border-b border-slate-200">
-              <div className="font-extrabold text-sm">طباعة ملصقات الباركود ({Math.min(filtered.length, 24)} ملصق)</div>
-              <div className="flex gap-2">
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-100 border-b border-slate-200">
+              <div className="font-extrabold text-sm">
+                طباعة ملصقات الباركود — {barcodePrintScope === 'selected' ? 'المحدد' : 'المعروض على الشاشة'} ({Math.min(printList.length, 48)} من {printList.length})
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
+                  type="button"
+                  onClick={() => {
+                    setBarcodePrintProduct(printList[0] || null);
+                    setBarcodeSettingsOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black"
+                >
+                  <Barcode className="w-4 h-4" /> إعدادات الباركود
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-bold"
                 >
                   <Printer className="w-4 h-4" /> طباعة الملصقات
                 </button>
-                <button onClick={() => setShowBarcodes(false)} className="p-1.5 rounded-lg hover:bg-slate-200">
+                <button type="button" onClick={() => setShowBarcodes(false)} className="p-1.5 rounded-lg hover:bg-slate-200">
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
             <div className="p-5 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {filtered.slice(0, 24).map((p) => (
+              {printList.slice(0, 48).map((p) => (
                 <div
                   key={p.id}
                   className="p-3 rounded-xl border border-dashed border-slate-400 text-center space-y-1"
@@ -1531,7 +1811,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                   <div className="text-[10px] font-black truncate">{settings.shopName}</div>
                   <div className="text-xs font-bold truncate">{p.name}</div>
                   <div className="inline-flex items-end gap-[1.5px] h-8 px-2 bg-white">
-                    {`OSM${p.sku}`.split('').map((ch, idx) => (
+                    {`${p.barcode2 || p.sku}`.split('').map((ch, idx) => (
                       <span
                         key={idx}
                         className="bg-slate-900 inline-block"
@@ -1551,7 +1831,8 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Add / Edit Product Modal (Sahl Item Card) */}
       {showModal && (

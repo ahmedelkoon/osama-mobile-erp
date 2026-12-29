@@ -333,6 +333,7 @@ export interface UserPermissionsMap {
   goods_delete?: boolean;
   report_itemMovement?: boolean;
   report_warehouseStock?: boolean;
+  viewInventorySummary?: boolean;
   report_warehouseMovement?: boolean;
   allowSellUnavailableQty?: boolean;
   printBarcodeLabels?: boolean;
