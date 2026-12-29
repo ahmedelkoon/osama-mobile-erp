@@ -12,10 +12,12 @@ import {
   FileText,
   Printer,
   Package,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { CustomerSearchPicker } from '../components/CustomerSearchPicker';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
+import { PurchaseInvoiceImportModal } from '../components/PurchaseInvoiceImportModal';
 import type { Product, PurchaseCartItem, Transaction } from '../types';
 import { formatEGP } from '../utils/format';
 
@@ -103,6 +105,12 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const canEditInvoiceDate =
+    isOwner ||
+    currentAppUser?.role === 'manager' ||
+    Boolean(currentAppUser?.canEditDateTime);
+  const [customDateTime, setCustomDateTime] = useState('');
 
   // Reset cart when switching between modes
   useEffect(() => {
@@ -112,6 +120,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
     setPaidAmount(0);
     setDiscount(0);
     setNote('');
+    setCustomDateTime('');
   }, [mode]);
 
   useEffect(() => {
@@ -238,6 +247,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
           paidAmount: payMode === 'cash' ? netTotal : payMode === 'credit' ? 0 : paidAmount,
           walletName,
           note: note.trim(),
+          ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
         });
         if (tx) setPrintTx(tx);
       } else if (mode === 'sale_return') {
@@ -252,6 +262,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             refundMode,
             walletName,
             note: note.trim(),
+            ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
           });
         }
         // Open latest created transaction for printing/sharing
@@ -271,6 +282,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             refundMode,
             walletName,
             note: note.trim(),
+            ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
           });
         }
         setTimeout(() => {
@@ -283,6 +295,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
       setDiscount(0);
       setPaidAmount(0);
       setNote('');
+      setCustomDateTime('');
     } finally {
       setSubmitting(false);
     }
@@ -301,11 +314,24 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             <p className="text-[11px] text-white/85 font-bold">{meta.subtitle}</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs font-black bg-black/15 px-3 py-1.5 rounded-xl">
-          <ShoppingCart className="w-4 h-4" />
-          <span>{cart.reduce((s, r) => s + r.qty, 0)} قطعة</span>
-          <span className="opacity-60">•</span>
-          <span>{formatEGP(netTotal)}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === 'purchase' && isOwner && (
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-black bg-amber-400 hover:bg-amber-300 text-slate-950 px-3 py-1.5 rounded-xl shadow-sm transition"
+              title="استيراد فواتير شراء من Excel/CSV أو لصق جدول (للمالك فقط)"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>استيراد فواتير شراء</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2 text-xs font-black bg-black/15 px-3 py-1.5 rounded-xl">
+            <ShoppingCart className="w-4 h-4" />
+            <span>{cart.reduce((s, r) => s + r.qty, 0)} قطعة</span>
+            <span className="opacity-60">•</span>
+            <span>{formatEGP(netTotal)}</span>
+          </div>
         </div>
       </div>
 
@@ -596,6 +622,21 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             />
           </div>
 
+          {/* Editable Date & Time (Owner / Manager / canEditDateTime) */}
+          {canEditInvoiceDate && (
+            <div>
+              <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
+                تاريخ ووقت الفاتورة (اختياري — اتركه فارغاً للوقت الحالي)
+              </label>
+              <input
+                type="datetime-local"
+                value={customDateTime}
+                onChange={(e) => setCustomDateTime(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+              />
+            </div>
+          )}
+
           {/* Total & Submit */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between text-sm font-black">
@@ -617,6 +658,15 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
       </div>
 
       <InvoicePrintModal transaction={printTx} onClose={() => setPrintTx(null)} />
+      {mode === 'purchase' && isOwner && (
+        <PurchaseInvoiceImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          onImported={(txs) => {
+            if (txs.length > 0) setPrintTx(txs[txs.length - 1]);
+          }}
+        />
+      )}
     </div>
   );
 }

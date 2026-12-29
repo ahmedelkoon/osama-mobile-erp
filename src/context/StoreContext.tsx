@@ -165,6 +165,7 @@ interface StoreContextValue {
     note: string;
     customFields?: Record<string, string>;
     status?: 'completed' | 'held' | 'quote';
+    createdAt?: string;
   }) => Promise<Sale | null>;
   updateSaleInvoice: (payload: {
     originalSale: Sale;
@@ -186,6 +187,7 @@ interface StoreContextValue {
     note: string;
     customFields?: Record<string, string>;
     status?: 'completed' | 'held' | 'quote';
+    createdAt?: string;
   }) => Promise<Sale | null>;
   convertQuoteToSale: (quote: Sale, walletName: string, paymentMethod?: string) => Promise<boolean>;
   returnSale: (sale: Sale) => Promise<Transaction | null>;
@@ -264,6 +266,7 @@ interface StoreContextValue {
     paidAmount: number;
     walletName: string;
     note: string;
+    createdAt?: string;
   }) => Promise<Transaction | null>;
   recordPurchaseReturn: (payload: {
     productId: string;
@@ -274,6 +277,7 @@ interface StoreContextValue {
     refundMode?: 'cash' | 'credit';
     walletName: string;
     note: string;
+    createdAt?: string;
   }) => Promise<Transaction | null>;
   recordSalesReturn: (payload: {
     productId: string;
@@ -284,6 +288,7 @@ interface StoreContextValue {
     refundMode?: 'cash' | 'credit';
     walletName: string;
     note: string;
+    createdAt?: string;
   }) => Promise<Transaction | null>;
   transferStockBetweenWarehouses: (payload: {
     productId: string;
@@ -1157,6 +1162,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const resolveInvoiceTimestamp = (customCreatedAt?: string): string => {
+    const canBackdate =
+      isOwner ||
+      currentAppUser?.role === 'manager' ||
+      Boolean(currentAppUser?.canEditDateTime);
+    if (canBackdate && customCreatedAt) {
+      const parsed = new Date(customCreatedAt);
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+    }
+    return nowIso();
+  };
+
   const completeSale: StoreContextValue['completeSale'] = async (payload) => {
     const u = await ensureUser();
     if (!u) return null;
@@ -1202,7 +1219,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ? settings.quotePrefix || 'QT-'
         : settings.invoicePrefix || 'INV-';
     const invoiceNo = generateCode(prefix);
-    const ts = nowIso();
+    const ts = resolveInvoiceTimestamp(payload.createdAt);
     const actorName = getActorDisplayName();
     const structuredItems: SaleLineItem[] = payload.cart.slice(0, 100).map((i) => ({
       productId: String(i.productId || '').slice(0, 128),
@@ -1403,7 +1420,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const u = await ensureUser();
     if (!u) return null;
     const { originalSale } = payload;
-    const ts = nowIso();
+    const ts = resolveInvoiceTimestamp(payload.createdAt);
     const actorName = getActorDisplayName();
     const subtotal = payload.cart.reduce((s, i) => s + Math.max(0, Number(i.unitPrice) || 0) * Math.max(0, Number(i.qty) || 0), 0);
     const costTotal = payload.cart.reduce((s, i) => s + Math.max(0, Number(i.costPrice) || 0) * Math.max(0, Number(i.qty) || 0), 0);
@@ -2653,6 +2670,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     refundMode = 'cash',
     walletName,
     note,
+    createdAt,
   }) => {
     const u = await ensureUser();
     if (!u) return null;
@@ -2675,7 +2693,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast('يجب اختيار مورد مسجل لخصم مرتجع الشراء من حسابه', 'warning');
       return null;
     }
-    const ts = nowIso();
+    const ts = resolveInvoiceTimestamp(createdAt);
     const totalRefund = qty * unitCost;
     const cur = getActiveCurrencySymbol();
     try {
@@ -2741,6 +2759,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     refundMode = 'cash',
     walletName,
     note,
+    createdAt,
   }) => {
     const u = await ensureUser();
     if (!u) return null;
@@ -2752,7 +2771,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast('يجب اختيار عميل مسجل لخصم مرتجع المبيعات من حسابه', 'warning');
       return null;
     }
-    const ts = nowIso();
+    const ts = resolveInvoiceTimestamp(createdAt);
     const totalRefund = qty * unitPrice;
     const cur = getActiveCurrencySymbol();
     try {
@@ -2816,12 +2835,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     paidAmount,
     walletName,
     note,
+    createdAt,
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
     const valid = items.filter((i) => i.qty > 0).slice(0, 100);
     if (valid.length === 0) return null;
-    const ts = nowIso();
+    const ts = resolveInvoiceTimestamp(createdAt);
     const refNo = generateCode('PUR-');
     const subtotal = valid.reduce((s, i) => s + i.qty * i.unitCost, 0);
     const cleanDiscount = Math.min(subtotal, Math.max(0, Number(discount) || 0));

@@ -342,6 +342,11 @@ export function PosPage({
   const [sahlOrderStatus, setSahlOrderStatus] = useState('جديد');
   const [sahlShippingCompany, setSahlShippingCompany] = useState('');
   const [sahlExpense, setSahlExpense] = useState<number>(0);
+  const canEditInvoiceDate =
+    isOwner ||
+    currentAppUser?.role === 'manager' ||
+    Boolean(currentAppUser?.canEditDateTime);
+  const [customDateTime, setCustomDateTime] = useState('');
 
   // Shared Modals: F11 Cash Dialog, F7 Item Inspector, Quick Add Customer, Quick Customer Statement
   const [cashDialogOpen, setCashDialogOpen] = useState(false);
@@ -1104,6 +1109,7 @@ export function PosPage({
         note,
         customFields: invoiceCustomFields,
         status,
+        ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
       };
       const saved = editingSale
         ? await updateSaleInvoice({ originalSale: editingSale, ...commonPayload })
@@ -2731,14 +2737,26 @@ export function PosPage({
                       </span>
                     </div>
 
-                    {/* Date & Time Badge (Sky tinted) */}
-                    <div className="h-9 px-2.5 rounded-lg bg-sky-50 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-800/60 flex items-center gap-1.5 shrink-0">
+                    {/* Date & Time Badge (Sky tinted — editable for owner/manager/canEditDateTime) */}
+                    <div className="h-9 px-2 rounded-lg bg-sky-50 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-800/60 flex items-center gap-1.5 shrink-0">
                       <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">التاريخ:</span>
-                      <span className="font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100">
-                        {viewedSale
-                          ? formatDateTimeAr(viewedSale.createdAt)
-                          : `${todayFormatted} • ${timeFormatted}`}
-                      </span>
+                      {viewedSale ? (
+                        <span className="font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100">
+                          {formatDateTimeAr(viewedSale.createdAt)}
+                        </span>
+                      ) : canEditInvoiceDate ? (
+                        <input
+                          type="datetime-local"
+                          value={customDateTime}
+                          onChange={(e) => setCustomDateTime(e.target.value)}
+                          title="تعديل تاريخ ووقت الفاتورة (اتركه فارغاً للتاريخ والوقت الحالي)"
+                          className="bg-transparent font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100 outline-none max-w-[168px]"
+                        />
+                      ) : (
+                        <span className="font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100">
+                          {`${todayFormatted} • ${timeFormatted}`}
+                        </span>
+                      )}
                     </div>
 
                     {/* Wallets / Payment Buttons (Amber/Neutral tinted) */}
