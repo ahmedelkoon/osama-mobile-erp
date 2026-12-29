@@ -528,6 +528,10 @@ export interface ShopSettings {
   autoLockEnabled?: boolean;
   autoLockMinutes?: number;
   autoLockWarnSeconds?: number;
+  maxCashierDiscountPercent?: number;
+  blockZeroStockSale?: boolean;
+  requireOpenShift?: boolean;
+  enforceCreditLimit?: boolean;
   ownerPinHash?: string;
   ownerPinSalt?: string;
   updatedAt: string;

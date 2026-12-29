@@ -108,6 +108,10 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'ownerId' | 'updatedAt'> = {
   autoLockEnabled: false,
   autoLockMinutes: 30,
   autoLockWarnSeconds: 60,
+  maxCashierDiscountPercent: 15,
+  blockZeroStockSale: false,
+  requireOpenShift: false,
+  enforceCreditLimit: false,
   ownerPinHash: '',
   ownerPinSalt: '',
 };

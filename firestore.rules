@@ -68,7 +68,9 @@ service cloud.firestore {
     function canManageSettings(workspaceOwnerId) {
       return isWorkspaceManager(workspaceOwnerId)
         || (isActiveWorkspaceMember(workspaceOwnerId)
-          && memberDoc().get('canManageProgram', false) == true);
+          && (memberDoc().get('canManageProgram', false) == true
+            || (memberDoc().role in ['manager', 'cashier', 'technician']
+              && memberDoc().allowedTabs.hasAny(['settings']))));
     }
 
     function canReadWithAnyTab(workspaceOwnerId, tabs) {
@@ -536,6 +538,7 @@ service cloud.firestore {
           'posAutoPrint', 'posInstantScanSave', 'posOpenCashDialog',
           'posAllowDuplicateRows', 'customFields',
           'autoLockEnabled', 'autoLockMinutes', 'autoLockWarnSeconds',
+          'maxCashierDiscountPercent', 'blockZeroStockSale', 'requireOpenShift', 'enforceCreditLimit',
           'ownerPinHash', 'ownerPinSalt', 'updatedAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
@@ -592,6 +595,10 @@ service cloud.firestore {
         && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
         && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
         && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
+        && (!('maxCashierDiscountPercent' in data) || (data.maxCashierDiscountPercent is number && data.maxCashierDiscountPercent >= 0 && data.maxCashierDiscountPercent <= 100))
+        && (!('blockZeroStockSale' in data) || data.blockZeroStockSale is bool)
+        && (!('requireOpenShift' in data) || data.requireOpenShift is bool)
+        && (!('enforceCreditLimit' in data) || data.enforceCreditLimit is bool)
         && (!('ownerPinHash' in data) || isOptionalString(data.ownerPinHash, 128))
         && (!('ownerPinSalt' in data) || isOptionalString(data.ownerPinSalt, 64))
         && isNonEmptyString(data.updatedAt, 64);

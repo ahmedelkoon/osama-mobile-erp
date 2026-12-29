@@ -370,7 +370,7 @@ interface StoreContextValue {
   ) => Promise<void>;
   deleteAppUser: (userId: string) => Promise<void>;
 
-  saveSettings: (patch: Partial<ShopSettings>) => Promise<void>;
+  saveSettings: (patch: Partial<ShopSettings>) => Promise<boolean>;
   ownerPinHash: string;
   ownerPinSalt: string;
   saveOwnerPin: (pinHash: string, pinSalt: string) => Promise<void>;
@@ -3419,9 +3419,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const saveSettings = async (patch: Partial<ShopSettings>) => {
+  const saveSettings = async (patch: Partial<ShopSettings>): Promise<boolean> => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
     try {
       const { ownerPinHash: _h, ownerPinSalt: _s, ...safePatch } = patch;
       const nextWallets = safePatch.wallets ?? settings.wallets;
@@ -3442,14 +3442,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ownerId: u.uid,
         updatedAt: nowIso(),
       };
+      const allowedKeys = new Set<string>([
+        ...Object.keys(DEFAULT_SETTINGS),
+        'ownerId',
+        'updatedAt',
+      ]);
       const cleanMerged = Object.fromEntries(
-        Object.entries(rawMerged).filter(([k, v]) => v !== undefined && k !== 'ownerPinHash' && k !== 'ownerPinSalt')
+        Object.entries(rawMerged).filter(
+          ([k, v]) => v !== undefined && k !== 'ownerPinHash' && k !== 'ownerPinSalt' && allowedKeys.has(k)
+        )
       ) as ShopSettings;
+      if (typeof cleanMerged.fontScale === 'number' && typeof document !== 'undefined') {
+        document.documentElement.style.fontSize = `${cleanMerged.fontScale}%`;
+      }
       await setDoc(doc(db, 'settings', u.uid), cleanMerged, { merge: true });
       await syncPublicStoreInfoDoc(u.uid, cleanMerged);
       pushToast('تم حفظ الإعدادات وتطبيقها على كامل السيستم بنجاح', 'success');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `settings/${u.uid}`);
+      return false;
     }
   };
 

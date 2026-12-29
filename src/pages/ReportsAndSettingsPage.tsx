@@ -163,6 +163,23 @@ export function ReportsAndSettingsPage({
     'general' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
   >('general');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [lastSaveError, setLastSaveError] = useState<string | null>(null);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{
+    fileName: string;
+    data: Record<string, unknown>;
+    exportedAt?: string;
+    counts: {
+      products: number;
+      sales: number;
+      customers: number;
+      transactions: number;
+      repairs: number;
+      installments: number;
+      staff: number;
+    };
+  } | null>(null);
 
   const hydratedSettings = useMemo<ShopSettings>(
     () => ({
@@ -236,19 +253,34 @@ export function ReportsAndSettingsPage({
   }, [appUsers, form.userOrder]);
 
   // Auto-save branches immediately so enable/disable/add/rename/delete/reorder take effect right away
-  const setBranchesList = (next: ManagedListItem[]) => {
+  const setBranchesList = async (next: ManagedListItem[]) => {
+    const prevBranches = form.branches;
     setForm((prev) => ({ ...prev, branches: next }));
-    void saveSettings({ branches: next });
+    const ok = await saveSettings({ branches: next });
+    if (!ok) {
+      setForm((prev) => ({ ...prev, branches: prevBranches }));
+      setLastSaveError('تعذر حفظ تعديل الفروع/المخازن — تحقق من الصلاحيات أو الاتصال');
+    } else {
+      setLastSaveError(null);
+    }
   };
 
   // Auto-save wallets immediately so unchecking/editing/reordering a wallet reflects instantly across POS, Treasury, Purchases & Installments
-  const setWalletsList = (next: ManagedListItem[]) => {
+  const setWalletsList = async (next: ManagedListItem[]) => {
+    const prevWallets = form.wallets;
+    const prevCsv = form.customWalletsCsv;
     const csv = next
       .filter((w) => w.active && w.name.trim())
       .map((w) => w.name.trim())
       .join('\n');
     setForm((prev) => ({ ...prev, wallets: next, customWalletsCsv: csv }));
-    void saveSettings({ wallets: next, customWalletsCsv: csv });
+    const ok = await saveSettings({ wallets: next, customWalletsCsv: csv });
+    if (!ok) {
+      setForm((prev) => ({ ...prev, wallets: prevWallets, customWalletsCsv: prevCsv }));
+      setLastSaveError('تعذر حفظ تعديل الخزائن — تحقق من الصلاحيات أو الاتصال');
+    } else {
+      setLastSaveError(null);
+    }
   };
 
   const moveItem = (list: ManagedListItem[], id: string, dir: -1 | 1): ManagedListItem[] => {
@@ -260,15 +292,22 @@ export function ReportsAndSettingsPage({
     return copy;
   };
 
-  const moveAppUserOrder = (userId: string, dir: -1 | 1) => {
+  const moveAppUserOrder = async (userId: string, dir: -1 | 1) => {
     if (userId === 'owner-admin') return;
     const ids = orderedAppUsers.map((u) => u.id);
     const idx = ids.indexOf(userId);
     const target = idx + dir;
     if (idx < 0 || target < 0 || target >= ids.length) return;
     [ids[idx], ids[target]] = [ids[target], ids[idx]];
+    const prevOrder = form.userOrder;
     setForm((prev) => ({ ...prev, userOrder: ids }));
-    void saveSettings({ userOrder: ids });
+    const ok = await saveSettings({ userOrder: ids });
+    if (!ok) {
+      setForm((prev) => ({ ...prev, userOrder: prevOrder }));
+      setLastSaveError('تعذر حفظ ترتيب المستخدمين');
+    } else {
+      setLastSaveError(null);
+    }
   };
 
   // Daily Movement Z-Report (matches Sahl's Daily Movement Report with inner sub-tabs)
@@ -872,14 +911,22 @@ export function ReportsAndSettingsPage({
       staff,
       settings,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `osama-erp-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast('تم تحميل النسخة الاحتياطية الكاملة بنجاح!', 'success');
+    setDownloadingBackup(true);
+    try {
+      const jsonStr = JSON.stringify(payload, null, 2);
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const sizeKb = Math.max(1, Math.round(blob.size / 1024));
+      const fileName = `osama-erp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast(`تم تحميل النسخة الاحتياطية (${fileName} • ${sizeKb} KB) بنجاح`, 'success');
+    } finally {
+      setTimeout(() => setDownloadingBackup(false), 600);
+    }
   };
 
   const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -888,21 +935,83 @@ export function ReportsAndSettingsPage({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      await restoreBackupJson(parsed);
+      if (!parsed || typeof parsed !== 'object') {
+        pushToast('ملف النسخة الاحتياطية غير صالح', 'error');
+        return;
+      }
+      setPendingRestore({
+        fileName: file.name,
+        data: parsed,
+        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : undefined,
+        counts: {
+          products: Array.isArray(parsed.products) ? parsed.products.length : 0,
+          sales: Array.isArray(parsed.sales) ? parsed.sales.length : 0,
+          customers: Array.isArray(parsed.customers) ? parsed.customers.length : 0,
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions.length : 0,
+          repairs: Array.isArray(parsed.repairs) ? parsed.repairs.length : 0,
+          installments: Array.isArray(parsed.installments) ? parsed.installments.length : 0,
+          staff: Array.isArray(parsed.staff) ? parsed.staff.length : 0,
+        },
+      });
     } catch {
-      pushToast('ملف النسخة الاحتياطية غير صالح', 'error');
+      pushToast('ملف النسخة الاحتياطية غير صالح أو تالف', 'error');
     } finally {
       if (backupFileRef.current) backupFileRef.current.value = '';
     }
+  };
+
+  const confirmRestoreBackup = async () => {
+    if (!pendingRestore) return;
+    setRestoringBackup(true);
+    try {
+      // Auto-download a safety backup of current data before restoring
+      handleDownloadBackup();
+      await restoreBackupJson(pendingRestore.data);
+      setPendingRestore(null);
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  const validateSettingsForm = (): string | null => {
+    if (!form.shopName.trim()) return 'اسم المشروع (عربي) مطلوب';
+    const phones: [string, string][] = [
+      ['رقم الطلبات', form.orderPhone || ''],
+      ['رقم الدعم 1', form.supportPhone1 || ''],
+      ['رقم الدعم 2', form.supportPhone2 || ''],
+    ];
+    for (const [label, raw] of phones) {
+      const cleaned = raw.replace(/[\s\-+()]/g, '');
+      if (cleaned && !/^(01[0125]\d{8}|0\d{8,10}|201[0125]\d{8})$/.test(cleaned)) {
+        return `${label} غير صحيح — أدخل رقم مصري صحيح (11 رقم يبدأ بـ 01 أو رقم أرضي)`;
+      }
+    }
+    if (form.taxNumber && !/^[\d\-\s]+$/.test(form.taxNumber.trim())) {
+      return 'الرقم الضريبي يجب أن يحتوي على أرقام فقط';
+    }
+    if (form.commercialReg && !/^[\d\-\s]+$/.test(form.commercialReg.trim())) {
+      return 'السجل التجاري يجب أن يحتوي على أرقام فقط';
+    }
+    return null;
   };
 
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
+        const validationErr = validateSettingsForm();
+        if (validationErr) {
+          setLastSaveError(validationErr);
+          pushToast(validationErr, 'error');
+          return;
+        }
         setSavingSettings(true);
+        setLastSaveError(null);
         try {
-          await saveSettings(form);
+          const ok = await saveSettings(form);
+          if (!ok) {
+            setLastSaveError('فشل حفظ الإعدادات — تأكد من صلاحية التعديل أو اتصال الإنترنت');
+          }
         } finally {
           setSavingSettings(false);
         }
@@ -941,24 +1050,31 @@ export function ReportsAndSettingsPage({
         {settingsTab !== 'backup' && (
           <div
             className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl border shadow-sm transition ${
-              hasUnsavedChanges
+              lastSaveError
+                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700'
+                : hasUnsavedChanges
                 ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700'
                 : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800'
             }`}
           >
             <div className="flex items-center gap-2 font-extrabold">
-              {hasUnsavedChanges ? (
+              {lastSaveError ? (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                  <span className="text-rose-700 dark:text-rose-300">{lastSaveError}</span>
+                </>
+              ) : hasUnsavedChanges ? (
                 <>
                   <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
                   <span className="text-amber-800 dark:text-amber-200">
-                    لديك تعديلات غير محفوظة — اضغط «حفظ التعديلات» لتطبيقها على كامل السيستم
+                    لديك تعديلات غير محفوظة — اضغط «حفظ الإعدادات» لتطبيقها على كامل السيستم
                   </span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span className="text-slate-600 dark:text-slate-300">
-                    جميع الإعدادات محفوظة ومفعّلة ✓ (الخزائن والمخازن والمستخدمين تُحفظ تلقائياً فور تعديلها)
+                    جميع الإعدادات محفوظة ومفعّلة ✓
                   </span>
                 </>
               )}
@@ -967,7 +1083,10 @@ export function ReportsAndSettingsPage({
               {hasUnsavedChanges && (
                 <button
                   type="button"
-                  onClick={() => setForm(hydratedSettings)}
+                  onClick={() => {
+                    setForm(hydratedSettings);
+                    setLastSaveError(null);
+                  }}
                   className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold"
                 >
                   تراجع
@@ -979,7 +1098,7 @@ export function ReportsAndSettingsPage({
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-l from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 disabled:opacity-50 text-white font-black shadow"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{savingSettings ? 'جاري الحفظ...' : hasUnsavedChanges ? 'حفظ التعديلات الآن' : 'حفظ الإعدادات'}</span>
+                <span>{savingSettings ? 'جاري الحفظ...' : 'حفظ الإعدادات'}</span>
               </button>
             </div>
           </div>
@@ -1779,11 +1898,20 @@ export function ReportsAndSettingsPage({
                   <button
                     type="button"
                     onClick={() => {
-                      setForm((prev) => ({
-                        ...prev,
-                        ...OSAMA_PROJECT_PRESET,
-                      }));
-                      pushToast('تم تعبئة بيانات مؤسسة أسامة — اضغط «حفظ الإعدادات» بالأسفل لتأكيد الحفظ', 'info');
+                      const hasExisting = Boolean(form.shopName?.trim() || form.address?.trim() || form.orderPhone?.trim());
+                      const overwrite = !hasExisting || window.confirm('توجد بيانات مكتوبة حالياً. هل تريد استبدالها ببيانات مؤسسة أسامة الافتراضية؟ (إلغاء = ملء الحقول الفارغة فقط)');
+                      setForm((prev) => {
+                        if (overwrite) return { ...prev, ...OSAMA_PROJECT_PRESET };
+                        const next = { ...prev };
+                        for (const [k, v] of Object.entries(OSAMA_PROJECT_PRESET)) {
+                          const cur = (prev as unknown as Record<string, unknown>)[k];
+                          if (!cur || (typeof cur === 'string' && !cur.trim())) {
+                            (next as unknown as Record<string, unknown>)[k] = v;
+                          }
+                        }
+                        return next;
+                      });
+                      pushToast('تم تعبئة البيانات — اضغط «حفظ الإعدادات» بالأعلى لتأكيد الحفظ', 'info');
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold transition"
                   >
@@ -2179,6 +2307,55 @@ export function ReportsAndSettingsPage({
               </label>
             </div>
           </div>
+
+          {/* سياسات الحماية والرقابة المالية (P0) */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <h3 className="font-black text-sm text-rose-600 dark:text-rose-400 pb-2 border-b border-slate-200 dark:border-slate-800">
+              سياسات الحماية والرقابة المالية (P0)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2">
+                <span className="font-bold">أقصى نسبة خصم مسموحة للكاشير (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={form.maxCashierDiscountPercent ?? 15}
+                  onChange={(e) =>
+                    setForm({ ...form, maxCashierDiscountPercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })
+                  }
+                  className="w-20 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black text-center"
+                />
+              </div>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>منع البيع عندما يكون رصيد المخزون صفر</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.blockZeroStockSale)}
+                  onChange={(e) => setForm({ ...form, blockZeroStockSale: e.target.checked })}
+                  className="accent-rose-600 w-4 h-4 shrink-0"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>إلزام فتح وردية قبل إتمام أي عملية بيع</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.requireOpenShift)}
+                  onChange={(e) => setForm({ ...form, requireOpenShift: e.target.checked })}
+                  className="accent-rose-600 w-4 h-4 shrink-0"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
+                <span>منع البيع الآجل عند تجاوز حد ائتمان العميل</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.enforceCreditLimit)}
+                  onChange={(e) => setForm({ ...form, enforceCreditLimit: e.target.checked })}
+                  className="accent-rose-600 w-4 h-4 shrink-0"
+                />
+              </label>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2424,7 +2601,7 @@ export function ReportsAndSettingsPage({
                 <h3 className="font-extrabold text-sm">نمط واجهة السيستم وحجم الخط</h3>
               </div>
               <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
-                تطبيق وحفظ فوري • بدون تأثير على السرعة
+                نمط الواجهة يُحفظ على الجهاز الحالي • حجم الخط يُحفظ في السحابة
               </span>
             </div>
 
@@ -2497,9 +2674,18 @@ export function ReportsAndSettingsPage({
                   <button
                     key={sc}
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      const prevScale = form.fontScale || 100;
+                      document.documentElement.style.fontSize = `${sc}%`;
                       setForm((prev) => ({ ...prev, fontScale: sc }));
-                      void saveSettings({ fontScale: sc });
+                      const ok = await saveSettings({ fontScale: sc });
+                      if (!ok) {
+                        document.documentElement.style.fontSize = `${prevScale}%`;
+                        setForm((prev) => ({ ...prev, fontScale: prevScale }));
+                        setLastSaveError('تعذر حفظ حجم الخط');
+                      } else {
+                        setLastSaveError(null);
+                      }
                     }}
                     className={`px-4 py-1.5 rounded-xl font-black border transition ${
                       (form.fontScale || 100) === sc
@@ -2727,12 +2913,14 @@ export function ReportsAndSettingsPage({
             </p>
             <button
               type="button"
-              disabled={!isOwner && !currentAppUser?.canBackup}
+              disabled={downloadingBackup || (!isOwner && !currentAppUser?.canBackup)}
               onClick={handleDownloadBackup}
               className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
             >
               <Download className="w-4 h-4" />{' '}
-              {!isOwner && !currentAppUser?.canBackup
+              {downloadingBackup
+                ? 'جاري تجهيز الملف...'
+                : !isOwner && !currentAppUser?.canBackup
                 ? 'غير مسموح بصلاحية عمل نسخة احتياطية'
                 : 'تحميل النسخة الاحتياطية الآن'}
             </button>
@@ -2743,7 +2931,7 @@ export function ReportsAndSettingsPage({
               <Upload className="w-4 h-4" /> استرجاع نسخة احتياطية
             </h3>
             <p className="text-slate-500 leading-relaxed">
-              اختر ملف النسخة الاحتياطية (`osama-erp-backup-*.json`) لاسترجاع أصنافك وعملائك وإعداداتك بأمان.
+              اختر ملف النسخة الاحتياطية (`osama-erp-backup-*.json`) لمعاينة محتوياته أولاً ثم التأكيد (سيتم تحميل نسخة أمان تلقائية لبياناتك الحالية قبل الاسترجاع).
             </p>
             <input
               ref={backupFileRef}
@@ -2754,27 +2942,56 @@ export function ReportsAndSettingsPage({
             />
             <button
               type="button"
-              disabled={!isOwner && !currentAppUser?.canRestoreBackup}
+              disabled={restoringBackup || (!isOwner && !currentAppUser?.canRestoreBackup)}
               onClick={() => backupFileRef.current?.click()}
               className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
             >
               <Upload className="w-4 h-4" />{' '}
               {!isOwner && !currentAppUser?.canRestoreBackup
                 ? 'غير مسموح بصلاحية استرجاع نسخة احتياطية'
-                : 'اختيار ملف النسخة والاسترجاع'}
+                : 'اختيار ملف النسخة للمعاينة'}
             </button>
-          </div>
-        </div>
-      )}
 
-      {settingsTab !== 'backup' && (
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-l from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-black text-sm shadow-lg"
-          >
-            <Save className="w-4 h-4" /> حفظ جميع الإعدادات
-          </button>
+            {pendingRestore && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2.5">
+                <div className="font-black text-amber-800 dark:text-amber-200">
+                  معاينة النسخة: {pendingRestore.fileName}
+                </div>
+                {pendingRestore.exportedAt && (
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                    تاريخ النسخة: {pendingRestore.exportedAt.slice(0, 19).replace('T', ' ')}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-bold">
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">أصناف: {pendingRestore.counts.products}</div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">فواتير: {pendingRestore.counts.sales}</div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">عملاء: {pendingRestore.counts.customers}</div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">خزينة: {pendingRestore.counts.transactions}</div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">صيانة: {pendingRestore.counts.repairs}</div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">أقساط: {pendingRestore.counts.installments}</div>
+                  <div className="p-1.5 rounded-lg bg-white dark:bg-slate-900">موظفين: {pendingRestore.counts.staff}</div>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={confirmRestoreBackup}
+                    className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black"
+                  >
+                    {restoringBackup ? 'جاري الاسترجاع...' : 'تأكيد الاسترجاع (مع نسخة أمان تلقائية)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={() => setPendingRestore(null)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </form>
