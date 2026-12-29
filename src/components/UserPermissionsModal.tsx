@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Eye,
   EyeOff,
@@ -125,18 +126,18 @@ const DEFAULT_PERMS_BY_ROLE = (role: AppUserRole): UserPermissionsMap => {
 
     // ثالثاً: صلاحيات البيع
     allowInvoiceDiscount: isMgr || isCash,
-    allowSellBelowCost: isMgr || isCash,
-    allowSellBelowMinPrice: isMgr || isCash,
+    allowSellBelowCost: isMgr,
+    allowSellBelowMinPrice: isMgr,
     allowSalesReturn: isMgr || isCash,
     followUpSalesInvoices: isMgr || isCash,
-    viewSalesInvoicesProfit: isMgr || isCash,
-    viewCurrentInvoiceProfit: isMgr || isCash,
-    editSalesTax: isMgr || isCash,
+    viewSalesInvoicesProfit: isMgr,
+    viewCurrentInvoiceProfit: isMgr,
+    editSalesTax: isMgr,
 
     // رابعاً: صلاحيات الشراء
-    allowCreditPurchase: isMgr || isCash,
-    allowPurchaseReturn: isMgr || isCash,
-    editPurchaseTax: isMgr || isCash,
+    allowCreditPurchase: isMgr,
+    allowPurchaseReturn: isMgr,
+    editPurchaseTax: isMgr,
 
     // خامساً: صلاحيات الخزينة والشيكات والأقساط
     followUpChecksInstallments: isMgr || isCash,
@@ -803,6 +804,58 @@ export function UserPermissionsModal({
           )}
         </div>
 
+        {/* Live Effective Permissions Summary ("ماذا يستطيع هذا المستخدم فعلاً؟") */}
+        {!isLocked && (() => {
+          const isNonMgr = form.role !== 'manager';
+          const risky: string[] = [];
+          if (isNonMgr && form.canManageProgram) risky.push('إدارة البرنامج والإعدادات');
+          if (isNonMgr && (form.canBackup || form.canRestoreBackup)) risky.push('النسخ الاحتياطي/الاستعادة');
+          if (isNonMgr && form.canViewCosts) risky.push('رؤية أسعار التكلفة');
+          if (isNonMgr && form.perms.allowSellBelowCost) risky.push('البيع أقل من التكلفة');
+          if (isNonMgr && form.perms.allowSellUnavailableQty) risky.push('البيع بكمية غير متاحة');
+          if (isNonMgr && (form.perms.sales_delete || form.perms.goods_delete || form.perms.accounts_delete)) {
+            risky.push('صلاحيات حذف');
+          }
+          if (isNonMgr && form.maxDiscountPercent >= 50) risky.push(`خصم مرتفع (${form.maxDiscountPercent}%)`);
+          const roleAr =
+            form.role === 'manager'
+              ? 'مشرف/مدير'
+              : form.role === 'cashier'
+              ? 'كاشير'
+              : form.role === 'technician'
+              ? 'فني صيانة'
+              : 'مشاهد';
+          return (
+            <div className={`px-4 sm:px-5 py-2 border-b text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+              risky.length > 0
+                ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/60 text-rose-900 dark:text-rose-200'
+                : 'bg-sky-50/70 dark:bg-slate-900/80 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+            }`}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-bold">
+                <span className="font-black">ملخص فعلي ({roleAr}):</span>
+                <span>{form.allowedTabs.length} شاشة</span>
+                <span>•</span>
+                <span>{form.allowedWallets.length > 0 ? `${form.allowedWallets.length} خزينة` : 'كل الخزائن المفعّلة'}</span>
+                <span>•</span>
+                <span>
+                  حد الخصم:{' '}
+                  {form.role === 'manager'
+                    ? 'مفتوح للمدير'
+                    : form.maxDiscountPercent > 0
+                    ? `${form.maxDiscountPercent}% (أو سقف المحل أيهما أقل)`
+                    : 'سقف المحل الافتراضي'}
+                </span>
+              </div>
+              {risky.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 font-black text-rose-700 dark:text-rose-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>تنبيه صلاحيات خطرة: {risky.join('، ')}</span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* 7 Sahl Tabs Strip */}
         <div className="px-3 sm:px-5 pt-2.5 bg-[#f1f5f9] dark:bg-slate-900 border-b border-slate-300 dark:border-slate-700 flex items-end gap-1 overflow-x-auto no-scrollbar">
           {PERM_TABS.map((t) => {
@@ -984,6 +1037,11 @@ export function UserPermissionsModal({
                       <Dot color="red" />
                       <span>الخزائن المسموح بها</span>
                     </span>
+                    <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                      الخزينة المفعّلة في الإعدادات لا تظهر لهذا المستخدم في البيع أو الشراء
+                      إلا إذا كانت محددة هنا. تفعيل خزينة جديدة (مثل خزينة المحل) لا يضيفها
+                      تلقائياً لأي مستخدم.
+                    </p>
                     {!isLocked && (
                       <div className="flex items-center gap-1.5 text-[10px]">
                         <button

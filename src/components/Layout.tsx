@@ -778,6 +778,10 @@ export function Layout({
               <span>F4–F12 اختصارات الكاشير</span>
             </div>
             <div className="flex items-center gap-2">
+              <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-black text-slate-600 dark:text-slate-300 font-mono">
+                v2.43
+              </span>
+              <span>•</span>
               <span>{displayName} ({roleSubtitle})</span>
               <span>•</span>
               <span>{clock.date}</span>

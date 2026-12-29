@@ -7,6 +7,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   onSnapshot,
   query,
   runTransaction,
@@ -1180,6 +1181,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     // Trade-in is a tender/asset acquired at costPrice = tradeInCredit, NOT a price discount — compute profit before trade-in!
     const profit = subtotal - cleanDiscount + deliveryFee + extraChargesTotal - costTotal;
     const status = payload.status || 'completed';
+    if (status === 'completed' && !isOwner && currentAppUser?.role !== 'manager') {
+      const shopCap = settings.maxCashierDiscountPercent ?? 15;
+      const userCap = currentAppUser?.maxDiscountPercent ?? 0;
+      const effectiveCap = userCap > 0 ? Math.min(userCap, shopCap) : shopCap;
+      if (subtotal > 0 && cleanDiscount >= subtotal) {
+        pushToast('لا يمكن أن يساوي الخصم إجمالي الفاتورة أو يتجاوزه دون مدير أو مالك!', 'error');
+        return null;
+      }
+      if (subtotal > 0 && cleanDiscount * 100 > subtotal * (effectiveCap + 0.01)) {
+        pushToast(`تجاوزت أعلى نسبة خصم مسموحة لحسابك (${effectiveCap}%)!`, 'error');
+        return null;
+      }
+    }
     const cleanPaid = status === 'completed' ? Math.max(0, Number(payload.paidAmount) || 0) : 0;
     const prefix =
       status === 'held'
@@ -1275,8 +1289,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const existing = products.find((p) => p.id === pid);
           if (existing) {
             const nextQty = Math.max(0, existing.qty - deductQty);
+            // Atomic decrement: concurrent cashiers cannot overwrite each
+            // other's stock deduction with a stale absolute quantity.
             batch.update(doc(db, 'products', existing.id), {
-              qty: nextQty,
+              qty: increment(-deductQty),
               showInStore: nextQty > 0 ? existing.showInStore : false,
               updatedAt: ts,
             });
@@ -1337,8 +1353,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             const earnedPoints = Math.floor(cleanPaid / 100);
             if (remaining > 0 || earnedPoints > 0) {
               batch.update(doc(db, 'customers', cust.id), {
-                balance: cust.balance + remaining,
-                loyaltyPoints: cust.loyaltyPoints + earnedPoints,
+                balance: increment(remaining),
+                loyaltyPoints: increment(earnedPoints),
               });
             }
           }
@@ -2331,7 +2347,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       if (prod) {
         const nextQty = Math.max(0, prod.qty - 1);
-        const prodPatch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+        const prodPatch: Record<string, unknown> = { qty: increment(-1), updatedAt: ts };
         if (nextQty <= 0 && prod.showInStore) {
           prodPatch.showInStore = false;
           batch.delete(doc(db, 'publicStoreItems', prod.id));
@@ -2640,6 +2656,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const u = await ensureUser();
     if (!u) return null;
+    // Free-form purchase returns use a manually typed price with no link to
+    // the original purchase invoice, so they are manager/owner only. Staff
+    // must use the invoice-linked return flow (returnPurchaseItems).
+    if (!isOwner && currentAppUser?.role !== 'manager') {
+      pushToast('مرتجع الشراء اليدوي متاح للمدير أو المالك فقط — استخدم مرتجع الشراء المرتبط بفاتورة الشراء.', 'error');
+      return null;
+    }
     const prod = products.find((p) => p.id === productId);
     if (!prod || qty <= 0) return null;
     if (!prod.isService && qty > prod.qty) {
@@ -2659,7 +2682,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const batch = writeBatch(db);
       if (!prod.isService) {
         const nextQty = Math.max(0, prod.qty - qty);
-        const prodPatch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+        const prodPatch: Record<string, unknown> = { qty: increment(-qty), updatedAt: ts };
         if (nextQty <= 0 && prod.showInStore) {
           prodPatch.showInStore = false;
           batch.delete(doc(db, 'publicStoreItems', prod.id));
@@ -2668,7 +2691,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       if (isCredit && supplier) {
         batch.update(doc(db, 'customers', supplier.id), {
-          balance: supplier.balance + totalRefund,
+          balance: increment(totalRefund),
         });
       }
       const txRef = doc(collection(db, 'transactions'));

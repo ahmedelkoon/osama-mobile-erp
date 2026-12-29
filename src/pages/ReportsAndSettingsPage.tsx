@@ -24,6 +24,7 @@ import {
   Plus,
   Printer,
   Save,
+  Search,
   Settings,
   ShieldCheck,
   Sliders,
@@ -163,6 +164,7 @@ export function ReportsAndSettingsPage({
   const [settingsTab, setSettingsTab] = useState<
     'general' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
   >('general');
+  const [settingsSearch, setSettingsSearch] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [soundsEnabled, setSoundsEnabledState] = useState<boolean>(() => isSoundsEnabled());
   const [lastSaveError, setLastSaveError] = useState<string | null>(null);
@@ -1022,31 +1024,73 @@ export function ReportsAndSettingsPage({
     >
       {/* Clean 7-Tab Settings Navigation + Sticky Save Bar */}
       <div className="sticky top-0 z-20 space-y-2 bg-slate-100/90 dark:bg-[#020617]/90 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
-        <div className="flex flex-wrap gap-1.5 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          {(
-            [
-              ['general', 'عام والخزائن والفروع', Settings],
-              ['policies', 'التسعير وسياسات البيع', Sliders],
-              ['security', 'الأمان والواجهة', ShieldCheck],
-              ['customFields', 'حقول إضافية', ListPlus],
-              ['printing', 'الفواتير والطباعة', Printer],
-              ['storefront', 'المتجر وواتساب', Store],
-              ['backup', 'النسخ الاحتياطي', Database],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSettingsTab(id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold transition ${
-                settingsTab === id
-                  ? 'bg-emerald-600 text-white shadow'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" /> {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['general', 'عام والخزائن والفروع', Settings, 'عام خزينة خزائن فروع فرع موظف مستخدم مستخدمين هاتف عنوان سجل ضريبة'],
+                ['policies', 'التسعير وسياسات البيع', Sliders, 'تسعير سعر جملة قطاعي خصم ضريبة قسط أقساط بيع مرتجع نقاط ولاء سياسات'],
+                ['security', 'الأمان والواجهة', ShieldCheck, 'أمان قفل رمز بين صوت أصوات واجهة دارك لايت حجم خط صلاحيات'],
+                ['customFields', 'حقول إضافية', ListPlus, 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
+                ['printing', 'الفواتير والطباعة', Printer, 'فاتورة فواتير طباعة باركود حراري مقاس تذييل شعار'],
+                ['storefront', 'المتجر وواتساب', Store, 'متجر ستور أونلاين واتساب توصيل طلبات'],
+                ['backup', 'النسخ الاحتياطي', Database, 'نسخة احتياطي تصدير استعادة استيراد داتا'],
+              ] as const
+            ).map(([id, label, Icon, keywords]) => {
+              const q = settingsSearch.trim().toLowerCase();
+              const isMatch = q.length > 0 && (`${label} ${keywords}`.toLowerCase().includes(q));
+              const isDim = q.length > 0 && !isMatch;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSettingsTab(id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold transition ${
+                    settingsTab === id
+                      ? 'bg-emerald-600 text-white shadow'
+                      : isMatch
+                      ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 ring-1 ring-amber-400'
+                      : isDim
+                      ? 'text-slate-400 dark:text-slate-500 opacity-55 hover:opacity-100'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" /> {label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-48">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={settingsSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSettingsSearch(val);
+                  const q = val.trim().toLowerCase();
+                  if (!q) return;
+                  const defs: [typeof settingsTab, string][] = [
+                    ['general', 'عام والخزائن والفروع خزينة خزائن فروع فرع موظف مستخدم مستخدمين هاتف عنوان سجل ضريبة'],
+                    ['policies', 'التسعير وسياسات البيع سعر جملة قطاعي خصم قسط أقساط بيع مرتجع نقاط ولاء'],
+                    ['security', 'الأمان والواجهة قفل رمز بين صوت أصوات دارك لايت حجم خط صلاحيات'],
+                    ['customFields', 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
+                    ['printing', 'الفواتير والطباعة فاتورة باركود حراري مقاس تذييل شعار'],
+                    ['storefront', 'المتجر وواتساب ستور أونلاين توصيل طلبات'],
+                    ['backup', 'النسخ الاحتياطي تصدير استعادة استيراد داتا'],
+                  ];
+                  const hit = defs.find(([, kw]) => kw.toLowerCase().includes(q));
+                  if (hit) setSettingsTab(hit[0]);
+                }}
+                placeholder="ابحث في الإعدادات..."
+                className="w-full pr-8 pl-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold outline-none focus:border-emerald-500"
+              />
+            </div>
+            <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-black text-slate-500 dark:text-slate-300 font-mono">
+              v2.43
+            </span>
+          </div>
         </div>
 
         {settingsTab !== 'backup' && (
@@ -1738,7 +1782,7 @@ export function ReportsAndSettingsPage({
                     <Users className="w-4 h-4" /> مستخدمي البرنامج
                   </h3>
                   <span className="text-[10px] font-bold text-slate-400">
-                    {orderedAppUsers.length + 1} مستخدم
+                    {orderedAppUsers.length} موظف + المالك
                   </span>
                 </div>
 

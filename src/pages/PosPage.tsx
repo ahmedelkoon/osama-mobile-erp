@@ -349,7 +349,15 @@ export function PosPage({
   const allowInvoiceDiscount = isOwner
     ? true
     : currentAppUser?.perms?.allowInvoiceDiscount !== false;
-  const maxDiscountPct = isOwner ? 0 : currentAppUser?.maxDiscountPercent ?? 0;
+  // Shop-wide cap from settings is the ceiling; a per-user cap of 0 means
+  // "use the shop cap" (never unlimited), and a shop cap of 0 = no discount.
+  const shopDiscountCapPct = settings.maxCashierDiscountPercent ?? 15;
+  const userDiscountCapPct = currentAppUser?.maxDiscountPercent ?? 0;
+  const maxDiscountPct = isManagerOrOwner
+    ? 100
+    : userDiscountCapPct > 0
+      ? Math.min(userDiscountCapPct, shopDiscountCapPct)
+      : shopDiscountCapPct;
   const maxDiscountAmt = isOwner ? 0 : currentAppUser?.maxDiscountAmount ?? 0;
   const canEditSalePrice = isOwner ? true : currentAppUser?.canEditSalePrice !== false;
   const canSellCredit = isOwner ? true : currentAppUser?.allowCreditSale !== false;
@@ -930,11 +938,24 @@ export function PosPage({
     }
     if (
       status === 'completed' &&
-      !isOwner &&
-      maxDiscountPct > 0 &&
+      !isManagerOrOwner &&
+      subtotal > 0 &&
+      discountAmount >= subtotal
+    ) {
+      pushToast('لا يمكن أن يساوي الخصم إجمالي الفاتورة أو يتجاوزه دون مدير أو مالك!', 'error');
+      return;
+    }
+    if (
+      status === 'completed' &&
+      !isManagerOrOwner &&
       effectiveDiscountPct > maxDiscountPct + 0.01
     ) {
-      pushToast(`تجاوزت أعلى نسبة خصم مسموحة لحسابك (${maxDiscountPct}%)!`, 'error');
+      pushToast(
+        maxDiscountPct > 0
+          ? `تجاوزت أعلى نسبة خصم مسموحة لحسابك (${maxDiscountPct}%)!`
+          : 'الخصم غير مسموح لحسابك حسب إعدادات المحل!',
+        'error'
+      );
       return;
     }
     if (status === 'completed' && !isOwner && maxDiscountAmt > 0 && discountAmount > maxDiscountAmt) {

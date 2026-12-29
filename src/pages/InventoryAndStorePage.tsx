@@ -60,11 +60,19 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const [catFilter, setCatFilter] = useState('all');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [hideZeroQty, setHideZeroQty] = useState(false);
+  const [onlyZeroPrice, setOnlyZeroPrice] = useState(false);
+  const [onlyWithBarcode, setOnlyWithBarcode] = useState(false);
   const [q, setQ] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [importing, setImporting] = useState(false);
   const [storePreviewMode, setStorePreviewMode] = useState(false);
+  const [showBulkStore, setShowBulkStore] = useState(false);
+  const [bulkStoreCat, setBulkStoreCat] = useState('all');
+  const [bulkStoreWh, setBulkStoreWh] = useState<'all' | WarehouseType>('all');
+  const [bulkStoreMinQty, setBulkStoreMinQty] = useState(1);
+  const [bulkStoreExcludedIds, setBulkStoreExcludedIds] = useState<string[]>([]);
+  const [bulkStoreBusy, setBulkStoreBusy] = useState(false);
 
   // Sahl power tools state
   const [stocktakeMode, setStocktakeMode] = useState(false);
@@ -138,6 +146,8 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
       if (catFilter !== 'all' && p.category !== catFilter) return false;
       if (onlyLowStock && p.qty > p.minQty) return false;
       if (hideZeroQty && p.qty <= 0 && !p.isService) return false;
+      if (onlyZeroPrice && (p.retailPrice || 0) > 0) return false;
+      if (onlyWithBarcode && !(p.barcode2 || '').trim()) return false;
       if (!term) return true;
       return (
         p.name.toLowerCase().includes(term) ||
@@ -148,12 +158,29 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
         p.category.toLowerCase().includes(term)
       );
     });
-  }, [products, mode, storePreviewMode, warehouseFilter, catFilter, onlyLowStock, hideZeroQty, q]);
+  }, [products, mode, storePreviewMode, warehouseFilter, catFilter, onlyLowStock, hideZeroQty, onlyZeroPrice, onlyWithBarcode, q]);
 
   const totalCapital = products.reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
   const totalQty = products.reduce((s, p) => s + Math.max(0, p.qty), 0);
   const lowCount = products.filter((p) => !p.isService && !p.inactive && p.qty <= p.minQty).length;
-  const publishedCount = products.filter((p) => !p.inactive && p.showInStore && p.qty > 0).length;
+  const zeroPriceCount = products.filter((p) => !p.inactive && (p.retailPrice || 0) <= 0).length;
+  const publishedCount = products.filter((p) => !p.inactive && p.showInStore && p.qty > 0 && (p.retailPrice || 0) > 0).length;
+  const canManageStore = isOwner || currentAppUser?.role === 'manager';
+
+  const bulkStoreStats = useMemo(() => {
+    const scope = products.filter(
+      (p) =>
+        (bulkStoreWh === 'all' || p.warehouse === bulkStoreWh) &&
+        (bulkStoreCat === 'all' || p.category === bulkStoreCat)
+    );
+    const minQ = Math.max(1, Number(bulkStoreMinQty) || 1);
+    const ready = scope.filter((p) => !p.inactive && p.qty >= minQ && (p.retailPrice || 0) > 0);
+    const selectedReady = ready.filter((p) => !bulkStoreExcludedIds.includes(p.id));
+    const skippedZeroQty = scope.filter((p) => !p.inactive && p.qty < minQ).length;
+    const skippedZeroPrice = scope.filter((p) => !p.inactive && p.qty >= minQ && (p.retailPrice || 0) <= 0).length;
+    const skippedInactive = scope.filter((p) => p.inactive).length;
+    return { scope, ready, selectedReady, skippedZeroQty, skippedZeroPrice, skippedInactive };
+  }, [products, bulkStoreWh, bulkStoreCat, bulkStoreMinQty, bulkStoreExcludedIds]);
 
   const generateAutoBarcode = () =>
     `622${String(Math.floor(100000000 + Math.random() * 899999999))}`;
@@ -674,7 +701,41 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
               >
                 {hideZeroQty ? '✓ إخفاء الصفرية' : 'إخفاء الصفرية'}
               </button>
+              <button
+                onClick={() => setOnlyZeroPrice((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold border ${
+                  onlyZeroPrice
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800 text-amber-600 dark:text-amber-400'
+                }`}
+                title="عرض الأصناف التي سعر بيعها 0 لمراجعتها"
+              >
+                {onlyZeroPrice ? '✓ ' : ''}بدون سعر ({zeroPriceCount})
+              </button>
+              <button
+                onClick={() => setOnlyWithBarcode((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold border ${
+                  onlyWithBarcode
+                    ? 'bg-indigo-600 text-white border-indigo-500'
+                    : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                title="عرض الأصناف المسجل لها باركود فعلي فقط"
+              >
+                {onlyWithBarcode ? '✓ لها باركود' : 'لها باركود'}
+              </button>
             </>
+          )}
+          {mode === 'storefront' && canManageStore && (
+            <button
+              type="button"
+              onClick={() => {
+                setBulkStoreCat(catFilter);
+                setShowBulkStore(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black shadow-sm"
+            >
+              نشر/إخفاء قسم بالكامل
+            </button>
           )}
         </div>
 
@@ -2067,6 +2128,237 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
         vatRate={settings.vatRate}
         onSaved={() => pushToast('تم حفظ إعدادات الباركود بنجاح', 'success')}
       />
+
+      {/* Integrated Store Publishing Policy Modal (Individual / Partial / Bulk) */}
+      {showBulkStore && canManageStore && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm"
+          onClick={() => !bulkStoreBusy && setShowBulkStore(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4 text-xs max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 shrink-0">
+              <div>
+                <h3 className="text-sm font-black">سياسة نشر البضاعة في المتجر (فردي / جزئي / جماعي)</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  للنشر الفردي استخدم زر «معروض/مخفي» بجانب كل صنف. وللنشر الجزئي أو الجماعي حدد المخزن والقسم والحد الأدنى للكمية ثم استثنِ أي صنف قبل التأكيد.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkStoreBusy}
+                onClick={() => setShowBulkStore(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 shrink-0">
+              <div>
+                <label className="block font-bold mb-1">المخزن</label>
+                <select
+                  value={bulkStoreWh}
+                  onChange={(e) => {
+                    setBulkStoreWh(e.target.value as 'all' | WarehouseType);
+                    setBulkStoreExcludedIds([]);
+                  }}
+                  disabled={bulkStoreBusy}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                >
+                  <option value="all">كل المخازن</option>
+                  <option value="devices">الأجهزة</option>
+                  <option value="accessories">الإكسسوارات</option>
+                  <option value="parts">قطع الغيار</option>
+                  <option value="assets">الأصول الثابتة</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">القسم / التصنيف</label>
+                <select
+                  value={bulkStoreCat}
+                  onChange={(e) => {
+                    setBulkStoreCat(e.target.value);
+                    setBulkStoreExcludedIds([]);
+                  }}
+                  disabled={bulkStoreBusy}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                >
+                  <option value="all">كل الأقسام</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">الحد الأدنى للكمية للنشر</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={bulkStoreMinQty}
+                  onChange={(e) => setBulkStoreMinQty(Math.max(1, Number(e.target.value) || 1))}
+                  disabled={bulkStoreBusy}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center shrink-0">
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-base font-black">{bulkStoreStats.scope.length}</div>
+                <div className="text-[10px] text-slate-500 font-bold">إجمالي النطاق</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60">
+                <div className="text-base font-black text-emerald-600 dark:text-emerald-400">
+                  {bulkStoreStats.selectedReady.length} / {bulkStoreStats.ready.length}
+                </div>
+                <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">محدد للنشر</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60">
+                <div className="text-base font-black text-amber-600 dark:text-amber-400">
+                  {bulkStoreStats.skippedZeroPrice}
+                </div>
+                <div className="text-[10px] text-amber-700 dark:text-amber-300 font-bold">مستبعد: سعر 0</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60">
+                <div className="text-base font-black text-rose-600 dark:text-rose-400">
+                  {bulkStoreStats.skippedZeroQty + bulkStoreStats.skippedInactive}
+                </div>
+                <div className="text-[10px] text-rose-700 dark:text-rose-300 font-bold">أقل من الحد / غير نشط</div>
+              </div>
+            </div>
+
+            {/* Partial Publish Exception Checklist */}
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col border border-slate-200 dark:border-slate-800 rounded-xl">
+              <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-bold">
+                <span>معاينة الأصناف الجاهزة (ألغِ تحديد أي صنف للاستثناء الجزئي — أول 100 صنف)</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBulkStoreExcludedIds([])}
+                    className="text-teal-600 hover:underline"
+                  >
+                    تحديد الكل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkStoreExcludedIds(bulkStoreStats.ready.map((p) => p.id))}
+                    className="text-rose-500 hover:underline"
+                  >
+                    إلغاء الكل
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 max-h-56">
+                {bulkStoreStats.ready.length === 0 ? (
+                  <div className="p-6 text-center text-slate-400 font-bold">
+                    لا توجد أصناف جاهزة للنشر بهذا الفلتر
+                  </div>
+                ) : (
+                  bulkStoreStats.ready.slice(0, 100).map((p) => {
+                    const checked = !bulkStoreExcludedIds.includes(p.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setBulkStoreExcludedIds((prev) =>
+                                checked ? [...prev, p.id] : prev.filter((id) => id !== p.id)
+                              )
+                            }
+                            className="w-4 h-4 accent-teal-600 shrink-0"
+                          />
+                          <span className="font-bold truncate">{p.name}</span>
+                          {p.showInStore && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 shrink-0">
+                              منشور بالفعل
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-500 font-mono shrink-0">
+                          {p.retailPrice} ج • كمية {p.qty}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 shrink-0">
+              <button
+                type="button"
+                disabled={bulkStoreBusy || bulkStoreStats.scope.length === 0}
+                onClick={async () => {
+                  const targets = bulkStoreStats.scope.filter((p) => p.showInStore);
+                  if (targets.length === 0) {
+                    pushToast('لا توجد أصناف منشورة في هذا النطاق لإخفائها', 'info');
+                    return;
+                  }
+                  const ok = window.confirm(
+                    `إخفاء ${targets.length} صنف منشور من النطاق المحدد في المتجر؟`
+                  );
+                  if (!ok) return;
+                  setBulkStoreBusy(true);
+                  try {
+                    for (const p of targets) {
+                      await updateProduct(p.id, { showInStore: false });
+                    }
+                    if (syncPublicStore) await syncPublicStore();
+                    pushToast(`تم إخفاء ${targets.length} صنف من المتجر`, 'info');
+                    setShowBulkStore(false);
+                  } finally {
+                    setBulkStoreBusy(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold disabled:opacity-50"
+              >
+                إخفاء المنشور في النطاق
+              </button>
+              <button
+                type="button"
+                disabled={bulkStoreBusy || bulkStoreStats.selectedReady.length === 0}
+                onClick={async () => {
+                  const targets = bulkStoreStats.selectedReady.filter((p) => !p.showInStore);
+                  if (targets.length === 0) {
+                    pushToast('كل الأصناف المحددة منشورة بالفعل', 'info');
+                    return;
+                  }
+                  const ok = window.confirm(
+                    `نشر ${targets.length} صنف محدد في المتجر بأسعار البيع الحالية؟`
+                  );
+                  if (!ok) return;
+                  setBulkStoreBusy(true);
+                  try {
+                    for (const p of targets) {
+                      await updateProduct(p.id, { showInStore: true, storePrice: p.retailPrice });
+                    }
+                    if (syncPublicStore) await syncPublicStore();
+                    pushToast(`تم نشر ${targets.length} صنف في المتجر بنجاح`, 'success');
+                    setShowBulkStore(false);
+                  } finally {
+                    setBulkStoreBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-black disabled:opacity-50"
+              >
+                {bulkStoreBusy
+                  ? 'جاري التنفيذ...'
+                  : `نشر المحدد (${bulkStoreStats.selectedReady.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

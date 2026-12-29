@@ -328,7 +328,12 @@ function AppShell() {
   }
 
   const navigate = (s: NavSection) => {
-    if (!allowedTabs.includes(s)) return;
+    if (!allowedTabs.includes(s)) {
+      // Never fail silently (dead repair/settings shortcuts): tell the
+      // user this section is not enabled for their account.
+      window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
+      return;
+    }
     setBlacklistJump(false);
     setOpenTabs((prev) => (prev.includes(s) ? prev : [...prev, s]));
     setActive(s);
@@ -347,7 +352,10 @@ function AppShell() {
   };
 
   const openSalesTab = (sub: SalesSubTab) => {
-    if (!allowedTabs.includes('sales')) return;
+    if (!allowedTabs.includes('sales')) {
+      window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
+      return;
+    }
     setSalesSubTab(sub);
     setBlacklistJump(false);
     setOpenTabs((prev) => (prev.includes('sales') ? prev : [...prev, 'sales']));

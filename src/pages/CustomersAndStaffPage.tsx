@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
+  Eye,
+  EyeOff,
   FileText,
   KeyRound,
   Link2,
@@ -238,6 +240,7 @@ export function CustomersAndStaffPage({
   });
 
   const [creatingUser, setCreatingUser] = useState(false);
+  const [showUserPassword, setShowUserPassword] = useState(false);
   const [userForm, setUserForm] = useState({
     username: '',
     password: '',
@@ -275,8 +278,11 @@ export function CustomersAndStaffPage({
     });
   }, [visibleCustomersByKind, filter, hideZeroBalance, search]);
 
+  // Unified definition with the dashboard: customer debts are positive
+  // balances of kind 'customer' only (supplier positive balances are not
+  // customer receivables).
   const totalReceivables = visibleCustomersByKind
-    .filter((c) => c.balance > 0)
+    .filter((c) => c.kind === 'customer' && c.balance > 0)
     .reduce((s, c) => s + c.balance, 0);
   const totalPayables = visibleCustomersByKind
     .filter((c) => c.balance < 0)
@@ -1395,16 +1401,26 @@ export function CustomersAndStaffPage({
                   </div>
                   <div>
                     <label className="block font-bold mb-1">كلمة المرور (6+ أحرف) *</label>
-                    <input
-                      required
-                      type="text"
-                      dir="ltr"
-                      minLength={6}
-                      placeholder="مثال: 123456"
-                      value={userForm.password}
-                      onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-left"
-                    />
+                    <div className="relative">
+                      <input
+                        required
+                        type={showUserPassword ? 'text' : 'password'}
+                        dir="ltr"
+                        minLength={6}
+                        placeholder="مثال: 123456"
+                        value={userForm.password}
+                        onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                        className="w-full pr-3 pl-9 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-left"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUserPassword((v) => !v)}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        title={showUserPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      >
+                        {showUserPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block font-bold mb-1">الاسم الظاهر</label>
@@ -1708,7 +1724,15 @@ export function CustomersAndStaffPage({
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteAppUser(u.id)}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `تنبيه: هل أنت متأكد من حذف صلاحية دخول المستخدم «${u.displayName || u.username}»؟`
+                                )
+                              ) {
+                                void deleteAppUser(u.id);
+                              }
+                            }}
                             className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
                             title="حذف صلاحية الدخول"
                           >
