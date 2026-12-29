@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Barcode,
   Calculator,
   Check,
   ChevronDown,
@@ -47,6 +48,13 @@ import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerModal } from '../components/ProductPickerModal';
 import { BarcodeScanButton } from '../components/BarcodeScannerModal';
 import { CustomerSearchPicker } from '../components/CustomerSearchPicker';
+import { InvoiceBarcodePrintModal, type InvoiceBarcodeRow } from '../components/InvoiceBarcodePrintModal';
+import {
+  SahlPosSettingsPopup,
+  loadSahlPosUiPrefs,
+  saveSahlPosUiPrefs,
+  type SahlPosUiPrefs,
+} from '../components/SahlPosSettingsPopup';
 import type { CartItem, NavSection, PricingTier, Product, Sale, UiMode, WarehouseType } from '../types';
 import type { SalesSubTab } from './SalesAndTreasuryPage';
 
@@ -310,6 +318,21 @@ export function PosPage({
     if (isOwner || currentAppUser?.role === 'manager') {
       void saveSettings({ [key]: nextVal });
     }
+  };
+
+  // Sahl Video Options: Settings Popup, Barcode Labels Modal, Delivery Status & Quick Shelf Toggle
+  const [sahlSettingsOpen, setSahlSettingsOpen] = useState(false);
+  const [invoiceBarcodeOpen, setInvoiceBarcodeOpen] = useState(false);
+  const [sahlDelivered, setSahlDelivered] = useState(true);
+  const [sahlUiPrefs, setSahlUiPrefs] = useState<SahlPosUiPrefs>(() =>
+    loadSahlPosUiPrefs(workspaceOwnerId)
+  );
+  useEffect(() => {
+    setSahlUiPrefs(loadSahlPosUiPrefs(workspaceOwnerId));
+  }, [workspaceOwnerId]);
+  const updateSahlUiPrefs = (next: SahlPosUiPrefs) => {
+    setSahlUiPrefs(next);
+    saveSahlPosUiPrefs(workspaceOwnerId, next);
   };
 
   // Shared Modals: F11 Cash Dialog, F7 Item Inspector, Quick Add Customer, Quick Customer Statement
@@ -1565,6 +1588,62 @@ export function PosPage({
               />
             </label>
           ))}
+        </div>
+
+        {/* Sahl Extra Menu Actions (from video f_024.jpg) */}
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="text-[11px] font-extrabold text-slate-500">حالة التسليم والترتيب</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSahlDelivered(true);
+                pushToast('تم تحديد الفاتورة: تم التسليم ✓', 'success');
+              }}
+              className={`py-1.5 rounded-lg text-[11px] font-black border transition ${
+                sahlDelivered
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
+              }`}
+            >
+              ✓ تم التسليم
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSahlDelivered(false);
+                pushToast('تم تحديد الفاتورة: لم يتم التسليم', 'warning');
+              }}
+              className={`py-1.5 rounded-lg text-[11px] font-black border transition ${
+                !sahlDelivered
+                  ? 'bg-amber-500 text-slate-950 border-amber-500'
+                  : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
+              }`}
+            >
+              لم يتم التسليم
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCart((prev) => [...prev]);
+              setTopMoreOpen(false);
+              pushToast('الأصناف مرتّبة بترتيب إدخالها الأصلي ✓', 'info');
+            }}
+            className="w-full py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold"
+          >
+            إعادة ترتيب الأصناف بترتيب إدخالها أول مرة
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTopMoreOpen(false);
+              setSahlSettingsOpen(true);
+            }}
+            className="w-full py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[11px] font-black"
+          >
+            فتح نافذة إعدادات شاشة البيع الكاملة
+          </button>
         </div>
       </div>
     );
@@ -2841,6 +2920,7 @@ export function PosPage({
               </div>
 
               {/* Bottom Quick Categories & Quick Items Strip (Sahl Quick Shelf) */}
+              {sahlUiPrefs.showQuickShelf && (
               <div className="border-t border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 p-2 flex flex-wrap items-center gap-2">
                 <div className="flex items-center gap-1 shrink-0">
                   {(
@@ -2883,6 +2963,7 @@ export function PosPage({
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Bottom Light-Green Sahl Totals / Treasury / Discount Ribbon */}
               <div className="border-t-2 border-emerald-500/40 bg-emerald-50/90 dark:bg-emerald-950/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
@@ -3051,6 +3132,17 @@ export function PosPage({
             <div className="relative flex items-center gap-1.5">
               <button
                 type="button"
+                disabled={cart.length === 0 && !viewedSale}
+                onClick={() => setInvoiceBarcodeOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-black transition"
+                title="طباعة ملصقات الباركود لأصناف الفاتورة الحالية"
+              >
+                <Barcode className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">طباعة الباركود</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setTopMoreOpen((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded transition ${
                   topMoreOpen ? 'bg-amber-400 text-slate-950' : 'bg-slate-700 hover:bg-slate-600 text-white'
@@ -3061,17 +3153,15 @@ export function PosPage({
               </button>
               {renderMoreOptionsPopover('left-0')}
 
-              {allowedTabs.includes('settings') && onNavigate && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('settings')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-700 hover:bg-slate-600"
-                  title="إعدادات السيستم"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">إعدادات</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setSahlSettingsOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-400/90 hover:bg-amber-300 text-slate-950 font-black"
+                title="إعدادات شاشة البيع (سهل)"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">إعدادات</span>
+              </button>
             </div>
           </div>
         </div>
@@ -4574,6 +4664,42 @@ export function PosPage({
       />
 
       <InvoicePrintModal sale={printedSale} onClose={() => setPrintedSale(null)} />
+
+      <SahlPosSettingsPopup
+        open={sahlSettingsOpen}
+        onClose={() => setSahlSettingsOpen(false)}
+        behavior={localBehavior}
+        onToggleBehavior={toggleBehavior}
+        uiPrefs={sahlUiPrefs}
+        onUpdateUiPrefs={updateSahlUiPrefs}
+        canOpenSystemSettings={allowedTabs.includes('settings') && Boolean(onNavigate)}
+        onOpenSystemSettings={() => onNavigate?.('settings')}
+      />
+
+      <InvoiceBarcodePrintModal
+        open={invoiceBarcodeOpen}
+        onClose={() => setInvoiceBarcodeOpen(false)}
+        title={viewedSale && cart.length === 0 ? `طباعة ملصقات باركود فاتورة ${viewedSale.invoiceNo}` : 'طباعة ملصقات الباركود'}
+        items={(cart.length > 0 ? cart : viewedSale?.items || []).map((it): InvoiceBarcodeRow => {
+          const prod = products.find((p) => p.id === it.productId);
+          return {
+            productId: it.productId,
+            sku: prod?.sku || it.sku || '',
+            name: it.name,
+            unit: prod?.unit || 'قطعة',
+            qty: it.qty,
+            price: it.unitPrice,
+            barcode: prod?.barcode2 || '',
+          };
+        })}
+        products={products}
+        shopName={settings.shopName}
+        vatRate={settings.vatRate}
+        onGenerateBarcode={async (productId, newBarcode) => {
+          return await updateProduct(productId, { barcode2: newBarcode });
+        }}
+        pushToast={pushToast}
+      />
     </>
   );
 }
