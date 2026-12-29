@@ -100,6 +100,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
+  const [autoCalcPriceFromCost, setAutoCalcPriceFromCost] = useState(false);
 
   // Warehouse stock transfer modal state (تحويل بين المخازن)
   const [showTransfer, setShowTransfer] = useState(false);
@@ -233,6 +234,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     const next = blankProductForm();
     setEditing(null);
     setForm(next);
+    setAutoCalcPriceFromCost(false);
     setItemCardTab('basic');
     setItemCardSnapshot(JSON.stringify(next));
     setShowModal(true);
@@ -269,6 +271,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     };
     setEditing(p);
     setForm(next);
+    setAutoCalcPriceFromCost(false);
     setItemCardTab(initialTab);
     setItemCardSnapshot(JSON.stringify(next));
     setShowModal(true);
@@ -292,13 +295,15 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     openEdit(filtered[nextIdx]);
   };
 
+  const getAutoMarkupPct = (wh: WarehouseType) =>
+    wh === 'devices'
+      ? settings.autoMarkupDevices
+      : wh === 'accessories'
+      ? settings.autoMarkupAccessories
+      : settings.autoMarkupParts;
+
   const applyAutoMarkup = (cost: number, wh: WarehouseType) => {
-    const pct =
-      wh === 'devices'
-        ? settings.autoMarkupDevices
-        : wh === 'accessories'
-        ? settings.autoMarkupAccessories
-        : settings.autoMarkupParts;
+    const pct = getAutoMarkupPct(wh);
     const retail = roundUpTo5(cost * (1 + pct / 100));
     const wholesale = roundUpTo5(cost * (1 + pct / 200));
     setForm((prev) => ({
@@ -2156,7 +2161,14 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                             <input
                               type="number"
                               value={form.costPrice}
-                              onChange={(e) => applyAutoMarkup(Math.max(0, Number(e.target.value) || 0), form.warehouse)}
+                              onChange={(e) => {
+                                const nextCost = Math.max(0, Number(e.target.value) || 0);
+                                if (autoCalcPriceFromCost) {
+                                  applyAutoMarkup(nextCost, form.warehouse);
+                                } else {
+                                  setForm((prev) => ({ ...prev, costPrice: nextCost }));
+                                }
+                              }}
                               className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
                             />
                             <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold">
@@ -2218,9 +2230,32 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-slate-800 flex items-start gap-2 text-[11px] text-slate-400">
-                        <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-                        <span>قوائم أسعار إضافية (مثل الجملة وفئات العملاء) تُنشأ وتُفعّل من الإعدادات.</span>
+                      <div className="pt-3 border-t border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-[11px] text-slate-300 font-bold cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={autoCalcPriceFromCost}
+                              onChange={(e) => setAutoCalcPriceFromCost(e.target.checked)}
+                              className="w-3.5 h-3.5 rounded accent-blue-500 cursor-pointer"
+                            />
+                            <span>حساب سعر البيع تلقائياً من التكلفة (+{getAutoMarkupPct(form.warehouse)}%)</span>
+                          </label>
+                          {form.costPrice > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => applyAutoMarkup(form.costPrice, form.warehouse)}
+                              className="shrink-0 px-2 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-[10px] font-black text-blue-300 transition"
+                              title="احسب سعر البيع الآن مرة واحدة من سعر التكلفة"
+                            >
+                              احسب الآن
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-start gap-2 text-[11px] text-slate-400">
+                          <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                          <span>قوائم أسعار إضافية (مثل الجملة وفئات العملاء) تُنشأ وتُفعّل من الإعدادات.</span>
+                        </div>
                       </div>
                     </div>
 
