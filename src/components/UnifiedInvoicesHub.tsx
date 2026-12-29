@@ -16,6 +16,8 @@ import {
   Check,
   List,
   Layers,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Sale, Transaction } from '../types';
@@ -222,7 +224,29 @@ function formatTimeOnly(iso: string): string {
 }
 
 export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedInvoicesHubProps) {
-  const { sales, transactions, customers, auditLogs, activeWallets, isOwner } = useStore();
+  const { sales, transactions, customers, auditLogs, activeWallets, isOwner, currentAppUser, voidTransaction, returnSale } = useStore();
+  const canDeleteInvoices = isOwner || currentAppUser?.role === 'manager';
+
+  const [confirmDeleteRow, setConfirmDeleteRow] = useState<UnifiedRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingRow, setDeletingRow] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteRow || deletingRow) return;
+    setDeletingRow(true);
+    try {
+      const reason = deleteReason.trim() || 'حذف / إلغاء من شاشة مراجعة الفواتير';
+      if (confirmDeleteRow.sale) {
+        await returnSale(confirmDeleteRow.sale);
+      } else if (confirmDeleteRow.tx) {
+        await voidTransaction(confirmDeleteRow.tx.id, reason);
+      }
+      setConfirmDeleteRow(null);
+      setDeleteReason('');
+    } finally {
+      setDeletingRow(false);
+    }
+  };
 
   const [kindFilter, setKindFilter] = useState<UnifiedMovementKind>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('invoices');
@@ -863,31 +887,60 @@ export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedI
                           )}
                           {show('notes') && <td className="py-2 px-2.5 max-w-[180px] truncate">{row.summary}</td>}
                           <td className="py-2 px-2.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                            {row.sale ? (
-                              <button
-                                type="button"
-                                onClick={() => onShareSale(row.sale!)}
-                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-bold text-[11px] ${
-                                  isSel ? 'bg-white text-emerald-700' : 'bg-cyan-600 text-white hover:bg-cyan-500'
-                                }`}
-                              >
-                                <Share2 className="w-3 h-3" />
-                                <span>مشاركة</span>
-                              </button>
-                            ) : row.tx ? (
-                              <button
-                                type="button"
-                                onClick={() => onShareTransaction(row.tx!)}
-                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-bold text-[11px] ${
-                                  isSel ? 'bg-white text-emerald-700' : 'bg-teal-600 text-white hover:bg-teal-500'
-                                }`}
-                              >
-                                <Share2 className="w-3 h-3" />
-                                <span>مشاركة</span>
-                              </button>
-                            ) : (
-                              <span className="opacity-50">-</span>
-                            )}
+                            <div className="inline-flex items-center gap-1">
+                              {row.sale ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onShareSale(row.sale!)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-bold text-[11px] ${
+                                    isSel ? 'bg-white text-emerald-700' : 'bg-cyan-600 text-white hover:bg-cyan-500'
+                                  }`}
+                                >
+                                  <Share2 className="w-3 h-3" />
+                                  <span>مشاركة</span>
+                                </button>
+                              ) : row.tx ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onShareTransaction(row.tx!)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-bold text-[11px] ${
+                                    isSel ? 'bg-white text-emerald-700' : 'bg-teal-600 text-white hover:bg-teal-500'
+                                  }`}
+                                >
+                                  <Share2 className="w-3 h-3" />
+                                  <span>مشاركة</span>
+                                </button>
+                              ) : (
+                                <span className="opacity-50">-</span>
+                              )}
+
+                              {canDeleteInvoices && (row.sale || row.tx) && (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    Boolean(row.tx?.voided) ||
+                                    row.sale?.status === 'returned' ||
+                                    (row.tx?.refNo || '').startsWith('VOID-')
+                                  }
+                                  onClick={() => {
+                                    setConfirmDeleteRow(row);
+                                    setDeleteReason('');
+                                  }}
+                                  className={`p-1.5 rounded-lg transition disabled:opacity-30 disabled:cursor-not-allowed ${
+                                    isSel
+                                      ? 'bg-white/20 hover:bg-rose-600 text-white'
+                                      : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
+                                  }`}
+                                  title={
+                                    row.tx?.voided || row.sale?.status === 'returned'
+                                      ? 'تم إلغاؤها بالفعل'
+                                      : 'حذف / إلغاء المستند'
+                                  }
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1036,6 +1089,72 @@ export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedI
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+      {/* Confirmation Warning Modal before Delete / Void */}
+      {confirmDeleteRow && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !deletingRow && setConfirmDeleteRow(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-rose-500/40 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 text-rose-600 dark:text-rose-400">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black">تنبيه: تأكيد حذف / إلغاء المستند</h3>
+                <p className="text-[11px] text-slate-500 font-bold">
+                  {KIND_META[confirmDeleteRow.kind].label} رقم <span className="font-mono">{confirmDeleteRow.refNo}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 space-y-1 text-xs font-bold">
+              <div>الحساب: {confirmDeleteRow.partyName}</div>
+              <div>المبلغ: {formatEGP(confirmDeleteRow.amount)}</div>
+              <div className="text-rose-600 dark:text-rose-400 pt-1 leading-relaxed">
+                {confirmDeleteRow.sale
+                  ? 'سيتم إلغاء فاتورة البيع بالكامل وإرجاع الأصناف للمخزون وعكس أثر الخزينة ورصيد العميل مع تسجيل العملية في سجل التدقيق.'
+                  : 'سيتم إلغاء الحركة المالية بقيد عكسي (VOID) وعكس أثرها على الخزينة مع تسجيل السبب في سجل التدقيق.'}
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                سبب الحذف / الإلغاء (اختياري)
+              </label>
+              <input
+                type="text"
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="مثال: فاتورة مكررة أو خطأ في الإدخال..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingRow}
+                onClick={() => void handleConfirmDelete()}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black transition"
+              >
+                {deletingRow ? 'جاري الإلغاء...' : 'تأكيد الحذف / الإلغاء'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingRow}
+                onClick={() => setConfirmDeleteRow(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold"
+              >
+                تراجع
+              </button>
+            </div>
           </div>
         </div>
       )}
