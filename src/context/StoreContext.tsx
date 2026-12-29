@@ -39,6 +39,7 @@ import {
   WALLETS,
 } from '../utils/format';
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
+import { playToastSound } from '../utils/sounds';
 import type {
   AppUser,
   AppUserRole,
@@ -432,6 +433,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const pushToast = (text: string, tone: ToastItem['tone'] = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    playToastSound(tone);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);

@@ -47,6 +47,7 @@ import {
   OSAMA_PROJECT_PRESET,
 } from '../utils/format';
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
+import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
 import type {
   AppUser,
   CustomFieldsConfig,
@@ -163,6 +164,7 @@ export function ReportsAndSettingsPage({
     'general' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
   >('general');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [soundsEnabled, setSoundsEnabledState] = useState<boolean>(() => isSoundsEnabled());
   const [lastSaveError, setLastSaveError] = useState<string | null>(null);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
@@ -2697,6 +2699,48 @@ export function ReportsAndSettingsPage({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <div>
+                  <div className="font-black text-slate-800 dark:text-slate-100">
+                    التفاعل بالأصوات الهادئة والتحذيرية
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    صوت هادئ عند النجاح والحفظ والبيع، وصوت تحذيري خفيف عند الأخطاء أو بلوغ حد المخزون
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={soundsEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSoundsEnabledState(next);
+                    setSoundsEnabled(next);
+                    if (next) playSuccessSound();
+                  }}
+                  className="w-4 h-4 accent-emerald-600 shrink-0"
+                />
+              </label>
+              {soundsEnabled && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => playSuccessSound()}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] transition"
+                  >
+                    تجربة صوت هادئ (نجاح)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playWarningSound()}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 font-bold text-[11px] transition"
+                  >
+                    تجربة صوت تحذيري
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
