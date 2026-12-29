@@ -546,6 +546,9 @@ export interface UserTableColumnPrefs {
 export type NavSection =
   | 'dashboard'
   | 'pos'
+  | 'sale_return'
+  | 'purchase'
+  | 'purchase_return'
   | 'repairs'
   | 'installments'
   | 'inventory'

@@ -1,0 +1,614 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  ShoppingCart,
+  Trash2,
+  Plus,
+  Minus,
+  RotateCcw,
+  ShoppingBag,
+  CheckCircle2,
+  Wallet,
+  FileText,
+  Printer,
+  Package,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+import { CustomerSearchPicker } from '../components/CustomerSearchPicker';
+import { InvoicePrintModal } from '../components/InvoicePrintModal';
+import type { Product, PurchaseCartItem, Transaction } from '../types';
+import { formatEGP } from '../utils/format';
+
+export type TradePosMode = 'sale_return' | 'purchase' | 'purchase_return';
+
+interface TradeCartRow {
+  productId: string;
+  sku: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  maxQty?: number;
+}
+
+const MODE_META: Record<
+  TradePosMode,
+  {
+    title: string;
+    subtitle: string;
+    accentBg: string;
+    accentBtn: string;
+    partyLabel: string;
+    priceLabel: string;
+    submitLabel: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }
+> = {
+  sale_return: {
+    title: 'نقطة مرتجع البيع',
+    subtitle: 'استرجاع أصناف من عميل مع تحديث المخزون والخزينة وحساب العميل وطباعة/مشاركة فاتورة المرتجع',
+    accentBg: 'bg-rose-600',
+    accentBtn: 'bg-rose-600 hover:bg-rose-500',
+    partyLabel: 'العميل (اختياري للنقدي / مطلوب للآجل)',
+    priceLabel: 'سعر المرتجع',
+    submitLabel: 'حفظ مرتجع البيع وطباعة',
+    icon: RotateCcw,
+  },
+  purchase: {
+    title: 'نقطة فاتورة الشراء والتوريد',
+    subtitle: 'شراء بضاعة من مورد مع إضافة تلقائية للمخزون وتحديث متوسط التكلفة وحساب المورد والخزينة',
+    accentBg: 'bg-emerald-600',
+    accentBtn: 'bg-emerald-600 hover:bg-emerald-500',
+    partyLabel: 'المورد (اختياري للنقدي / مطلوب للآجل)',
+    priceLabel: 'سعر الشراء',
+    submitLabel: 'حفظ فاتورة الشراء وطباعة',
+    icon: ShoppingBag,
+  },
+  purchase_return: {
+    title: 'نقطة مرتجع الشراء للمورد',
+    subtitle: 'إرجاع بضاعة للمورد مع خصم تلقائي من المخزون واسترداد نقدي للخزينة أو خصم من رصيد المورد',
+    accentBg: 'bg-orange-600',
+    accentBtn: 'bg-orange-600 hover:bg-orange-500',
+    partyLabel: 'المورد (اختياري للنقدي / مطلوب للآجل)',
+    priceLabel: 'سعر التكلفة',
+    submitLabel: 'حفظ مرتجع الشراء وطباعة',
+    icon: RotateCcw,
+  },
+};
+
+export function TradePosPage({ mode }: { mode: TradePosMode }) {
+  const {
+    products,
+    customers,
+    transactions,
+    activeWallets,
+    completePurchaseInvoice,
+    recordSalesReturn,
+    recordPurchaseReturn,
+    pushToast,
+  } = useStore();
+
+  const meta = MODE_META[mode];
+  const HeaderIcon = meta.icon;
+
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('all');
+  const [cart, setCart] = useState<TradeCartRow[]>([]);
+  const [partyId, setPartyId] = useState('');
+  const [payMode, setPayMode] = useState<'cash' | 'credit' | 'partial'>('cash');
+  const [paidAmount, setPaidAmount] = useState(0);
+  const [discount, setDiscount] = useState(0);
+  const [walletName, setWalletName] = useState<string>(activeWallets[0] || 'خزينة المحل');
+  const [note, setNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [printTx, setPrintTx] = useState<Transaction | null>(null);
+
+  // Reset cart when switching between modes
+  useEffect(() => {
+    setCart([]);
+    setPartyId('');
+    setPayMode('cash');
+    setPaidAmount(0);
+    setDiscount(0);
+    setNote('');
+  }, [mode]);
+
+  useEffect(() => {
+    if (activeWallets.length > 0 && !activeWallets.includes(walletName)) {
+      setWalletName(activeWallets[0]);
+    }
+  }, [activeWallets, walletName]);
+
+  const categories = useMemo(
+    () => Array.from(new Set(products.filter((p) => !p.inactive).map((p) => p.category).filter(Boolean))),
+    [products]
+  );
+
+  const filteredProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products
+      .filter((p) => !p.inactive)
+      .filter((p) => catFilter === 'all' || p.category === catFilter)
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          (p.sku || '').toLowerCase().includes(q) ||
+          (p.barcode2 || '').toLowerCase().includes(q) ||
+          (p.category || '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 60);
+  }, [products, catFilter, search]);
+
+  const addToCart = (p: Product) => {
+    if (mode === 'purchase_return' && p.qty <= 0) {
+      pushToast(`الصنف "${p.name}" رصيده 0 في المخزن ولا يمكن إرجاعه للمورد`, 'warning');
+      return;
+    }
+    const defaultPrice = mode === 'sale_return' ? p.retailPrice : p.costPrice;
+    setCart((prev) => {
+      const idx = prev.findIndex((r) => r.productId === p.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        const cur = next[idx];
+        const newQty = cur.qty + 1;
+        if (mode === 'purchase_return' && newQty > p.qty) {
+          pushToast(`الكمية المتاحة في المخزن هي ${p.qty} فقط`, 'warning');
+          return prev;
+        }
+        next[idx] = { ...cur, qty: newQty };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          productId: p.id,
+          sku: p.sku,
+          name: p.name,
+          qty: 1,
+          unitPrice: defaultPrice || 0,
+          maxQty: mode === 'purchase_return' ? p.qty : undefined,
+        },
+      ];
+    });
+  };
+
+  const handleBarcodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const q = search.trim().toLowerCase();
+    if (!q) return;
+    const exact = products.find(
+      (p) =>
+        !p.inactive &&
+        ((p.sku || '').toLowerCase() === q || (p.barcode2 || '').toLowerCase() === q)
+    );
+    if (exact) {
+      addToCart(exact);
+      setSearch('');
+    } else if (filteredProducts.length === 1) {
+      addToCart(filteredProducts[0]);
+      setSearch('');
+    }
+  };
+
+  const subtotal = useMemo(() => cart.reduce((s, r) => s + r.qty * r.unitPrice, 0), [cart]);
+  const netTotal = Math.max(0, subtotal - (mode === 'purchase' ? discount : 0));
+
+  const handleSubmit = async () => {
+    if (submitting) return;
+    if (cart.length === 0) {
+      pushToast('السلة فارغة — أضف صنف واحد على الأقل أولاً', 'warning');
+      return;
+    }
+    if ((payMode === 'credit' || payMode === 'partial') && !partyId) {
+      pushToast(
+        mode === 'sale_return'
+          ? 'اختر العميل أولاً لخصم المرتجع من حسابه'
+          : 'اختر المورد أولاً للتعامل بالآجل أو السداد الجزئي',
+        'error'
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    const beforeTxId = transactions[0]?.id;
+    try {
+      const selectedParty = customers.find((c) => c.id === partyId);
+      if (mode === 'purchase') {
+        const items: PurchaseCartItem[] = cart.map((r) => {
+          const prod = products.find((p) => p.id === r.productId);
+          return {
+            productId: r.productId,
+            sku: r.sku,
+            name: r.name,
+            category: prod?.category || 'عام',
+            currentQty: prod?.qty ?? 0,
+            qty: r.qty,
+            unitCost: r.unitPrice,
+          };
+        });
+        const tx = await completePurchaseInvoice({
+          items,
+          discount,
+          supplierId: partyId || undefined,
+          supplierName: selectedParty?.name || 'مورد نقدي',
+          paidAmount: payMode === 'cash' ? netTotal : payMode === 'credit' ? 0 : paidAmount,
+          walletName,
+          note: note.trim(),
+        });
+        if (tx) setPrintTx(tx);
+      } else if (mode === 'sale_return') {
+        const refundMode: 'cash' | 'credit' = payMode === 'credit' ? 'credit' : 'cash';
+        for (const r of cart) {
+          await recordSalesReturn({
+            productId: r.productId,
+            qty: r.qty,
+            unitPrice: r.unitPrice,
+            customerId: partyId || undefined,
+            customerName: selectedParty?.name || 'عميل نقدي',
+            refundMode,
+            walletName,
+            note: note.trim(),
+          });
+        }
+        // Open latest created transaction for printing/sharing
+        setTimeout(() => {
+          const latest = transactions.find((t) => t.id !== beforeTxId && t.type === 'sale' && t.direction === 'out');
+          if (latest) setPrintTx(latest);
+        }, 350);
+      } else {
+        const refundMode: 'cash' | 'credit' = payMode === 'credit' ? 'credit' : 'cash';
+        for (const r of cart) {
+          await recordPurchaseReturn({
+            productId: r.productId,
+            qty: r.qty,
+            unitCost: r.unitPrice,
+            supplierId: partyId || undefined,
+            supplierName: selectedParty?.name || 'مورد نقدي',
+            refundMode,
+            walletName,
+            note: note.trim(),
+          });
+        }
+        setTimeout(() => {
+          const latest = transactions.find((t) => t.id !== beforeTxId && t.type === 'purchase' && t.direction === 'in');
+          if (latest) setPrintTx(latest);
+        }, 350);
+      }
+
+      setCart([]);
+      setDiscount(0);
+      setPaidAmount(0);
+      setNote('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Top Banner */}
+      <div className={`${meta.accentBg} text-white rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm`}>
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 rounded-xl bg-white/15">
+            <HeaderIcon className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-base font-black">{meta.title}</h1>
+            <p className="text-[11px] text-white/85 font-bold">{meta.subtitle}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-xs font-black bg-black/15 px-3 py-1.5 rounded-xl">
+          <ShoppingCart className="w-4 h-4" />
+          <span>{cart.reduce((s, r) => s + r.qty, 0)} قطعة</span>
+          <span className="opacity-60">•</span>
+          <span>{formatEGP(netTotal)}</span>
+        </div>
+      </div>
+
+      {/* Main POS 2-Column Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Right (7 cols): Product Search & Grid */}
+        <div className="lg:col-span-7 space-y-3 bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={handleBarcodeEnter}
+                placeholder="امسح الباركود أو ابحث باسم الصنف أو الكود واضغط Enter..."
+                className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none focus:border-cyan-500"
+              />
+            </div>
+            <select
+              value={catFilter}
+              onChange={(e) => setCatFilter(e.target.value)}
+              className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+            >
+              <option value="all">كل الأقسام</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[540px] overflow-y-auto pr-0.5">
+            {filteredProducts.length === 0 ? (
+              <div className="col-span-full py-12 text-center text-slate-400 text-xs font-bold">
+                لا توجد أصناف مطابقة للبحث
+              </div>
+            ) : (
+              filteredProducts.map((p) => {
+                const displayPrice = mode === 'sale_return' ? p.retailPrice : p.costPrice;
+                const inCart = cart.find((r) => r.productId === p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => addToCart(p)}
+                    className={`text-right p-3 rounded-xl border transition flex flex-col justify-between gap-2 ${
+                      inCart
+                        ? 'border-cyan-500 bg-cyan-50/70 dark:bg-cyan-950/30 ring-1 ring-cyan-500/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 hover:border-cyan-400'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-black text-slate-800 dark:text-slate-100 line-clamp-2">
+                        {p.name}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono mt-0.5">{p.sku}</div>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/60 dark:border-slate-800">
+                      <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+                        {formatEGP(displayPrice)}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                          p.qty > 0
+                            ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            : 'bg-rose-500/15 text-rose-600'
+                        }`}
+                      >
+                        مخزون: {p.qty}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Left (5 cols): Cart & Settlement */}
+        <div className="lg:col-span-5 space-y-3 bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
+          {/* Party Picker */}
+          <div>
+            <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
+              {meta.partyLabel}
+            </label>
+            <CustomerSearchPicker
+              customers={customers}
+              value={partyId}
+              onChange={(id) => setPartyId(id)}
+              placeholder={mode === 'sale_return' ? 'ابحث عن عميل...' : 'ابحث عن مورد...'}
+            />
+          </div>
+
+          {/* Cart Items */}
+          <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900/80 font-black flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+              <span className="inline-flex items-center gap-1.5">
+                <Package className="w-3.5 h-3.5 text-cyan-600" />
+                السلة ({cart.length} صنف)
+              </span>
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCart([])}
+                  className="text-[11px] text-rose-600 hover:underline font-bold"
+                >
+                  تفريغ السلة
+                </button>
+              )}
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-64 overflow-y-auto">
+              {cart.length === 0 ? (
+                <div className="py-8 text-center text-slate-400 font-bold">
+                  اضغط على أي صنف من القائمة لإضافته للسلة
+                </div>
+              ) : (
+                cart.map((row) => (
+                  <div key={row.productId} className="p-2.5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-slate-800 dark:text-slate-100 truncate">{row.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setCart((prev) => prev.filter((x) => x.productId !== row.productId))}
+                        className="text-rose-500 hover:text-rose-600 p-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCart((prev) =>
+                              prev.map((x) =>
+                                x.productId === row.productId ? { ...x, qty: Math.max(1, x.qty - 1) } : x
+                              )
+                            )
+                          }
+                          className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={row.maxQty}
+                          value={row.qty}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setCart((prev) =>
+                              prev.map((x) =>
+                                x.productId === row.productId
+                                  ? { ...x, qty: row.maxQty ? Math.min(row.maxQty, val) : val }
+                                  : x
+                              )
+                            );
+                          }}
+                          className="w-14 text-center py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-black"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCart((prev) =>
+                              prev.map((x) =>
+                                x.productId === row.productId
+                                  ? { ...x, qty: row.maxQty ? Math.min(row.maxQty, x.qty + 1) : x.qty + 1 }
+                                  : x
+                              )
+                            )
+                          }
+                          className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] text-slate-400">{meta.priceLabel}:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={row.unitPrice}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            setCart((prev) =>
+                              prev.map((x) => (x.productId === row.productId ? { ...x, unitPrice: val } : x))
+                            );
+                          }}
+                          className="w-20 text-center py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-black"
+                        />
+                      </div>
+
+                      <span className="font-black text-emerald-600 dark:text-emerald-400 min-w-[68px] text-left">
+                        {formatEGP(row.qty * row.unitPrice)}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Payment / Refund Mode + Wallet */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
+                طريقة السداد / التسوية
+              </label>
+              <select
+                value={payMode}
+                onChange={(e) => setPayMode(e.target.value as 'cash' | 'credit' | 'partial')}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                <option value="cash">
+                  {mode === 'purchase' ? 'نقدي من الخزينة' : mode === 'sale_return' ? 'رد نقدي من الخزينة' : 'استرداد نقدي للخزينة'}
+                </option>
+                <option value="credit">
+                  {mode === 'purchase' ? 'آجل على حساب المورد' : mode === 'sale_return' ? 'خصم من مديونية العميل' : 'خصم من حساب المورد'}
+                </option>
+                {mode === 'purchase' && <option value="partial">سداد جزئي</option>}
+              </select>
+            </div>
+            <div>
+              <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
+                <span className="inline-flex items-center gap-1">
+                  <Wallet className="w-3.5 h-3.5 text-cyan-600" /> الخزينة
+                </span>
+              </label>
+              <select
+                value={walletName}
+                onChange={(e) => setWalletName(e.target.value)}
+                disabled={payMode === 'credit'}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-50"
+              >
+                {activeWallets.map((w) => (
+                  <option key={w} value={w}>
+                    {w}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {mode === 'purchase' && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold text-slate-500 mb-1">خصم الفاتورة</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={discount}
+                  onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                />
+              </div>
+              {payMode === 'partial' && (
+                <div>
+                  <label className="block font-bold text-slate-500 mb-1">المدفوع الآن</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={netTotal}
+                    value={paidAmount}
+                    onChange={(e) => setPaidAmount(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="block font-bold text-slate-500 mb-1">ملاحظات (اختياري)</label>
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="مثال: رقم فاتورة المورد أو سبب المرتجع..."
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+            />
+          </div>
+
+          {/* Total & Submit */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between text-sm font-black">
+              <span>الإجمالي النهائي</span>
+              <span className="text-lg text-emerald-600 dark:text-emerald-400">{formatEGP(netTotal)}</span>
+            </div>
+            <button
+              type="button"
+              disabled={submitting || cart.length === 0}
+              onClick={handleSubmit}
+              className={`w-full py-3 rounded-xl ${meta.accentBtn} disabled:opacity-40 text-white font-black text-sm shadow flex items-center justify-center gap-2 transition`}
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{submitting ? 'جاري الحفظ...' : meta.submitLabel}</span>
+              <Printer className="w-4 h-4 opacity-80" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <InvoicePrintModal transaction={printTx} onClose={() => setPrintTx(null)} />
+    </div>
+  );
+}

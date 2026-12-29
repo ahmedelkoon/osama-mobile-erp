@@ -59,6 +59,9 @@ const NAV_ITEMS: {
 }[] = [
   { id: 'dashboard', label: 'الرئيسية', shortLabel: 'الرئيسية', classicLabel: 'الرئيسية', icon: LayoutDashboard, accent: 'text-blue-600 bg-blue-500/15' },
   { id: 'pos', label: 'نقطة البيع (POS)', shortLabel: 'نقطة البيع', classicLabel: 'بيع (POS)', icon: ShoppingCart, accent: 'text-emerald-600 bg-emerald-500/15' },
+  { id: 'sale_return', label: 'مرتجع البيع', shortLabel: 'مرتجع بيع', classicLabel: 'مرتجع بيع', icon: Receipt, accent: 'text-rose-600 bg-rose-500/15' },
+  { id: 'purchase', label: 'فاتورة الشراء', shortLabel: 'شراء', classicLabel: 'شراء', icon: Package, accent: 'text-teal-600 bg-teal-500/15' },
+  { id: 'purchase_return', label: 'مرتجع الشراء', shortLabel: 'مرتجع شراء', classicLabel: 'مرتجع شراء', icon: Receipt, accent: 'text-orange-600 bg-orange-500/15' },
   { id: 'repairs', label: 'مركز الصيانة', shortLabel: 'الصيانة', classicLabel: 'الصيانة', icon: Wrench, accent: 'text-sky-600 bg-sky-500/15' },
   { id: 'transfers', label: 'التحويلات والخزينة', shortLabel: 'الخزينة', classicLabel: 'الخزينة', icon: ArrowLeftRight, accent: 'text-emerald-600 bg-emerald-500/15' },
   { id: 'installments', label: 'الأقساط والعقود', shortLabel: 'الأقساط', classicLabel: 'الأقساط', icon: CalendarClock, accent: 'text-violet-600 bg-violet-500/15' },

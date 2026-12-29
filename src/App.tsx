@@ -15,6 +15,7 @@ import { SalesAndTreasuryPage, type SalesSubTab } from './pages/SalesAndTreasury
 import { CustomersAndStaffPage } from './pages/CustomersAndStaffPage';
 import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
 import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
+import { TradePosPage } from './pages/TradePosPage';
 import type { NavSection, UiMode } from './types';
 
 function isPublicStoreRoute(): boolean {
@@ -259,7 +260,12 @@ function AppShell() {
       (isOwner ||
         allowedTabs.includes('transfers') ||
         allowedTabs.includes('sales') ||
-        allowedTabs.includes('customers')));
+        allowedTabs.includes('customers'))) ||
+    ((t === 'sale_return' || t === 'purchase' || t === 'purchase_return') &&
+      (isOwner ||
+        allowedTabs.includes('sales') ||
+        allowedTabs.includes('pos') ||
+        allowedTabs.includes('inventory')));
 
   useEffect(() => {
     if (user && !canAccessTab(active)) {
@@ -379,6 +385,12 @@ function AppShell() {
         return <SalesAndTreasuryPage mode="sales" initialSubTab={salesSubTab} />;
       case 'transfers':
         return <SalesAndTreasuryPage mode="transfers" />;
+      case 'sale_return':
+        return <TradePosPage mode="sale_return" />;
+      case 'purchase':
+        return <TradePosPage mode="purchase" />;
+      case 'purchase_return':
+        return <TradePosPage mode="purchase_return" />;
       case 'voucher':
         return <VoucherPage initialDirection={voucherDir} />;
       case 'customers':

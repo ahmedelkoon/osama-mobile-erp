@@ -71,6 +71,9 @@ export interface ToastItem {
 export const ALL_NAV_TABS: NavSection[] = [
   'dashboard',
   'pos',
+  'sale_return',
+  'purchase',
+  'purchase_return',
   'repairs',
   'installments',
   'inventory',
