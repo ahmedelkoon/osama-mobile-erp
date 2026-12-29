@@ -694,6 +694,52 @@ export function PosPage({
     setCartMoreOpen(false);
   };
 
+  const tryBrowseSale = (targetIndex: number) => {
+    if (cart.length > 0 && !editingSale) {
+      pushToast(
+        'لا يمكن استعراض الفواتير السابقة وهناك فاتورة معلّقة في السلة! احفظ الفاتورة أولاً (F12) أو احذفها.',
+        'warning'
+      );
+      return;
+    }
+    if (targetIndex < 0 || targetIndex >= browsableSales.length) return;
+    setViewedSaleIndex(targetIndex);
+  };
+
+  const handleDeleteCurrentInvoice = async () => {
+    if (viewedSale) {
+      if (viewedSale.status === 'returned') {
+        pushToast('هذه الفاتورة ملغاة/مرتجعة بالفعل', 'info');
+        return;
+      }
+      if (
+        !window.confirm(
+          `تنبيه: هل أنت متأكد من حذف/إلغاء الفاتورة رقم ${viewedSale.invoiceNo} بالكامل؟ سيتم إرجاع الأصناف للمخزون وعكس أثر الخزينة والعميل.`
+        )
+      ) {
+        return;
+      }
+      await returnSale(viewedSale);
+      setViewedSaleIndex(null);
+      return;
+    }
+    if (cart.length === 0 && !editingSale) {
+      pushToast('لا توجد فاتورة مفتوحة لحذفها', 'info');
+      return;
+    }
+    if (
+      !window.confirm(
+        editingSale
+          ? `هل أنت متأكد من إلغاء تعديل الفاتورة ${editingSale.invoiceNo} وتفريغ السلة؟`
+          : 'هل أنت متأكد من حذف الفاتورة الحالية وتفريغ السلة بالكامل؟'
+      )
+    ) {
+      return;
+    }
+    resetInvoice();
+    pushToast('تم حذف الفاتورة وتفريغ السلة بالكامل', 'info');
+  };
+
   const startEditingSale = (sale: Sale) => {
     if (sale.status === 'returned') {
       pushToast('لا يمكن تعديل فاتورة مرتجعة — يمكنك إصدار فاتورة جديدة', 'warning');
@@ -1041,6 +1087,44 @@ export function PosPage({
       const targetRowKey =
         selectedRowId || (cart.length > 0 ? cart[cart.length - 1].rowId || cart[cart.length - 1].productId : '');
 
+      if (e.key === 'Escape') {
+        if (posPickerOpen) {
+          e.preventDefault();
+          setPosPickerOpen(false);
+        } else if (cashDialogOpen) {
+          e.preventDefault();
+          setCashDialogOpen(false);
+        } else if (inspectorProductId) {
+          e.preventDefault();
+          setInspectorProductId(null);
+        } else if (quickCustOpen) {
+          e.preventDefault();
+          setQuickCustOpen(false);
+        } else if (quickStatementOpen) {
+          e.preventDefault();
+          setQuickStatementOpen(false);
+        } else if (invoiceSearchOpen) {
+          e.preventDefault();
+          setInvoiceSearchOpen(false);
+        } else if (printedSale) {
+          e.preventDefault();
+          setPrintedSale(null);
+        } else if (cartMoreOpen) {
+          e.preventDefault();
+          setCartMoreOpen(false);
+        } else if (queryText.trim()) {
+          e.preventDefault();
+          setQueryText('');
+        } else if (viewedSaleIndex !== null) {
+          e.preventDefault();
+          setViewedSaleIndex(null);
+        } else if (cart.length > 0) {
+          e.preventDefault();
+          pushToast('توجد فاتورة غير محفوظة — اضغط F12 للحفظ أو زر «حذف الفاتورة» للإلغاء', 'warning');
+        }
+        return;
+      }
+
       if (e.key === 'F4') {
         e.preventDefault();
         if (viewedSale) setPrintedSale(viewedSale);
@@ -1115,6 +1199,16 @@ export function PosPage({
     walletName,
     canEditSalePrice,
     localBehavior,
+    posPickerOpen,
+    cashDialogOpen,
+    inspectorProductId,
+    quickCustOpen,
+    quickStatementOpen,
+    invoiceSearchOpen,
+    printedSale,
+    cartMoreOpen,
+    queryText,
+    viewedSaleIndex,
   ]);
 
   const inspectorProduct = inspectorProductId
@@ -2062,7 +2156,7 @@ export function PosPage({
                   <button
                     type="button"
                     disabled={browsableSales.length === 0}
-                    onClick={() => setViewedSaleIndex(browsableSales.length - 1)}
+                    onClick={() => tryBrowseSale(browsableSales.length - 1)}
                     className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
                     title="أول فاتورة"
                   >
@@ -2072,8 +2166,8 @@ export function PosPage({
                     type="button"
                     disabled={browsableSales.length === 0}
                     onClick={() =>
-                      setViewedSaleIndex((prev) =>
-                        prev === null ? 0 : Math.min(browsableSales.length - 1, prev + 1)
+                      tryBrowseSale(
+                        viewedSaleIndex === null ? 0 : Math.min(browsableSales.length - 1, viewedSaleIndex + 1)
                       )
                     }
                     className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
@@ -2084,7 +2178,7 @@ export function PosPage({
                   <button
                     type="button"
                     disabled={viewedSaleIndex === null || viewedSaleIndex <= 0}
-                    onClick={() => setViewedSaleIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : 0))}
+                    onClick={() => tryBrowseSale(viewedSaleIndex !== null && viewedSaleIndex > 0 ? viewedSaleIndex - 1 : 0)}
                     className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
                     title="الفاتورة التالية"
                   >
@@ -2093,7 +2187,7 @@ export function PosPage({
                   <button
                     type="button"
                     disabled={browsableSales.length === 0}
-                    onClick={() => setViewedSaleIndex(0)}
+                    onClick={() => tryBrowseSale(0)}
                     className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
                     title="آخر فاتورة مباعة"
                   >
@@ -2109,19 +2203,17 @@ export function PosPage({
                   </button>
                 </div>
 
-                {/* Big Golden Save | New F12 Button */}
+                {/* Compact Save | New F12 Button */}
                 {editingSale ? (
                   <div className="space-y-1.5">
                     <button
                       type="button"
                       disabled={submitting || cart.length === 0}
                       onClick={() => handleCheckout('completed', { autoPrint: true })}
-                      className="w-full py-3.5 px-2 rounded-md bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-black text-sm border-2 border-amber-600 shadow-sm flex flex-col items-center justify-center gap-0.5 transition"
+                      className="w-full py-2.5 px-2 rounded-md bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-black text-xs border border-amber-600 shadow-sm flex items-center justify-center gap-1.5 transition"
                     >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Pencil className="w-4 h-4" /> حفظ التعديل
-                      </span>
-                      <span className="text-[10px] font-bold opacity-80">طباعة وتحديث المخزون</span>
+                      <Pencil className="w-4 h-4" />
+                      <span>حفظ التعديل</span>
                     </button>
                     <button
                       type="button"
@@ -2136,16 +2228,16 @@ export function PosPage({
                     type="button"
                     disabled={submitting || cart.length === 0}
                     onClick={() => handleCheckout('completed', { autoPrint: true })}
-                    className="w-full py-4 px-2 rounded-md bg-[#f0c430] hover:bg-[#e5b51c] disabled:opacity-50 text-slate-950 font-black text-sm border-2 border-[#d4a514] shadow-sm flex flex-col items-center justify-center gap-0.5 transition"
+                    className="w-full py-2.5 px-2 rounded-md bg-[#f0c430] hover:bg-[#e5b51c] disabled:opacity-50 text-slate-950 font-black text-xs border border-[#d4a514] shadow-sm flex flex-col items-center justify-center gap-0.5 transition"
                   >
-                    <span className="inline-flex items-center gap-1.5 text-base">
-                      <Check className="w-5 h-5 stroke-[3]" /> حفظ | جديد
+                    <span className="inline-flex items-center gap-1 text-sm">
+                      <Check className="w-4 h-4 stroke-[3]" /> حفظ | جديد
                     </span>
-                    <span className="text-[10px] font-extrabold text-slate-800">F12 • طباعة وفاتورة جديدة</span>
+                    <span className="text-[10px] font-bold text-slate-800">F12 • طباعة وتفريغ</span>
                   </button>
                 )}
 
-                {/* Big Payment / Change Dialog F11 Button */}
+                {/* Compact Payment / Change Dialog F11 Button */}
                 <button
                   type="button"
                   disabled={cart.length === 0}
@@ -2153,10 +2245,22 @@ export function PosPage({
                     setCashTendered(String(total));
                     setCashDialogOpen(true);
                   }}
-                  className="w-full py-3 px-2 rounded-md bg-[#fde68a] hover:bg-[#fcd34d] disabled:opacity-50 text-slate-900 font-black text-xs border border-amber-400 flex items-center justify-center gap-1.5 transition"
+                  className="w-full py-2 px-2 rounded-md bg-[#fde68a] hover:bg-[#fcd34d] disabled:opacity-50 text-slate-900 font-black text-[11px] border border-amber-400 flex items-center justify-center gap-1.5 transition"
                 >
-                  <CreditCard className="w-4 h-4" />
+                  <CreditCard className="w-3.5 h-3.5" />
                   <span>سداد وحاسبة الباقي (F11)</span>
+                </button>
+
+                {/* Delete Entire Invoice Button */}
+                <button
+                  type="button"
+                  disabled={submitting || (cart.length === 0 && !editingSale && !viewedSale)}
+                  onClick={() => void handleDeleteCurrentInvoice()}
+                  className="w-full py-2 px-2 rounded-md bg-rose-500/15 hover:bg-rose-600 hover:text-white disabled:opacity-40 text-rose-700 dark:text-rose-400 font-black text-[11px] border border-rose-400/60 flex items-center justify-center gap-1.5 transition"
+                  title="حذف / إلغاء الفاتورة بالكامل (مع تأكيد)"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف الفاتورة</span>
                 </button>
               </div>
 
@@ -2325,37 +2429,37 @@ export function PosPage({
                     </div>
                   </div>
 
-                  {/* Row 2: Account (Customer), Note, and Quick Payment Buttons */}
-                  <div className="grid grid-cols-12 gap-1.5 items-center text-xs">
-                    {/* Customer Selector (Credit-Only Mandatory + Clear ×) */}
-                    <div className="col-span-12 md:col-span-5 flex items-center gap-1">
-                      <span className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0">
-                        الحساب{isCreditSaleMode ? <span className="text-rose-600">*</span> : ''}:
+                  {/* Row 2: Compact Distinct Strip — Customer + Invoice # + Date/Time + Wallets side by side */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    {/* Customer Selector (Indigo tinted) */}
+                    <div className="flex items-center gap-1 bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 rounded-lg px-2 py-1 flex-1 min-w-[220px]">
+                      <span className="text-[11px] font-black text-indigo-700 dark:text-indigo-300 shrink-0">
+                        العميل{isCreditSaleMode ? <span className="text-rose-600">*</span> : ''}:
                       </span>
                       <CustomerSearchPicker
                         customers={customers.filter((c) => !c.inactive)}
-                        value={customerId}
-                        onChange={(id) => handleSelectCustomer(id)}
+                        value={viewedSale ? viewedSale.customerId || '' : customerId}
+                        onChange={(id) => !viewedSale && handleSelectCustomer(id)}
                         placeholder="ابحث عن عميل..."
-                        requiredHighlight={isCreditSaleMode && !customerId}
+                        requiredHighlight={!viewedSale && isCreditSaleMode && !customerId}
                         hideBalances={hideCustomerBalances}
                         compact={true}
                       />
-                      {selectedCustomer && (
+                      {selectedCustomer && !viewedSale && (
                         <button
                           type="button"
                           onClick={() => setQuickStatementOpen(true)}
-                          className="h-8 px-2 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-bold text-[10px] shrink-0"
+                          className="h-7 px-2 rounded bg-indigo-600 text-white font-bold text-[10px] shrink-0"
                           title="كشف حساب سريع"
                         >
                           كشف
                         </button>
                       )}
-                      {canAddCustomers && (
+                      {canAddCustomers && !viewedSale && (
                         <button
                           type="button"
                           onClick={() => setQuickCustOpen(true)}
-                          className="h-8 px-2 rounded bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 font-black shrink-0"
+                          className="h-7 px-1.5 rounded bg-emerald-600 text-white font-black shrink-0"
                           title="إضافة عميل جديد"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
@@ -2363,33 +2467,47 @@ export function PosPage({
                       )}
                     </div>
 
-                    {/* Note Input */}
-                    <div className="col-span-12 md:col-span-3">
-                      <input
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder="ملاحظات الفاتورة..."
-                        className="w-full h-8 px-2.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold outline-none focus:border-emerald-600"
-                      />
+                    {/* Invoice Number Badge (Emerald tinted) */}
+                    <div className="h-9 px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800/60 flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">رقم:</span>
+                      <span className="font-mono font-black text-[11px] text-emerald-900 dark:text-emerald-100">
+                        {viewedSale
+                          ? viewedSale.invoiceNo
+                          : editingSale
+                          ? editingSale.invoiceNo
+                          : 'جديدة'}
+                      </span>
                     </div>
 
-                    {/* Quick Payment Method Strip (Dynamic from General Settings + Sky Blue for Credit) */}
-                    <div className="col-span-12 md:col-span-4 flex flex-wrap gap-1">
+                    {/* Date & Time Badge (Sky tinted) */}
+                    <div className="h-9 px-2.5 rounded-lg bg-sky-50 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-800/60 flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">التاريخ:</span>
+                      <span className="font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100">
+                        {viewedSale
+                          ? formatDateTimeAr(viewedSale.createdAt)
+                          : `${todayFormatted} • ${timeFormatted}`}
+                      </span>
+                    </div>
+
+                    {/* Wallets / Payment Buttons (Amber/Neutral tinted) */}
+                    <div className="flex flex-wrap items-center gap-1 bg-slate-100/90 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 rounded-lg p-1 shrink-0">
                       {paymentOptions.map((b) => {
-                        const isSel =
-                          paymentMethod === b.method ||
-                          (paymentMethod === 'كاش' && b.wallet === walletName && b.method !== 'آجل');
+                        const isSel = viewedSale
+                          ? viewedSale.paymentMethod === b.method || viewedSale.walletName === b.wallet
+                          : paymentMethod === b.method ||
+                            (paymentMethod === 'كاش' && b.wallet === walletName && b.method !== 'آجل');
                         return (
                           <button
                             key={b.method}
                             type="button"
+                            disabled={Boolean(viewedSale)}
                             onClick={() => quickPickPayment(b.method, b.wallet)}
-                            className={`h-8 px-2 rounded text-[11px] font-extrabold border transition truncate ${
+                            className={`h-7 px-2 rounded-md text-[10px] font-extrabold border transition truncate disabled:opacity-80 ${
                               isSel
                                 ? b.method === 'آجل'
                                   ? 'bg-[#0ea5e9] text-white border-[#0284c7] shadow-sm'
                                   : 'bg-[#16a34a] text-white border-[#15803d] shadow-sm'
-                                : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100'
+                                : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100'
                             }`}
                           >
                             {b.label}
@@ -2397,6 +2515,15 @@ export function PosPage({
                         );
                       })}
                     </div>
+
+                    {/* Note Input */}
+                    <input
+                      value={viewedSale ? viewedSale.note || '' : note}
+                      disabled={Boolean(viewedSale)}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="ملاحظات الفاتورة..."
+                      className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold outline-none focus:border-emerald-600 min-w-[150px] flex-1 max-w-[240px]"
+                    />
                   </div>
 
                   {/* Credit Warning or Customer Balance Strip */}
@@ -2466,7 +2593,52 @@ export function PosPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {cart.length === 0 ? (
+                      {viewedSale && cart.length === 0 ? (
+                        (viewedSale.items || []).length > 0 ? (
+                          (viewedSale.items || []).map((it, idx) => (
+                            <tr
+                              key={`view-${viewedSale.id}-${idx}`}
+                              className={idx % 2 === 1 ? 'bg-amber-50/60 dark:bg-amber-950/20' : 'bg-amber-50/30 dark:bg-amber-950/10'}
+                            >
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono text-slate-500">
+                                {idx + 1}
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 font-mono font-bold">
+                                {it.sku || '-'}
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 font-black">
+                                {it.name}
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center">
+                                قطعة
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono">
+                                -
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono font-black">
+                                {it.qty}
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono">
+                                {formatEGP(it.unitPrice)}
+                              </td>
+                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono font-black text-emerald-700 dark:text-emerald-400">
+                                {formatEGP(it.unitPrice * it.qty)}
+                              </td>
+                              {canViewCosts && showProfit && (
+                                <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono font-bold text-emerald-600">
+                                  {formatEGP((it.unitPrice - it.costPrice) * it.qty)}
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        ) : (
+                          <tr>
+                            <td colSpan={canViewCosts && showProfit ? 9 : 8} className="p-6 text-center font-bold text-amber-700 dark:text-amber-300">
+                              {viewedSale.itemsSummary} — الإجمالي: {formatEGP(viewedSale.total)}
+                            </td>
+                          </tr>
+                        )
+                      ) : cart.length === 0 ? (
                         <tr>
                           <td
                             colSpan={canViewCosts && showProfit ? 9 : 8}

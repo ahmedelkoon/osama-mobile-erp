@@ -122,12 +122,35 @@ export function Layout({
     authNotice,
     clearAuthNotice,
     signOut,
+    pushToast,
     products,
     repairs,
     customers,
     settings,
     toasts,
   } = useStore();
+
+  const safeSignOut = () => {
+    try {
+      const draftKey = workspaceOwnerId ? `osama_pos_open_draft_v1_${workspaceOwnerId}` : '';
+      if (draftKey) {
+        const raw = localStorage.getItem(draftKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { cart?: unknown[]; note?: string };
+          if (Array.isArray(parsed.cart) && parsed.cart.length > 0) {
+            pushToast(
+              'لا يمكن تسجيل الخروج وهناك فاتورة مفتوحة غير محفوظة في نقطة البيع! احفظ الفاتورة أو احذفها أولاً.',
+              'warning'
+            );
+            return;
+          }
+        }
+      }
+    } catch {
+      // ignore parse errors
+    }
+    void signOut();
+  };
 
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [now, setNow] = useState(() => new Date());
@@ -337,7 +360,7 @@ export function Layout({
 
               <button
                 type="button"
-                onClick={signOut}
+                onClick={safeSignOut}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-extrabold transition"
                 title={`تسجيل الخروج (${displayName})`}
               >
@@ -733,7 +756,7 @@ export function Layout({
 
             <button
               type="button"
-              onClick={signOut}
+              onClick={safeSignOut}
               className="flex flex-col items-center justify-center min-w-[68px] px-2.5 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition shrink-0"
               title="تسجيل الخروج"
             >
@@ -970,7 +993,7 @@ export function Layout({
                   <button
                     onClick={() => {
                       setMobileMoreOpen(false);
-                      signOut();
+                      safeSignOut();
                     }}
                     className="px-3 py-2 rounded-xl bg-rose-500/15 text-rose-500 text-xs font-bold flex items-center gap-1 shrink-0"
                   >
