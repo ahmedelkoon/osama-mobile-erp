@@ -818,41 +818,84 @@ export function UserPermissionsModal({
             risky.push('صلاحيات حذف');
           }
           if (isNonMgr && form.maxDiscountPercent >= 50) risky.push(`خصم مرتفع (${form.maxDiscountPercent}%)`);
-          const roleAr =
+
+          const defaultTabs = DEFAULT_ROLE_TABS[form.role] || [];
+          const defaultPerms = DEFAULT_PERMS_BY_ROLE(form.role);
+          const tabsChanged =
+            form.allowedTabs.length !== defaultTabs.length ||
+            form.allowedTabs.some((t) => !defaultTabs.includes(t));
+          const keyPermsChanged = (
+            [
+              'sales_delete',
+              'goods_delete',
+              'accounts_delete',
+              'allowSellBelowCost',
+              'allowSellUnavailableQty',
+              'viewSalesInvoicesProfit',
+            ] as const
+          ).some((k) => Boolean(form.perms[k]) !== Boolean(defaultPerms[k]));
+          const isCustomRole = tabsChanged || keyPermsChanged || (isNonMgr && (form.canManageProgram || form.canViewCosts || form.canBackup));
+
+          const navLabels: Record<string, string> = {
+            dashboard: 'الرئيسية',
+            pos: 'نقطة البيع',
+            sale_return: 'مرتجع البيع',
+            purchase: 'المشتريات',
+            purchase_return: 'مرتجع الشراء',
+            repairs: 'الصيانة',
+            transfers: 'الخزينة والتحويلات',
+            installments: 'الأقساط',
+            inventory: 'المخزون',
+            sales: 'الفواتير',
+            customers: 'العملاء',
+            storefront: 'المتجر',
+            staff: 'الموظفين',
+            reports: 'التقارير',
+            settings: 'الإعدادات',
+            voucher: 'السندات',
+          };
+          const tabNames = form.allowedTabs
+            .map((t) => navLabels[t] || t)
+            .slice(0, 6)
+            .join('، ');
+          const moreTabsCount = Math.max(0, form.allowedTabs.length - 6);
+          const walletsText =
+            form.allowedWallets.length > 0 ? form.allowedWallets.join('، ') : 'كل الخزائن المفعّلة';
+          const discountText =
             form.role === 'manager'
-              ? 'مشرف/مدير'
-              : form.role === 'cashier'
-              ? 'كاشير'
-              : form.role === 'technician'
-              ? 'فني صيانة'
-              : 'مشاهد';
+              ? 'مفتوح للمدير'
+              : form.maxDiscountPercent > 0
+              ? `حتى ${form.maxDiscountPercent}%`
+              : 'حسب سقف المحل الافتراضي';
+          const cannotList: string[] = [];
+          if (!form.allowedTabs.includes('settings')) cannotList.push('فتح الإعدادات');
+          if (!form.canViewCosts) cannotList.push('رؤية التكلفة');
+          if (!form.perms.sales_delete) cannotList.push('حذف الفواتير');
+
           return (
-            <div className={`px-4 sm:px-5 py-2 border-b text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+            <div className={`px-4 sm:px-5 py-2.5 border-b text-[11px] space-y-1.5 ${
               risky.length > 0
                 ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/60 text-rose-900 dark:text-rose-200'
                 : 'bg-sky-50/70 dark:bg-slate-900/80 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
             }`}>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-bold">
-                <span className="font-black">ملخص فعلي ({roleAr}):</span>
-                <span>{form.allowedTabs.length} شاشة</span>
-                <span>•</span>
-                <span>{form.allowedWallets.length > 0 ? `${form.allowedWallets.length} خزينة` : 'كل الخزائن المفعّلة'}</span>
-                <span>•</span>
-                <span>
-                  حد الخصم:{' '}
-                  {form.role === 'manager'
-                    ? 'مفتوح للمدير'
-                    : form.maxDiscountPercent > 0
-                    ? `${form.maxDiscountPercent}% (أو سقف المحل أيهما أقل)`
-                    : 'سقف المحل الافتراضي'}
-                </span>
+              <div className="font-bold leading-relaxed">
+                <span className="font-black">ملخص الصلاحيات: </span>
+                يستطيع هذا المستخدم فتح ({tabNames || 'لا توجد شاشات'}{moreTabsCount > 0 ? ` و${moreTabsCount} أخرى` : ''})، واستخدام ({walletsText})، والخصم {discountText}
+                {cannotList.length > 0 ? `، ولا يستطيع ${cannotList.join(' أو ')}.` : '.'}
               </div>
-              {risky.length > 0 && (
-                <div className="inline-flex items-center gap-1.5 font-black text-rose-700 dark:text-rose-300">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>تنبيه صلاحيات خطرة: {risky.join('، ')}</span>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {isCustomRole && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-400/50 font-black text-[10px]">
+                    هذا المستخدم لديه صلاحيات مخصصة تختلف عن قالب الدور
+                  </span>
+                )}
+                {risky.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5 font-black text-rose-700 dark:text-rose-300">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>تنبيه صلاحيات خطرة: {risky.join('، ')}</span>
+                  </span>
+                )}
+              </div>
             </div>
           );
         })()}
