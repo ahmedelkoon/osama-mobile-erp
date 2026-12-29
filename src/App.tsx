@@ -363,7 +363,13 @@ function AppShell() {
   const renderTabContent = (tab: NavSection) => {
     switch (tab) {
       case 'dashboard':
-        return <DashboardPage onNavigate={navigate} onOpenSalesTab={openSalesTab} />;
+        return (
+          <DashboardPage
+            onNavigate={navigate}
+            onOpenSalesTab={openSalesTab}
+            onOpenVoucher={openVoucher}
+          />
+        );
       case 'pos':
         return (
           <PosPage

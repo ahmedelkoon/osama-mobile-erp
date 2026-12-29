@@ -2,14 +2,23 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
+  BarChart3,
   CalendarClock,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Package,
   Plus,
+  Receipt,
+  RotateCcw,
+  Settings,
+  ShoppingBag,
   ShoppingCart,
   Store,
   TrendingUp,
+  UserCog,
   Users,
   Wallet,
   Wrench,
@@ -33,12 +42,15 @@ import type { SalesSubTab } from './SalesAndTreasuryPage';
 export function DashboardPage({
   onNavigate,
   onOpenSalesTab,
+  onOpenVoucher,
 }: {
   onNavigate: (s: NavSection) => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
+  onOpenVoucher?: (dir: 'in' | 'out') => void;
 }) {
-  const { products, sales, repairs, customers, transactions, installments } = useStore();
+  const { products, sales, repairs, customers, transactions, installments, isOwner, allowedTabs } = useStore();
   const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'all'>('month');
+  const [showCharts, setShowCharts] = useState(false);
 
   const filteredSales = useMemo(() => {
     const now = Date.now();
@@ -133,8 +145,78 @@ export function DashboardPage({
     return map.length ? map : [{ name: 'المخزون', value: 1, color: '#06b6d4' }];
   }, [products]);
 
+  const canSee = (tab: NavSection) =>
+    isOwner ||
+    allowedTabs.includes(tab) ||
+    (tab === 'voucher' && (allowedTabs.includes('transfers') || allowedTabs.includes('sales') || allowedTabs.includes('customers'))) ||
+    ((tab === 'sale_return' || tab === 'purchase' || tab === 'purchase_return') &&
+      (allowedTabs.includes('sales') || allowedTabs.includes('pos') || allowedTabs.includes('inventory')));
+
+  const sahlCardsAll: {
+    key: string;
+    title: string;
+    subtitle: string;
+    icon: React.ComponentType<{ className?: string }>;
+    gradient: string;
+    tab: NavSection;
+    onClick: () => void;
+  }[] = [
+    { key: 'pos', title: 'نقطة البيع (POS)', subtitle: 'فاتورة بيع سريعة', icon: ShoppingCart, gradient: 'from-emerald-600 to-emerald-500 shadow-emerald-500/25', tab: 'pos', onClick: () => onNavigate('pos') },
+    { key: 'sale_return', title: 'مرتجع البيع', subtitle: 'استرجاع من عميل', icon: RotateCcw, gradient: 'from-rose-600 to-pink-500 shadow-rose-500/25', tab: 'sale_return', onClick: () => onNavigate('sale_return') },
+    { key: 'purchase', title: 'فاتورة الشراء', subtitle: 'توريد بضاعة ومخزون', icon: ShoppingBag, gradient: 'from-teal-600 to-cyan-600 shadow-teal-500/25', tab: 'purchase', onClick: () => onNavigate('purchase') },
+    { key: 'purchase_return', title: 'مرتجع الشراء', subtitle: 'إرجاع بضاعة لمورد', icon: RotateCcw, gradient: 'from-orange-600 to-amber-500 shadow-orange-500/25', tab: 'purchase_return', onClick: () => onNavigate('purchase_return') },
+    { key: 'voucher_in', title: 'سند قبض', subtitle: 'تحصيل نقدي للخزينة', icon: ArrowDownLeft, gradient: 'from-green-600 to-lime-600 shadow-green-500/25', tab: 'voucher', onClick: () => (onOpenVoucher ? onOpenVoucher('in') : onNavigate('voucher')) },
+    { key: 'voucher_out', title: 'سند صرف', subtitle: 'سداد مورد أو مصروف', icon: ArrowUpRight, gradient: 'from-red-600 to-rose-500 shadow-red-500/25', tab: 'voucher', onClick: () => (onOpenVoucher ? onOpenVoucher('out') : onNavigate('voucher')) },
+    { key: 'sales', title: 'كل الفواتير والحركات', subtitle: 'متابعة وبحث متقدم', icon: Receipt, gradient: 'from-indigo-600 to-blue-600 shadow-indigo-500/25', tab: 'sales', onClick: () => onNavigate('sales') },
+    { key: 'inventory', title: 'المخزون والبضاعة', subtitle: `${products.length} صنف بالمخزن`, icon: Package, gradient: 'from-amber-600 to-yellow-500 shadow-amber-500/25', tab: 'inventory', onClick: () => onNavigate('inventory') },
+    { key: 'customers', title: 'العملاء والموردين', subtitle: `${customers.length} حساب`, icon: Users, gradient: 'from-blue-600 to-sky-500 shadow-blue-500/25', tab: 'customers', onClick: () => onNavigate('customers') },
+    { key: 'repairs', title: 'مركز الصيانة', subtitle: `${repairsReady} جهاز جاهز`, icon: Wrench, gradient: 'from-sky-600 to-cyan-500 shadow-sky-500/25', tab: 'repairs', onClick: () => onNavigate('repairs') },
+    { key: 'transfers', title: 'الخزينة والتحويلات', subtitle: 'أرصدة الخزائن والمحافظ', icon: ArrowLeftRight, gradient: 'from-cyan-700 to-teal-600 shadow-cyan-500/25', tab: 'transfers', onClick: () => onNavigate('transfers') },
+    { key: 'installments', title: 'الأقساط والعقود', subtitle: 'متابعة وتحصيل الأقساط', icon: CalendarClock, gradient: 'from-violet-600 to-purple-500 shadow-violet-500/25', tab: 'installments', onClick: () => onNavigate('installments') },
+    { key: 'storefront', title: 'المتجر أونلاين', subtitle: 'إدارة الستور العام', icon: Store, gradient: 'from-fuchsia-600 to-pink-600 shadow-fuchsia-500/25', tab: 'storefront', onClick: () => onNavigate('storefront') },
+    { key: 'staff', title: 'الموظفين والعمولات', subtitle: 'الرواتب والصلاحيات', icon: UserCog, gradient: 'from-purple-700 to-indigo-600 shadow-purple-500/25', tab: 'staff', onClick: () => onNavigate('staff') },
+    { key: 'reports', title: 'التقارير والتحليلات', subtitle: 'الورديات والديون والراكد', icon: BarChart3, gradient: 'from-slate-700 to-cyan-700 shadow-slate-500/25', tab: 'reports', onClick: () => onNavigate('reports') },
+    { key: 'settings', title: 'الإعدادات والسياسات', subtitle: 'الخزائن والطباعة والنسخ', icon: Settings, gradient: 'from-slate-800 to-slate-600 shadow-slate-600/25', tab: 'settings', onClick: () => onNavigate('settings') },
+  ];
+  const sahlCards = sahlCardsAll.filter((c) => canSee(c.tab));
+
   return (
     <div className="space-y-4 lg:space-y-6">
+      {/* ================= SAHL-STYLE COLORFUL LAUNCHER CARDS ================= */}
+      <div className="bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-black text-slate-800 dark:text-white">
+            الاختصارات السريعة للنظام
+          </h2>
+          <span className="text-[11px] font-bold text-slate-400">
+            اضغط على أي كارت للانتقال المباشر
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-4 gap-2.5">
+          {sahlCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <button
+                key={card.key}
+                type="button"
+                onClick={card.onClick}
+                className={`group relative overflow-hidden p-3.5 rounded-2xl bg-gradient-to-l ${card.gradient} text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.98] transition-all text-right flex items-center gap-3`}
+              >
+                <div className="w-11 h-11 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0 group-hover:scale-105 transition">
+                  <Icon className="w-5 h-5 text-white" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black leading-tight truncate">{card.title}</div>
+                  <div className="text-[10px] sm:text-[11px] text-white/85 font-semibold truncate mt-0.5">
+                    {card.subtitle}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* ================= MOBILE QUICK-ACTION LAUNCHER (< md) ================= */}
       <div className="md:hidden space-y-3">
         {/* Compact Period Strip */}
@@ -437,90 +519,129 @@ export function DashboardPage({
         </div>
       </div>
 
-      {/* Charts Row (Compact on mobile, Full 3-col on desktop) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 p-4 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90">
-          <div className="flex items-center justify-between mb-3 lg:mb-4">
-            <h2 className="font-extrabold text-xs lg:text-sm">اتجاه المبيعات والأرباح</h2>
-            <span className="text-[11px] text-slate-500">الأداء الأسبوعي</span>
-          </div>
-          <div className="h-48 lg:h-64" dir="ltr">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartSeries}>
-                <defs>
-                  <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="profitGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="name" stroke="#64748b" fontSize={10} />
-                <YAxis stroke="#64748b" fontSize={10} width={42} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#1e293b',
-                    borderRadius: '12px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area type="monotone" dataKey="مبيعات" stroke="#06b6d4" strokeWidth={2.5} fill="url(#salesGrad)" />
-                <Area type="monotone" dataKey="أرباح" stroke="#10b981" strokeWidth={2.5} fill="url(#profitGrad)" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="hidden md:flex p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 flex-col">
-          <div className="flex items-center justify-between mb-2">
-            <h2 className="font-extrabold text-sm">توزيع قيمة المخزون</h2>
-            <Package className="w-4 h-4 text-cyan-500" />
-          </div>
-          <div className="h-52 flex-1" dir="ltr">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={warehouseMix}
-                  dataKey="value"
-                  nameKey="name"
-                  innerRadius={52}
-                  outerRadius={78}
-                  paddingAngle={4}
-                >
-                  {warehouseMix.map((entry, idx) => (
-                    <Cell key={idx} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(v: number) => formatEGP(v)}
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#1e293b',
-                    borderRadius: '12px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="space-y-1.5 mt-2">
-            {warehouseMix.map((w) => (
-              <div key={w.name} className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-2 font-semibold">
-                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: w.color }} />
-                  {w.name}
-                </span>
-                <span className="font-bold text-slate-600 dark:text-slate-300">{formatEGP(w.value)}</span>
+      {/* Owner-Only Collapsible Charts Dropdown */}
+      {isOwner && (
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowCharts((v) => !v)}
+            className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 hover:border-cyan-500 shadow-sm transition"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 flex items-center justify-center">
+                <BarChart3 className="w-5 h-5" />
               </div>
-            ))}
-          </div>
+              <div className="text-right">
+                <div className="text-xs sm:text-sm font-black text-slate-800 dark:text-white">
+                  التقارير والرسوم البيانية (للمالك فقط)
+                </div>
+                <div className="text-[11px] text-slate-500 font-bold">
+                  {showCharts ? 'اضغط لإخفاء الرسوم البيانية' : 'اضغط لفتح اتجاه المبيعات والأرباح وتوزيع قيمة المخزون'}
+                </div>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-cyan-600/10 text-cyan-700 dark:text-cyan-300 text-xs font-extrabold">
+              {showCharts ? (
+                <>
+                  <span>إخفاء</span>
+                  <ChevronUp className="w-4 h-4" />
+                </>
+              ) : (
+                <>
+                  <span>عرض الرسوم</span>
+                  <ChevronDown className="w-4 h-4" />
+                </>
+              )}
+            </span>
+          </button>
+
+          {showCharts && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 p-4 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90">
+                <div className="flex items-center justify-between mb-3 lg:mb-4">
+                  <h2 className="font-extrabold text-xs lg:text-sm">اتجاه المبيعات والأرباح</h2>
+                  <span className="text-[11px] text-slate-500">الأداء الأسبوعي</span>
+                </div>
+                <div className="h-48 lg:h-64" dir="ltr">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={chartSeries}>
+                      <defs>
+                        <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.35} />
+                          <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="profitGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                          <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <XAxis dataKey="name" stroke="#64748b" fontSize={10} />
+                      <YAxis stroke="#64748b" fontSize={10} width={42} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#0f172a',
+                          borderColor: '#1e293b',
+                          borderRadius: '12px',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                        }}
+                      />
+                      <Area type="monotone" dataKey="مبيعات" stroke="#06b6d4" strokeWidth={2.5} fill="url(#salesGrad)" />
+                      <Area type="monotone" dataKey="أرباح" stroke="#10b981" strokeWidth={2.5} fill="url(#profitGrad)" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="hidden md:flex p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 flex-col">
+                <div className="flex items-center justify-between mb-2">
+                  <h2 className="font-extrabold text-sm">توزيع قيمة المخزون</h2>
+                  <Package className="w-4 h-4 text-cyan-500" />
+                </div>
+                <div className="h-52 flex-1" dir="ltr">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={warehouseMix}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={52}
+                        outerRadius={78}
+                        paddingAngle={4}
+                      >
+                        {warehouseMix.map((entry, idx) => (
+                          <Cell key={idx} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        formatter={(v: number) => formatEGP(v)}
+                        contentStyle={{
+                          backgroundColor: '#0f172a',
+                          borderColor: '#1e293b',
+                          borderRadius: '12px',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                        }}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="space-y-1.5 mt-2">
+                  {warehouseMix.map((w) => (
+                    <div key={w.name} className="flex items-center justify-between text-xs">
+                      <span className="flex items-center gap-2 font-semibold">
+                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: w.color }} />
+                        {w.name}
+                      </span>
+                      <span className="font-bold text-slate-600 dark:text-slate-300">{formatEGP(w.value)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Bottom Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
