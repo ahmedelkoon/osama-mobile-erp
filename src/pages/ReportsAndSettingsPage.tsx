@@ -1672,17 +1672,17 @@ export function ReportsAndSettingsPage({
                       autoFocus
                       value={walletDraft}
                       onChange={(e) => setWalletDraft(e.target.value)}
-                      onKeyDown={(e) => {
+                      onKeyDown={async (e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           const trimmed = walletDraft.trim();
                           if (!trimmed) return;
                           if (walletEditorMode === 'add') {
                             const id = `wl-${Date.now()}`;
-                            setWalletsList([...walletsList, { id, name: trimmed, active: true }]);
+                            await setWalletsList([...walletsList, { id, name: trimmed, active: true }]);
                             setSelWalletId(id);
                           } else {
-                            setWalletsList(
+                            await setWalletsList(
                               walletsList.map((x) => (x.id === selWalletId ? { ...x, name: trimmed } : x))
                             );
                           }
@@ -1699,15 +1699,15 @@ export function ReportsAndSettingsPage({
                     />
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const trimmed = walletDraft.trim();
                         if (!trimmed) return;
                         if (walletEditorMode === 'add') {
                           const id = `wl-${Date.now()}`;
-                          setWalletsList([...walletsList, { id, name: trimmed, active: true }]);
+                          await setWalletsList([...walletsList, { id, name: trimmed, active: true }]);
                           setSelWalletId(id);
                         } else {
-                          setWalletsList(
+                          await setWalletsList(
                             walletsList.map((x) => (x.id === selWalletId ? { ...x, name: trimmed } : x))
                           );
                         }

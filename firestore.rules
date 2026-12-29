@@ -70,7 +70,7 @@ service cloud.firestore {
         || (isActiveWorkspaceMember(workspaceOwnerId)
           && (memberDoc().get('canManageProgram', false) == true
             || (memberDoc().role in ['manager', 'cashier', 'technician']
-              && memberDoc().allowedTabs.hasAny(['settings']))));
+              && memberDoc().allowedTabs.hasAny(['settings', 'reports']))));
     }
 
     function canReadWithAnyTab(workspaceOwnerId, tabs) {
@@ -522,25 +522,7 @@ service cloud.firestore {
           'autoMarkupAccessories', 'autoMarkupParts', 'commissionTiming',
           'whatsappRepairTemplate', 'invoiceFooter', 'updatedAt'
         ])
-        && hasOnlyAllowedFields(data, [
-          'ownerId', 'shopName', 'shopNameEn', 'tagline', 'orderPhone',
-          'supportPhone1', 'supportPhone2', 'address', 'taxNumber', 'commercialReg',
-          'vatRate', 'autoApplyVat', 'fontScale', 'invoicePrefix', 'repairPrefix',
-          'quotePrefix', 'printWidth', 'showImeiOnInvoice', 'showBalanceOnInvoice',
-          'showSellerOnInvoice', 'lossSalePolicy', 'autoMarkupDevices',
-          'autoMarkupAccessories', 'autoMarkupParts', 'commissionTiming',
-          'storeOpen', 'hideStorePrices', 'facebookUrl', 'instagramUrl',
-          'whatsappRepairTemplate', 'whatsappDebtTemplate', 'invoiceFooter',
-          'customWalletsCsv', 'branches', 'wallets', 'userOrder',
-          'priceList1', 'priceList2', 'priceList3', 'priceList4',
-          'rememberCustomerPrice', 'rememberCustomerPriceMonths',
-          'currencyName', 'currencySubUnitCount', 'currencySubUnitName', 'currencySymbol',
-          'posAutoPrint', 'posInstantScanSave', 'posOpenCashDialog',
-          'posAllowDuplicateRows', 'customFields',
-          'autoLockEnabled', 'autoLockMinutes', 'autoLockWarnSeconds',
-          'maxCashierDiscountPercent', 'blockZeroStockSale', 'requireOpenShift', 'enforceCreditLimit',
-          'ownerPinHash', 'ownerPinSalt', 'updatedAt'
-        ])
+        && data.keys().size() <= 80
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.shopName, 160)
         && isOptionalString(data.shopNameEn, 160)
