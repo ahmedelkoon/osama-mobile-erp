@@ -12,6 +12,8 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  History,
+  Info,
   MessageCircle,
   Package,
   Percent,
@@ -26,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppUrl, DEFAULT_CATEGORIES, formatEGP, roundUpTo5 } from '../utils/format';
+import { generateBarcodeSvgString } from '../utils/barcodeSvg';
 import { ProductPickerField } from '../components/ProductPickerModal';
 import { BarcodeScanButton } from '../components/BarcodeScannerModal';
 import { BarcodeSettingsModal } from '../components/BarcodeSettingsModal';
@@ -68,6 +71,8 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const [onlyWithBarcode, setOnlyWithBarcode] = useState(false);
   const [q, setQ] = useState('');
   const [showModal, setShowModal] = useState(false);
+  const [itemCardTab, setItemCardTab] = useState<'basic' | 'more' | 'units' | 'history'>('basic');
+  const [itemCardSnapshot, setItemCardSnapshot] = useState('');
   const [editing, setEditing] = useState<Product | null>(null);
   const [importing, setImporting] = useState(false);
   const [storePreviewMode, setStorePreviewMode] = useState(false);
@@ -225,14 +230,16 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   });
 
   const openAdd = () => {
+    const next = blankProductForm();
     setEditing(null);
-    setForm(blankProductForm());
+    setForm(next);
+    setItemCardTab('basic');
+    setItemCardSnapshot(JSON.stringify(next));
     setShowModal(true);
   };
 
-  const openEdit = (p: Product) => {
-    setEditing(p);
-    setForm({
+  const openEdit = (p: Product, initialTab: 'basic' | 'more' | 'units' | 'history' = 'basic') => {
+    const next = {
       sku: p.sku,
       barcode2: p.barcode2 || '',
       name: p.name,
@@ -259,8 +266,22 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
       storePrice: p.storePrice,
       notes: p.notes,
       customFields: { ...(p.customFields || {}) },
-    });
+    };
+    setEditing(p);
+    setForm(next);
+    setItemCardTab(initialTab);
+    setItemCardSnapshot(JSON.stringify(next));
     setShowModal(true);
+  };
+
+  const isItemCardDirty = showModal && itemCardSnapshot !== '' && JSON.stringify(form) !== itemCardSnapshot;
+
+  const tryCloseItemCard = () => {
+    if (isItemCardDirty) {
+      const ok = window.confirm('لديك تغييرات غير محفوظة في بطاقة الصنف — هل تريد الخروج دون حفظ؟');
+      if (!ok) return;
+    }
+    setShowModal(false);
   };
 
   const flipEditingProduct = (dir: -1 | 1) => {
@@ -1068,9 +1089,17 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
               sortValue: (p) => p.name,
               render: (p) => (
                 <div className="min-w-0">
-                  <div className="font-extrabold text-slate-900 dark:text-white truncate" title={p.name}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEdit(p, 'history');
+                    }}
+                    className="font-extrabold text-slate-900 dark:text-white hover:text-cyan-500 dark:hover:text-cyan-400 hover:underline truncate block max-w-full text-right cursor-pointer"
+                    title={`${p.name} — اضغط لعرض سجل الحركة`}
+                  >
                     {p.name}
-                  </div>
+                  </button>
                   {p.notes && <div className="text-[10px] text-slate-400 truncate">{p.notes}</div>}
                 </div>
               ),
@@ -1834,400 +1863,655 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
         );
       })()}
 
-      {/* Add / Edit Product Modal (Sahl Item Card) */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
-          <form
-            onSubmit={handleSave}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && e.ctrlKey) {
-                e.preventDefault();
-                void saveProductWithMode('new');
-              } else if (e.key === 'Enter' && e.altKey) {
-                e.preventDefault();
-                void saveProductWithMode('duplicate');
-              }
-            }}
-            className="w-full max-w-2xl bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-4 max-h-[92vh] overflow-y-auto text-xs"
+      {/* Add / Edit Product Modal — Calm Deep-Navy 4-Tab Item Card */}
+      {showModal && (() => {
+        // Deduplicate custom fields that duplicate built-in fields (الماركة، بدائل، كمية تكفي شهر)
+        const dupNorm = (s: string) => s.trim().toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+        const builtInDupKeys = ['الماركه', 'ماركه', 'brand', 'بدائل', 'كميه تكفي شهر', 'كميه تكفي'];
+        const extraCustomFields = activeProductCustomFields.filter((lbl) => {
+          const n = dupNorm(lbl);
+          return !builtInDupKeys.some((k) => n === k || n.includes(k));
+        });
+        const relatedSales = editing
+          ? sales.filter((s) => s.itemsSummary?.includes(editing.name) || s.items?.some((it) => it.productId === editing.id))
+          : [];
+        const relatedTx = editing
+          ? transactions.filter((t) => (t.note || '').includes(editing.name))
+          : [];
+        const activeBarcodeVal = (form.barcode2 || form.sku || '').trim();
+
+        const ToggleSwitch = ({
+          checked,
+          onChange,
+          label,
+        }: {
+          checked: boolean;
+          onChange: (next: boolean) => void;
+          label: string;
+        }) => (
+          <button
+            type="button"
+            onClick={() => onChange(!checked)}
+            className="w-full flex items-center justify-between gap-3 py-2.5 border-b border-slate-700/40 last:border-b-0 text-right transition"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <h3 className="font-extrabold text-base flex items-center gap-2">
-                  <Package className="w-5 h-5 text-cyan-500" /> {editing ? 'بطاقة الصنف (تعديل)' : 'إضافة صنف جديد'}
-                </h3>
-                {editing && filtered.length > 1 && (
-                  <div className="flex items-center gap-1 mr-2">
+            <span className="text-sm font-bold text-slate-100">{label}</span>
+            <span
+              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors ${
+                checked ? 'bg-blue-500' : 'bg-slate-600/80'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow transform transition-transform mt-0.5 ${
+                  checked ? '-translate-x-5 mr-0.5' : 'mr-0.5'
+                }`}
+              />
+            </span>
+          </button>
+        );
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-sm"
+            onClick={tryCloseItemCard}
+          >
+            <form
+              onSubmit={handleSave}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  tryCloseItemCard();
+                } else if (e.key === 'Enter' && e.ctrlKey) {
+                  e.preventDefault();
+                  void saveProductWithMode('new');
+                }
+              }}
+              className="w-full max-w-6xl rounded-3xl bg-[#071120] text-slate-100 border border-slate-700/70 shadow-2xl overflow-hidden flex flex-col max-h-[94vh]"
+            >
+              {/* Top Calm Header */}
+              <div className="px-5 sm:px-7 py-4 bg-[#0b172a] border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={tryCloseItemCard}
+                    className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 flex items-center justify-center text-slate-300 shrink-0 transition"
+                    title="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                  <h3 className="font-black text-lg sm:text-xl text-white truncate">
+                    {editing ? `بطاقة الصنف — ${editing.name}` : 'إضافة صنف جديد'}
+                  </h3>
+                  {editing && filtered.length > 1 && (
+                    <div className="hidden sm:flex items-center gap-1 mr-1">
+                      <button
+                        type="button"
+                        onClick={() => flipEditingProduct(-1)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-black"
+                        title="الصنف السابق"
+                      >
+                        &raquo;
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => flipEditingProduct(1)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-black"
+                        title="الصنف التالي"
+                      >
+                        &laquo;
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {editing && (
                     <button
                       type="button"
-                      onClick={() => flipEditingProduct(-1)}
-                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-cyan-500/20 font-black"
-                      title="الصنف السابق"
+                      onClick={() => {
+                        setBarcodePrintProduct(editing);
+                        setBarcodeSettingsOpen(true);
+                      }}
+                      className="p-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                      title="طباعة باركود الصنف"
                     >
-                      &raquo;
+                      <Printer className="w-4 h-4" />
                     </button>
+                  )}
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black border ${
+                      form.inactive
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${form.inactive ? 'bg-rose-400' : 'bg-emerald-400'}`} />
+                    {form.inactive ? 'غير نشط' : 'نشط'}
+                  </span>
+                </div>
+              </div>
+
+              {/* 4 Clean Tabs Strip */}
+              <div className="px-5 sm:px-7 bg-[#091526] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {(
+                    [
+                      ['basic', 'الأساسي'],
+                      ['more', 'المزيد'],
+                      ['units', 'وحدات القياس'],
+                      ['history', 'سجل الحركة'],
+                    ] as const
+                  ).map(([id, label]) => (
                     <button
+                      key={id}
                       type="button"
-                      onClick={() => flipEditingProduct(1)}
-                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-cyan-500/20 font-black"
-                      title="الصنف التالي"
+                      onClick={() => setItemCardTab(id)}
+                      className={`px-5 py-3 text-sm font-black border-b-2 transition whitespace-nowrap ${
+                        itemCardTab === id
+                          ? 'border-blue-500 text-white bg-blue-500/10'
+                          : 'border-transparent text-slate-400 hover:text-slate-200'
+                      }`}
                     >
-                      &laquo;
+                      {label}
                     </button>
+                  ))}
+                </div>
+                {editing && (
+                  <button
+                    type="button"
+                    onClick={() => setItemCardTab('history')}
+                    className="hidden md:inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-blue-400 transition"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>اضغط على «سجل الحركة» لعرض جميع عمليات الصنف</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Scrollable Tab Body */}
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+                {itemCardTab === 'basic' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    {/* Column 1 (5 cols): بيانات الصنف */}
+                    <div className="lg:col-span-5 p-5 rounded-2xl bg-[#0c1a2e] border border-slate-700/60 space-y-4">
+                      <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
+                        <Package className="w-5 h-5 text-blue-400" />
+                        <h4 className="font-black text-base text-white">بيانات الصنف</h4>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-300 mb-1.5">اسم الصنف *</label>
+                        <input
+                          required
+                          autoFocus
+                          value={form.name}
+                          onChange={(e) => setForm({ ...form, name: e.target.value })}
+                          placeholder="اكتب اسم الصنف..."
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-sm font-bold text-white outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-300 mb-1.5">كود الصنف</label>
+                          <input
+                            value={form.sku}
+                            readOnly
+                            placeholder="تلقائي عند الحفظ"
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#071120]/70 border border-slate-700/80 font-mono text-sm font-black text-emerald-400 cursor-not-allowed"
+                          />
+                          <div className="text-[10px] text-slate-500 mt-1">ترقيم تلقائي ثابت لا يقبل التعديل</div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="text-xs font-bold text-slate-300">الباركود</label>
+                            <button
+                              type="button"
+                              onClick={() => setForm((prev) => ({ ...prev, barcode2: generateAutoBarcode() }))}
+                              className="text-[10px] font-bold text-blue-400 hover:text-blue-300"
+                            >
+                              توليد
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <input
+                              value={form.barcode2}
+                              onChange={(e) => setForm({ ...form, barcode2: e.target.value })}
+                              placeholder="اختياري..."
+                              className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono text-xs font-bold text-white outline-none focus:border-blue-500"
+                            />
+                            <div className="absolute left-1 top-1/2 -translate-y-1/2">
+                              <BarcodeScanButton
+                                onScan={(code) => setForm((prev) => ({ ...prev, barcode2: code }))}
+                                title="مسح الباركود بالكاميرا"
+                              />
+                            </div>
+                          </div>
+                          {activeBarcodeVal && (
+                            <div
+                              className="mt-1.5 rounded-lg overflow-hidden bg-white px-2 py-1"
+                              dangerouslySetInnerHTML={{
+                                __html: generateBarcodeSvgString(activeBarcodeVal, 6),
+                              }}
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-300 mb-1.5">التصنيف</label>
+                          <select
+                            value={form.category}
+                            onChange={(e) => setForm({ ...form, category: e.target.value })}
+                            className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white outline-none focus:border-blue-500"
+                          >
+                            {categories.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-300 mb-1.5">الماركة</label>
+                          <input
+                            value={form.brand}
+                            onChange={(e) => setForm({ ...form, brand: e.target.value })}
+                            placeholder="Samsung / Apple..."
+                            className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-300 mb-1.5">وحدة القياس</label>
+                        <select
+                          value={form.unit}
+                          onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white outline-none focus:border-blue-500"
+                        >
+                          <option value="قطعة">قطعة</option>
+                          <option value="علبة">علبة</option>
+                          <option value="كرتونة">كرتونة</option>
+                          <option value="متر">متر</option>
+                          <option value="خدمة">خدمة</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Column 2 (4 cols): الأسعار */}
+                    <div className="lg:col-span-4 p-5 rounded-2xl bg-[#0c1a2e] border border-slate-700/60 space-y-4">
+                      <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
+                        <Percent className="w-5 h-5 text-blue-400" />
+                        <h4 className="font-black text-base text-white">الأسعار</h4>
+                      </div>
+
+                      <div className="space-y-3.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-sm font-bold text-slate-300 shrink-0">سعر التكلفة</label>
+                          <div className="relative w-36">
+                            <input
+                              type="number"
+                              value={form.costPrice}
+                              onChange={(e) => applyAutoMarkup(Math.max(0, Number(e.target.value) || 0), form.warehouse)}
+                              className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
+                            />
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold">
+                              ج.م
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-sm font-bold text-slate-200 shrink-0">سعر البيع</label>
+                          <div className="relative w-36">
+                            <input
+                              type="number"
+                              value={form.retailPrice}
+                              onChange={(e) => setForm({ ...form, retailPrice: Math.max(0, Number(e.target.value) || 0) })}
+                              className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border-2 border-blue-500/80 font-mono font-black text-base text-white text-left outline-none focus:border-blue-400"
+                            />
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-blue-300 font-bold">
+                              ج.م
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-sm font-bold text-slate-300 shrink-0">أقل سعر بيع</label>
+                          <div className="relative w-36">
+                            <input
+                              type="number"
+                              value={form.minPrice}
+                              onChange={(e) => setForm({ ...form, minPrice: Math.max(0, Number(e.target.value) || 0) })}
+                              className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
+                            />
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold">
+                              ج.م
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-sm font-bold text-slate-300 shrink-0">نسبة الخصم</label>
+                          <div className="relative w-36">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={form.defaultDiscountPercent}
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  defaultDiscountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-full pr-3 pl-7 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
+                            />
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold">
+                              %
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800 flex items-start gap-2 text-[11px] text-slate-400">
+                        <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                        <span>قوائم أسعار إضافية (مثل الجملة وفئات العملاء) تُنشأ وتُفعّل من الإعدادات.</span>
+                      </div>
+                    </div>
+
+                    {/* Column 3 (3 cols): المخزون والإعدادات */}
+                    <div className="lg:col-span-3 p-5 rounded-2xl bg-[#0c1a2e] border border-slate-700/60 space-y-4">
+                      <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
+                        <ClipboardCheck className="w-5 h-5 text-blue-400" />
+                        <h4 className="font-black text-base text-white">المخزون والإعدادات</h4>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-300 mb-1.5">الكمية المتاحة</label>
+                          <input
+                            type="number"
+                            disabled={form.isService || Boolean(editing)}
+                            value={form.qty}
+                            onChange={(e) => setForm({ ...form, qty: Math.max(0, Number(e.target.value) || 0) })}
+                            title={editing ? 'لتعديل الكمية استخدم «جرد وتسوية المخزن» لتوثيق السبب والمستخدم والتاريخ' : ''}
+                            className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-base text-center text-white disabled:opacity-75 disabled:cursor-not-allowed"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-300 mb-1.5">أقل كمية للتنبيه</label>
+                          <input
+                            type="number"
+                            value={form.minQty}
+                            onChange={(e) => setForm({ ...form, minQty: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-base text-center text-white outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      </div>
+                      {editing && (
+                        <div className="text-[10px] text-amber-300/90 font-bold">
+                          الكمية لا تُعدّل مباشرة هنا؛ تُغيّر من «جرد وتسوية المخزن».
+                        </div>
+                      )}
+
+                      <div className="pt-1">
+                        <ToggleSwitch
+                          label="خدمة بلا كمية"
+                          checked={form.isService}
+                          onChange={(next) =>
+                            setForm({
+                              ...form,
+                              isService: next,
+                              unit: next ? 'خدمة' : form.unit,
+                            })
+                          }
+                        />
+                        <ToggleSwitch
+                          label="صنف سريع"
+                          checked={form.isQuickItem}
+                          onChange={(next) => setForm({ ...form, isQuickItem: next })}
+                        />
+                        <ToggleSwitch
+                          label="عرض في المتجر"
+                          checked={form.showInStore}
+                          onChange={(next) => setForm({ ...form, showInStore: next })}
+                        />
+                        <ToggleSwitch
+                          label="صنف غير نشط"
+                          checked={form.inactive}
+                          onChange={(next) => setForm({ ...form, inactive: next })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {itemCardTab === 'more' && (
+                  <div className="p-5 rounded-2xl bg-[#0c1a2e] border border-slate-700/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">المخزن</label>
+                      <select
+                        value={form.warehouse}
+                        onChange={(e) => setForm({ ...form, warehouse: e.target.value as WarehouseType })}
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white"
+                      >
+                        <option value="devices">الأجهزة</option>
+                        <option value="accessories">الإكسسوارات</option>
+                        <option value="parts">قطع الغيار</option>
+                        <option value="assets">الأصول الثابتة</option>
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                        الأصناف البديلة والموديلات المتوافقة
+                      </label>
+                      <input
+                        value={form.alternatives}
+                        onChange={(e) => setForm({ ...form, alternatives: e.target.value })}
+                        placeholder="مثال: M12 / A02 / M02..."
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">IMEI / السيريال / كود إضافي</label>
+                      <div className="relative">
+                        <input
+                          value={form.imei}
+                          onChange={(e) => setForm({ ...form, imei: e.target.value })}
+                          className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono text-xs text-white"
+                        />
+                        <div className="absolute left-1 top-1/2 -translate-y-1/2">
+                          <BarcodeScanButton
+                            onScan={(code) => setForm((prev) => ({ ...prev, imei: code }))}
+                            title="لقط IMEI بالكاميرا"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">كمية تكفي شهر</label>
+                      <input
+                        type="number"
+                        value={form.monthlyTarget}
+                        onChange={(e) => setForm({ ...form, monthlyTarget: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">ملاحظات</label>
+                      <textarea
+                        rows={2}
+                        value={form.notes}
+                        onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                        placeholder="مكان التخزين، مدة الضمان، أو أي ملاحظات إضافية..."
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-xs font-bold text-white"
+                      />
+                    </div>
+
+                    {extraCustomFields.length > 0 && (
+                      <div className="sm:col-span-2 lg:col-span-3 pt-3 border-t border-slate-800 space-y-2.5">
+                        <div className="text-xs font-black text-blue-400">حقول إضافية من الإعدادات</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {extraCustomFields.map((fieldLabel) => (
+                            <div key={fieldLabel}>
+                              <label className="block text-xs font-bold text-slate-300 mb-1">{fieldLabel}</label>
+                              <input
+                                value={form.customFields?.[fieldLabel] || ''}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    customFields: {
+                                      ...(form.customFields || {}),
+                                      [fieldLabel]: e.target.value,
+                                    },
+                                  })
+                                }
+                                placeholder={fieldLabel}
+                                className="w-full px-3 py-2 rounded-xl bg-[#071120] border border-slate-700 text-xs text-white"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {itemCardTab === 'units' && (
+                  <div className="p-6 rounded-2xl bg-[#0c1a2e] border border-slate-700/60 space-y-4">
+                    <h4 className="font-black text-base text-white">وحدات القياس</h4>
+                    <div className="max-w-sm">
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">الوحدة الأساسية للصنف</label>
+                      <select
+                        value={form.unit}
+                        onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#071120] border border-slate-700 text-sm font-bold text-white"
+                      >
+                        <option value="قطعة">قطعة</option>
+                        <option value="علبة">علبة</option>
+                        <option value="كرتونة">كرتونة</option>
+                        <option value="متر">متر</option>
+                        <option value="خدمة">خدمة</option>
+                      </select>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      الوحدة الأساسية حالياً: <strong className="text-white">{form.unit}</strong>. سيتم ربط وحدات التحويل المتعددة (مثل كرتونة = 12 قطعة) عند تفعيلها من إعدادات المخزون.
+                    </p>
+                  </div>
+                )}
+
+                {itemCardTab === 'history' && (
+                  <div className="p-5 rounded-2xl bg-[#0c1a2e] border border-slate-700/60 space-y-4">
+                    {!editing ? (
+                      <div className="p-8 text-center text-sm font-bold text-slate-400">
+                        احفظ الصنف أولاً لعرض سجل الحركة الخاص به.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="p-3.5 rounded-xl bg-[#071120] border border-slate-800">
+                            <div className="text-xs text-slate-400 font-bold">الرصيد الحالي</div>
+                            <div className="text-xl font-black text-cyan-400 mt-1">{editing.qty} {editing.unit || 'قطعة'}</div>
+                          </div>
+                          <div className="p-3.5 rounded-xl bg-[#071120] border border-slate-800">
+                            <div className="text-xs text-slate-400 font-bold">فواتير البيع</div>
+                            <div className="text-xl font-black text-emerald-400 mt-1">{relatedSales.length}</div>
+                          </div>
+                          <div className="p-3.5 rounded-xl bg-[#071120] border border-slate-800">
+                            <div className="text-xs text-slate-400 font-bold">حركات التوريد والمرتجع والتسوية</div>
+                            <div className="text-xl font-black text-amber-400 mt-1">{relatedTx.length}</div>
+                          </div>
+                        </div>
+                        <div className="space-y-2 max-h-72 overflow-y-auto">
+                          {relatedSales.length === 0 && relatedTx.length === 0 ? (
+                            <div className="p-6 text-center text-xs font-bold text-slate-400">
+                              لا توجد حركات مسجلة لهذا الصنف حتى الآن.
+                            </div>
+                          ) : (
+                            <>
+                              {relatedSales.slice(0, 20).map((s) => (
+                                <div key={s.id} className="p-3 rounded-xl bg-[#071120] border border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                  <div>
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-bold ml-2">بيع</span>
+                                    <span className="font-bold text-white">{s.invoiceNo} — {s.customerName}</span>
+                                  </div>
+                                  <div className="text-left font-mono">
+                                    <span className="text-emerald-400 font-black">{formatEGP(s.total)}</span>
+                                    <span className="text-slate-500 mr-2">{s.createdAt.slice(0, 10)}</span>
+                                  </div>
+                                </div>
+                              ))}
+                              {relatedTx.slice(0, 20).map((t) => (
+                                <div key={t.id} className="p-3 rounded-xl bg-[#071120] border border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                  <div>
+                                    <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 font-bold ml-2">{t.type}</span>
+                                    <span className="font-bold text-white">{t.partyName} — {t.note}</span>
+                                  </div>
+                                  <div className="text-left font-mono">
+                                    <span className="text-sky-400 font-black">{formatEGP(t.amount)}</span>
+                                    <span className="text-slate-500 mr-2">{t.createdAt.slice(0, 10)}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
-              <button type="button" onClick={() => setShowModal(false)}>
-                <X className="w-5 h-5 text-slate-400" />
-              </button>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              <div className="sm:col-span-2 lg:col-span-3">
-                <label className="block font-bold mb-1">اسم الصنف *</label>
-                <input
-                  required
-                  autoFocus
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">
-                  رقم الصنف <span className="text-[10px] text-emerald-600 font-normal">(ثابت تلقائي)</span>
-                </label>
-                <input
-                  value={form.sku}
-                  readOnly={!editing}
-                  onChange={(e) => editing && setForm({ ...form, sku: e.target.value })}
-                  placeholder={editing ? '' : 'يُعطى تلقائياً عند الحفظ'}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 font-mono font-black text-emerald-700 dark:text-emerald-400"
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-bold">
-                    الباركود <span className="text-[10px] text-slate-400 font-normal">(اختياري)</span>
-                  </label>
+              {/* Clean Footer: Last Updated + ONLY 3 Buttons (إلغاء / حفظ / حفظ وجديد) */}
+              <div className="px-5 sm:px-7 py-3.5 bg-[#0b172a] border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <span className="text-xs text-slate-400 font-bold">
+                  {editing?.updatedAt
+                    ? `آخر تحديث: ${editing.updatedAt.slice(0, 16).replace('T', ' ')}`
+                    : 'صنف جديد غير محفوظ'}
+                  {isItemCardDirty && (
+                    <span className="mr-2 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px]">
+                      توجد تغييرات غير محفوظة
+                    </span>
+                  )}
+                </span>
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, barcode2: generateAutoBarcode() }))}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] font-extrabold"
-                    title="توليد باركود تلقائي اختياري"
+                    onClick={tryCloseItemCard}
+                    className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-bold transition"
                   >
-                    <Barcode className="w-3 h-3" /> توليد باركود
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingProduct}
+                    className="px-6 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white text-sm font-black transition"
+                  >
+                    {savingProduct ? 'جاري الحفظ...' : 'حفظ'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingProduct}
+                    onClick={() => void saveProductWithMode('new')}
+                    className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-black shadow-lg shadow-blue-600/25 transition"
+                  >
+                    حفظ وجديد
                   </button>
                 </div>
-                <div className="relative">
-                  <input
-                    value={form.barcode2}
-                    onChange={(e) => setForm({ ...form, barcode2: e.target.value })}
-                    placeholder="امسح أو اكتب الباركود (اختياري)..."
-                    className="w-full pr-3 pl-10 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
-                  />
-                  <div className="absolute left-1 top-1/2 -translate-y-1/2">
-                    <BarcodeScanButton
-                      onScan={(code) => setForm((prev) => ({ ...prev, barcode2: code }))}
-                      title="لقط الباركود بالكاميرا"
-                    />
-                  </div>
-                </div>
               </div>
-              <div>
-                <label className="block font-bold mb-1">وحدة القياس</label>
-                <select
-                  value={form.unit}
-                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                >
-                  <option value="قطعة">قطعة</option>
-                  <option value="علبة">علبة</option>
-                  <option value="كرتونة">كرتونة</option>
-                  <option value="متر">متر</option>
-                  <option value="خدمة">خدمة</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold mb-1">المخزن</label>
-                <select
-                  value={form.warehouse}
-                  onChange={(e) => setForm({ ...form, warehouse: e.target.value as WarehouseType })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                >
-                  <option value="devices">الأجهزة</option>
-                  <option value="accessories">الإكسسوارات</option>
-                  <option value="parts">قطع الغيار</option>
-                  <option value="assets">الأصول الثابتة</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold mb-1">التصنيف</label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm({ ...form, category: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                >
-                  {categories.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold mb-1">الماركة (Brand)</label>
-                <input
-                  value={form.brand}
-                  onChange={(e) => setForm({ ...form, brand: e.target.value })}
-                  placeholder="Samsung / Apple / Xiaomi"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-bold mb-1">بدائل متوافقة (مثال: M12 / A02 / M02)</label>
-                <input
-                  value={form.alternatives}
-                  onChange={(e) => setForm({ ...form, alternatives: e.target.value })}
-                  placeholder="أكتب الموديلات البديلة..."
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">IMEI / السيريال</label>
-                <div className="relative">
-                  <input
-                    value={form.imei}
-                    onChange={(e) => setForm({ ...form, imei: e.target.value })}
-                    className="w-full pr-3 pl-10 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
-                  />
-                  <div className="absolute left-1 top-1/2 -translate-y-1/2">
-                    <BarcodeScanButton
-                      onScan={(code) => setForm((prev) => ({ ...prev, imei: code }))}
-                      title="لقط IMEI بالكاميرا"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-bold mb-1">الكمية المتاحة</label>
-                <input
-                  type="number"
-                  disabled={form.isService}
-                  value={form.qty}
-                  onChange={(e) => setForm({ ...form, qty: Math.max(0, Number(e.target.value) || 0) })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-50"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">حد التنبيه للنواقص</label>
-                <input
-                  type="number"
-                  value={form.minQty}
-                  onChange={(e) => setForm({ ...form, minQty: Math.max(0, Number(e.target.value) || 0) })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">كمية تكفي شهر</label>
-                <input
-                  type="number"
-                  value={form.monthlyTarget}
-                  onChange={(e) => setForm({ ...form, monthlyTarget: Math.max(0, Number(e.target.value) || 0) })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold mb-1">سعر التكلفة (تسعير تلقائي)</label>
-                <input
-                  type="number"
-                  value={form.costPrice}
-                  onChange={(e) => applyAutoMarkup(Math.max(0, Number(e.target.value) || 0), form.warehouse)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">
-                  {(settings.priceList1 || '').trim() || 'سعر البيع (قطاعي)'}
-                </label>
-                <input
-                  type="number"
-                  value={form.retailPrice}
-                  onChange={(e) => setForm({ ...form, retailPrice: Math.max(0, Number(e.target.value) || 0) })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">
-                  {(settings.priceList2 || '').trim() || 'سعر البيع (جملة)'}
-                </label>
-                <input
-                  type="number"
-                  value={form.wholesalePrice}
-                  onChange={(e) => setForm({ ...form, wholesalePrice: Math.max(0, Number(e.target.value) || 0) })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">
-                  {(settings.priceList3 || '').trim() || 'سعر جملة الجملة'}
-                </label>
-                <input
-                  type="number"
-                  value={form.superWholesalePrice}
-                  onChange={(e) =>
-                    setForm({ ...form, superWholesalePrice: Math.max(0, Number(e.target.value) || 0) })
-                  }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">
-                  {(settings.priceList4 || '').trim() || 'أقل سعر بيع (حماية الكاشير)'}
-                </label>
-                <input
-                  type="number"
-                  value={form.minPrice}
-                  onChange={(e) => setForm({ ...form, minPrice: Math.max(0, Number(e.target.value) || 0) })}
-                  placeholder="0 = بدون حد أدنى"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-              <div>
-                <label className="block font-bold mb-1">خصم افتراضي للصنف (%)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={form.defaultDiscountPercent}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      defaultDiscountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                />
-              </div>
-
-              {/* حقول إضافية للصنف (من إعدادات الحقول الإضافية) */}
-              {activeProductCustomFields.length > 0 && (
-                <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                  <div className="text-[11px] font-black text-sky-600 dark:text-sky-400">
-                    حقول إضافية للصنف
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {activeProductCustomFields.map((fieldLabel) => (
-                      <div key={fieldLabel}>
-                        <label className="block font-bold mb-1">{fieldLabel}</label>
-                        <input
-                          value={form.customFields?.[fieldLabel] || ''}
-                          onChange={(e) =>
-                            setForm({
-                              ...form,
-                              customFields: {
-                                ...(form.customFields || {}),
-                                [fieldLabel]: e.target.value,
-                              },
-                            })
-                          }
-                          placeholder={fieldLabel}
-                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Sahl Item Behavior Toggles */}
-              <div className="sm:col-span-2 lg:col-span-3 grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 cursor-pointer font-bold">
-                  <input
-                    type="checkbox"
-                    checked={form.isService}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        isService: e.target.checked,
-                        unit: e.target.checked ? 'خدمة' : form.unit,
-                      })
-                    }
-                    className="accent-sky-500 w-4 h-4"
-                  />
-                  <span>خدمة (بلا كمية)</span>
-                </label>
-                <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 cursor-pointer font-bold">
-                  <input
-                    type="checkbox"
-                    checked={form.isQuickItem}
-                    onChange={(e) => setForm({ ...form, isQuickItem: e.target.checked })}
-                    className="accent-amber-500 w-4 h-4"
-                  />
-                  <span>⭐ صنف سريع</span>
-                </label>
-                <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 cursor-pointer font-bold">
-                  <input
-                    type="checkbox"
-                    checked={form.showInStore}
-                    onChange={(e) => setForm({ ...form, showInStore: e.target.checked })}
-                    className="accent-emerald-500 w-4 h-4"
-                  />
-                  <span>عرض بالستور</span>
-                </label>
-                <label className="flex items-center gap-2 p-2 rounded-xl bg-rose-500/10 cursor-pointer font-bold text-rose-600 dark:text-rose-400">
-                  <input
-                    type="checkbox"
-                    checked={form.inactive}
-                    onChange={(e) => setForm({ ...form, inactive: e.target.checked })}
-                    className="accent-rose-500 w-4 h-4"
-                  />
-                  <span>صنف غير نشط</span>
-                </label>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-              <span className="text-[10px] text-slate-400 hidden sm:inline">
-                Enter حفظ وإغلاق • Ctrl+Enter حفظ وجديد • Alt+Enter حفظ وتكرار
-              </span>
-              <div className="flex flex-wrap gap-2 mr-auto">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="button"
-                  disabled={savingProduct}
-                  onClick={() => void saveProductWithMode('duplicate')}
-                  className="px-3.5 py-2 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400 disabled:opacity-50 font-bold"
-                >
-                  حفظ وتكرار (Alt+Enter)
-                </button>
-                <button
-                  type="button"
-                  disabled={savingProduct}
-                  onClick={() => void saveProductWithMode('new')}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 disabled:opacity-50 font-bold"
-                >
-                  حفظ وجديد (Ctrl+Enter)
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingProduct}
-                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold"
-                >
-                  {savingProduct ? 'جاري الحفظ...' : 'حفظ وإغلاق'}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Warehouse Stock Transfer Modal (تحويل بضاعة بين المخازن) */}
       {showTransfer && (() => {
