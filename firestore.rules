@@ -660,7 +660,7 @@ service cloud.firestore {
 
     match /customers/{customerId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'installments', 'customers', 'reports']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.balance == 0;
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['customers'])
         && isValidCustomer(request.resource.data);
       allow update: if (

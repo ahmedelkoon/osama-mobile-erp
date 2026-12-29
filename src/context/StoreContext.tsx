@@ -225,7 +225,7 @@ interface StoreContextValue {
 
   addCustomer: (payload: Omit<Customer, 'id' | 'ownerId' | 'createdAt'>) => Promise<Customer | null>;
   updateCustomer: (id: string, patch: Partial<Customer>) => Promise<void>;
-  deleteCustomer: (id: string) => Promise<void>;
+  deleteCustomer: (id: string) => Promise<boolean>;
   collectCustomerPayment: (
     customer: Customer,
     amount: number,
@@ -2452,14 +2452,46 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const deleteCustomer = async (id: string) => {
+  const deleteCustomer = async (id: string): Promise<boolean> => {
     const u = await ensureUser();
-    if (!u) return;
+    if (!u) return false;
+    const cust = customers.find((c) => c.id === id);
+    if (!cust) return false;
+    if (Math.abs(Number(cust.balance) || 0) > 0.01) {
+      pushToast(
+        `لا يمكن حذف الحساب «${cust.name}» لأن عليه/له رصيد مالي (${cust.balance} ج.م). صفّي الرصيد أولاً أو عطّله (غير نشط).`,
+        'error'
+      );
+      return false;
+    }
+    const normName = (cust.name || '').trim().toLowerCase();
+    const hasSales = sales.some(
+      (s) => s.customerId === id || (normName && (s.customerName || '').trim().toLowerCase() === normName)
+    );
+    const hasTx = transactions.some(
+      (t) => normName && (t.partyName || '').trim().toLowerCase() === normName
+    );
+    const hasRepairs = repairs.some(
+      (r) => normName && (r.customerName || '').trim().toLowerCase() === normName
+    );
+    const hasInstallments = installments.some(
+      (inst) => inst.customerId === id || (normName && (inst.customerName || '').trim().toLowerCase() === normName)
+    );
+    if (hasSales || hasTx || hasRepairs || hasInstallments) {
+      pushToast(
+        `لا يمكن حذف الحساب «${cust.name}» لأنه مرتبط بحركات سابقة (فواتير / سندات / صيانة / أقساط). يمكنك تعطيله (غير نشط) بدلاً من حذفه.`,
+        'error'
+      );
+      return false;
+    }
     try {
       await deleteDoc(doc(db, 'customers', id));
-      pushToast('تم حذف الحساب', 'info');
+      void logAudit('حذف حساب', 'customer', id, cust.name, 'تم حذف حساب بدون رصيد أو حركات');
+      pushToast(`تم حذف الحساب «${cust.name}»`, 'info');
+      return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `customers/${id}`);
+      return false;
     }
   };
 

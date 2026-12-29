@@ -204,12 +204,26 @@ export function CustomersAndStaffPage({
     setStatementTarget(c);
   };
 
-  const handleDeleteCustomer = (id: string) => {
+  const handleDeleteCustomer = async (c: Customer) => {
     if (!canDeleteAccount) {
       pushToast('صلاحية حسابك لا تسمح بحذف العملاء أو الحسابات', 'error');
       return;
     }
-    void deleteCustomer(id);
+    if (Math.abs(Number(c.balance) || 0) > 0.01) {
+      pushToast(
+        `لا يمكن حذف الحساب «${c.name}» لأن عليه/له رصيد مالي (${formatEGP(c.balance)}). صفّي الحساب أولاً أو عطّله.`,
+        'error'
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        `تحذير: هل أنت متأكد من حذف الحساب «${c.name}» نهائياً؟\nملاحظة: سيتم منع الحذف تلقائياً إذا كان للحساب أي فواتير أو سندات أو صيانة أو أقساط.`
+      )
+    ) {
+      return;
+    }
+    await deleteCustomer(c.id);
   };
 
   const [staffForm, setStaffForm] = useState({
@@ -618,8 +632,15 @@ export function CustomersAndStaffPage({
                   </a>
                 )}
                 <button
-                  onClick={() => handleDeleteCustomer(c.id)}
-                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                  type="button"
+                  disabled={Math.abs(Number(c.balance) || 0) > 0.01}
+                  onClick={() => void handleDeleteCustomer(c)}
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
+                  title={
+                    Math.abs(Number(c.balance) || 0) > 0.01
+                      ? 'غير متاح الحذف — للحساب رصيد مالي'
+                      : 'حذف الحساب (مع تحذير وتأكيد)'
+                  }
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
