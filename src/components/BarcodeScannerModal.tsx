@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Camera, Flashlight, RefreshCw, ScanBarcode, X } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 
@@ -73,50 +74,65 @@ export function BarcodeScannerModal({
     setTorchSupported(false);
 
     let cancelled = false;
-    const html5Qr = new Html5Qrcode(readerId, {
-      formatsToSupport: SUPPORTED_FORMATS,
-      verbose: false,
-    });
-    scannerRef.current = html5Qr;
+    let html5Qr: Html5Qrcode | null = null;
 
     const startCamera = async () => {
+      const targetEl = document.getElementById(readerId);
+      if (!targetEl || cancelled) return;
+
       try {
-        await html5Qr.start(
-          { facingMode },
-          {
-            fps: 12,
-            qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-              const w = Math.min(Math.round(viewfinderWidth * 0.84), 320);
-              const h = Math.min(Math.round(viewfinderHeight * 0.52), 190);
-              return { width: Math.max(180, w), height: Math.max(110, h) };
-            },
-            aspectRatio: 1.333,
+        html5Qr = new Html5Qrcode(readerId, {
+          formatsToSupport: SUPPORTED_FORMATS,
+          verbose: false,
+        });
+        scannerRef.current = html5Qr;
+
+        const config = {
+          fps: 12,
+          qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+            const w = Math.min(Math.round(viewfinderWidth * 0.84), 320);
+            const h = Math.min(Math.round(viewfinderHeight * 0.52), 190);
+            return { width: Math.max(160, w), height: Math.max(100, h) };
           },
-          (decodedText: string) => {
-            if (handledRef.current || cancelled) return;
-            const cleaned = decodedText.trim();
-            if (!cleaned) return;
-            handledRef.current = true;
-            playScanBeep();
-            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-              try {
-                navigator.vibrate(75);
-              } catch {
-                // ignore
-              }
+          aspectRatio: 1.333,
+        };
+
+        const onSuccess = (decodedText: string) => {
+          if (handledRef.current || cancelled || !html5Qr) return;
+          const cleaned = decodedText.trim();
+          if (!cleaned) return;
+          handledRef.current = true;
+          playScanBeep();
+          if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            try {
+              navigator.vibrate(75);
+            } catch {
+              // ignore
             }
-            void html5Qr
-              .stop()
-              .catch(() => {})
-              .finally(() => {
-                onScan(cleaned);
-                onClose();
-              });
-          },
-          () => {
-            // ignore frame decode miss
           }
-        );
+          void html5Qr
+            .stop()
+            .catch(() => {})
+            .finally(() => {
+              onScan(cleaned);
+              onClose();
+            });
+        };
+
+        try {
+          await html5Qr.start({ facingMode }, config, onSuccess, () => {});
+        } catch {
+          // Fallback: enumerate cameras (helps on laptops/desktops/webcams where facingMode constraint fails)
+          const cams = await Html5Qrcode.getCameras();
+          if (!cams || cams.length === 0) {
+            throw new Error('notfound');
+          }
+          const preferred =
+            facingMode === 'environment'
+              ? cams.find((c) => /back|rear|environment/i.test(c.label)) || cams[cams.length - 1]
+              : cams.find((c) => /front|user/i.test(c.label)) || cams[0];
+          await html5Qr.start(preferred.id, config, onSuccess, () => {});
+        }
 
         if (cancelled) {
           await html5Qr.stop().catch(() => {});
@@ -151,7 +167,7 @@ export function BarcodeScannerModal({
 
     const timer = setTimeout(() => {
       void startCamera();
-    }, 60);
+    }, 100);
 
     return () => {
       cancelled = true;
@@ -195,9 +211,9 @@ export function BarcodeScannerModal({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
-      className="no-print fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="no-print fixed inset-0 z-[120] bg-slate-950/90 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -305,7 +321,8 @@ export function BarcodeScannerModal({
           </form>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

@@ -26,6 +26,7 @@ import { useStore } from '../context/StoreContext';
 import { buildWhatsAppUrl, DEFAULT_CATEGORIES, formatEGP, roundUpTo5 } from '../utils/format';
 import { ProductPickerField } from '../components/ProductPickerModal';
 import { BarcodeScanButton } from '../components/BarcodeScannerModal';
+import { BarcodeSettingsModal } from '../components/BarcodeSettingsModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
 import type { Product, WarehouseType } from '../types';
 
@@ -252,6 +253,8 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   };
 
   const [savingProduct, setSavingProduct] = useState(false);
+  const [barcodeSettingsOpen, setBarcodeSettingsOpen] = useState(false);
+  const [barcodePrintProduct, setBarcodePrintProduct] = useState<Product | null>(null);
 
   const saveProductWithMode = async (after: 'close' | 'new' | 'duplicate') => {
     if (savingProduct) return;
@@ -622,6 +625,19 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
             <option value="parts">قطع الغيار</option>
             <option value="assets">الأصول الثابتة</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              setBarcodePrintProduct(null);
+              setBarcodeSettingsOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shrink-0 shadow-sm"
+            title="إعداد مقاسات وطريقة طباعة ملصق الباركود"
+          >
+            <Barcode className="w-4 h-4" />
+            <span>إعداد الباركود</span>
+          </button>
 
           <select
             value={catFilter}
@@ -1100,6 +1116,17 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                       حركة
                     </button>
                     <button
+                      type="button"
+                      onClick={() => {
+                        setBarcodePrintProduct(p);
+                        setBarcodeSettingsOpen(true);
+                      }}
+                      className="p-1.5 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                      title="طباعة ملصق باركود للصنف"
+                    >
+                      <Barcode className="w-3.5 h-3.5" />
+                    </button>
+                    <button
                       onClick={() => openEdit(p)}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:text-cyan-500 font-bold"
                     >
@@ -1524,44 +1551,42 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                 />
               </div>
               <div>
+                <label className="block font-bold mb-1">
+                  رقم الصنف <span className="text-[10px] text-emerald-600 font-normal">(ثابت تلقائي)</span>
+                </label>
+                <input
+                  value={form.sku}
+                  readOnly={!editing}
+                  onChange={(e) => editing && setForm({ ...form, sku: e.target.value })}
+                  placeholder={editing ? '' : 'يُعطى تلقائياً عند الحفظ'}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 font-mono font-black text-emerald-700 dark:text-emerald-400"
+                />
+              </div>
+              <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="font-bold">كود / باركود رئيسي</label>
+                  <label className="font-bold">
+                    الباركود <span className="text-[10px] text-slate-400 font-normal">(اختياري)</span>
+                  </label>
                   <button
                     type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, sku: generateAutoBarcode() }))}
+                    onClick={() => setForm((prev) => ({ ...prev, barcode2: generateAutoBarcode() }))}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[10px] font-extrabold"
-                    title="توليد باركود تلقائي بضغطة واحدة"
+                    title="توليد باركود تلقائي اختياري"
                   >
-                    <Barcode className="w-3 h-3" /> توليد تلقائي
+                    <Barcode className="w-3 h-3" /> توليد باركود
                   </button>
                 </div>
                 <div className="relative">
                   <input
-                    value={form.sku}
-                    onChange={(e) => setForm({ ...form, sku: e.target.value })}
-                    className="w-full pr-3 pl-10 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
-                  />
-                  <div className="absolute left-1 top-1/2 -translate-y-1/2">
-                    <BarcodeScanButton
-                      onScan={(code) => setForm((prev) => ({ ...prev, sku: code }))}
-                      title="لقط الباركود الرئيسي بالكاميرا"
-                    />
-                  </div>
-                </div>
-              </div>
-              <div>
-                <label className="block font-bold mb-1">كود الصنف 2 (بديل)</label>
-                <div className="relative">
-                  <input
                     value={form.barcode2}
                     onChange={(e) => setForm({ ...form, barcode2: e.target.value })}
-                    placeholder="باركود إضافي..."
+                    placeholder="امسح أو اكتب الباركود (اختياري)..."
                     className="w-full pr-3 pl-10 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
                   />
                   <div className="absolute left-1 top-1/2 -translate-y-1/2">
                     <BarcodeScanButton
                       onScan={(code) => setForm((prev) => ({ ...prev, barcode2: code }))}
-                      title="لقط الباركود الإضافي بالكاميرا"
+                      title="لقط الباركود بالكاميرا"
                     />
                   </div>
                 </div>
@@ -2031,6 +2056,17 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
           </button>
         </div>
       )}
+      <BarcodeSettingsModal
+        open={barcodeSettingsOpen}
+        onClose={() => {
+          setBarcodeSettingsOpen(false);
+          setBarcodePrintProduct(null);
+        }}
+        product={barcodePrintProduct}
+        shopName={settings.shopName}
+        vatRate={settings.vatRate}
+        onSaved={() => pushToast('تم حفظ إعدادات الباركود بنجاح', 'success')}
+      />
     </div>
   );
 }
