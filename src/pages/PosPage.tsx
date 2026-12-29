@@ -338,6 +338,10 @@ export function PosPage({
   const [stagedQty, setStagedQty] = useState<number>(1);
   const [stagedPrice, setStagedPrice] = useState<number>(0);
   const classicSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [sahlRef, setSahlRef] = useState('');
+  const [sahlOrderStatus, setSahlOrderStatus] = useState('جديد');
+  const [sahlShippingCompany, setSahlShippingCompany] = useState('');
+  const [sahlExpense, setSahlExpense] = useState<number>(0);
 
   // Shared Modals: F11 Cash Dialog, F7 Item Inspector, Quick Add Customer, Quick Customer Statement
   const [cashDialogOpen, setCashDialogOpen] = useState(false);
@@ -611,15 +615,23 @@ export function PosPage({
       return;
     }
     addToCart(p);
+    if (isClassic && sahlUiPrefs.autoShowMoreOnAdd) {
+      openInspector(p.id);
+    }
   };
 
   const commitStagedProduct = () => {
     if (!stagedProduct) return;
+    const addedId = stagedProduct.id;
     addToCart(stagedProduct, stagedQty, stagedPrice);
     setStagedProduct(null);
     setStagedQty(1);
     setStagedPrice(0);
     setQueryText('');
+    if (isClassic && sahlUiPrefs.autoShowMoreOnAdd) {
+      openInspector(addedId);
+      return;
+    }
     setTimeout(() => {
       classicSearchInputRef.current?.focus();
     }, 50);
@@ -3144,6 +3156,7 @@ export function PosPage({
                     </button>
                   </div>
 
+                  {sahlUiPrefs.fields.addition && (
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="font-extrabold text-emerald-900 dark:text-emerald-200">إضافة:</span>
                     <select
@@ -3175,8 +3188,10 @@ export function PosPage({
                       title="قيمة الإضافة (ج.م)"
                     />
                   </div>
+                  )}
                 </div>
 
+                {sahlUiPrefs.fields.discount && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-extrabold text-emerald-900 dark:text-emerald-200">خصم:</span>
                   <input
@@ -3213,6 +3228,63 @@ export function PosPage({
                     خصم الفكة
                   </button>
                 </div>
+                )}
+
+                {(sahlUiPrefs.fields.reference ||
+                  sahlUiPrefs.fields.expense ||
+                  sahlUiPrefs.fields.orderStatus ||
+                  sahlUiPrefs.fields.shippingCompany) && (
+                  <div className="w-full flex flex-wrap items-center gap-2 pt-1.5 border-t border-emerald-500/25">
+                    {sahlUiPrefs.fields.reference && (
+                      <div className="flex items-center gap-1">
+                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">المرجع:</span>
+                        <input
+                          value={sahlRef}
+                          onChange={(e) => setSahlRef(e.target.value)}
+                          placeholder="رقم مرجع..."
+                          className="w-28 h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px]"
+                        />
+                      </div>
+                    )}
+                    {sahlUiPrefs.fields.expense && (
+                      <div className="flex items-center gap-1">
+                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">مصروف:</span>
+                        <input
+                          type="number"
+                          value={sahlExpense}
+                          onChange={(e) => setSahlExpense(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-20 h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px] text-center"
+                        />
+                      </div>
+                    )}
+                    {sahlUiPrefs.fields.orderStatus && (
+                      <div className="flex items-center gap-1">
+                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">حالة الطلب:</span>
+                        <select
+                          value={sahlOrderStatus}
+                          onChange={(e) => setSahlOrderStatus(e.target.value)}
+                          className="h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px]"
+                        >
+                          <option value="جديد">جديد</option>
+                          <option value="قيد التجهيز">قيد التجهيز</option>
+                          <option value="جاهز للتسليم">جاهز للتسليم</option>
+                          <option value="تم التسليم">تم التسليم</option>
+                        </select>
+                      </div>
+                    )}
+                    {sahlUiPrefs.fields.shippingCompany && (
+                      <div className="flex items-center gap-1">
+                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">شركة الشحن:</span>
+                        <input
+                          value={sahlShippingCompany}
+                          onChange={(e) => setSahlShippingCompany(e.target.value)}
+                          placeholder="اسم شركة الشحن..."
+                          className="w-32 h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px]"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
