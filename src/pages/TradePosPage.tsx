@@ -84,6 +84,8 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
     completePurchaseInvoice,
     recordSalesReturn,
     recordPurchaseReturn,
+    isOwner,
+    currentAppUser,
     pushToast,
   } = useStore();
 
@@ -306,6 +308,12 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
           <span>{formatEGP(netTotal)}</span>
         </div>
       </div>
+
+      {mode === 'purchase_return' && !isOwner && currentAppUser?.role !== 'manager' && (
+        <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-200 text-xs font-bold">
+          تنبيه: مرتجع الشراء الحر (بدون ربط بفاتورة شراء) مقيّد بصلاحية المدير/المالك. لتسجيل مرتجع شراء مرتبط بفاتورة أصلية واستكمال القيود المحاسبية بدقة، يُرجى تنفيذه من صفحة <strong>الفواتير ← مرتجع الشراء</strong> أو التواصل مع المالك.
+        </div>
+      )}
 
       {/* Main POS 2-Column Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
