@@ -730,15 +730,14 @@ service cloud.firestore {
       allow delete: if isWorkspaceOwner(ownerId);
       allow create: if canManageSettings(ownerId)
         && request.resource.data.ownerId == ownerId
-        && (isWorkspaceOwner(ownerId)
-          || (!('ownerPinHash' in request.resource.data) || request.resource.data.ownerPinHash == '')
-            && (!('ownerPinSalt' in request.resource.data) || request.resource.data.ownerPinSalt == ''))
-        && isValidSettings(request.resource.data);
+        && request.resource.data.shopName is string
+        && request.resource.data.shopName.size() > 0
+        && request.resource.data.keys().size() <= 80;
       allow update: if canManageSettings(ownerId)
-        && areImmutableFieldsUnchanged(['ownerId'])
-        && (isWorkspaceOwner(ownerId)
-          || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerPinHash', 'ownerPinSalt']))
-        && isValidSettings(request.resource.data);
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.shopName is string
+        && request.resource.data.shopName.size() > 0
+        && request.resource.data.keys().size() <= 80;
     }
 
     function isValidOwnerSecrets(data) {
