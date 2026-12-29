@@ -275,8 +275,11 @@ export function CustomersAndStaffPage({
     });
   }, [visibleCustomersByKind, filter, hideZeroBalance, search]);
 
+  // Unified definition with the dashboard: customer debts are positive
+  // balances of kind 'customer' only (supplier positive balances are not
+  // customer receivables).
   const totalReceivables = visibleCustomersByKind
-    .filter((c) => c.balance > 0)
+    .filter((c) => c.kind === 'customer' && c.balance > 0)
     .reduce((s, c) => s + c.balance, 0);
   const totalPayables = visibleCustomersByKind
     .filter((c) => c.balance < 0)

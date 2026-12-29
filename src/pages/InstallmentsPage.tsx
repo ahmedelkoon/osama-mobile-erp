@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Calculator, CalendarClock, CheckCircle2, Printer, Share2, Wallet } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { formatEGP } from '../utils/format';
+import { addMonthsClamped, formatEGP } from '../utils/format';
 import { ProductPickerField } from '../components/ProductPickerModal';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import type { InstallmentContract } from '../types';
@@ -70,12 +70,16 @@ export function InstallmentsPage() {
     const totalPayable = downPayment + adminFee + totalFinancedWithInterest;
 
     const schedule = Array.from({ length: Math.min(months, 24) }, (_, idx) => {
-      const d = new Date(firstDueDate || new Date().toISOString());
-      d.setMonth(d.getMonth() + idx);
+      // Clamp to month end (31 Jan + 1 month = 28/29 Feb, never 3 Mar),
+      // and let the last installment absorb the rounding difference so
+      // the schedule sums exactly to the financed total.
+      const isLast = idx === Math.min(months, 24) - 1;
       return {
         num: idx + 1,
-        due: d.toISOString().slice(0, 10),
-        amount: monthly,
+        due: addMonthsClamped(firstDueDate || new Date().toISOString(), idx).slice(0, 10),
+        amount: isLast
+          ? Math.max(0, totalFinancedWithInterest - monthly * (Math.min(months, 24) - 1))
+          : monthly,
       };
     });
     return { financed, totalInterest, monthly, totalPayable, schedule };

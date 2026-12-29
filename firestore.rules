@@ -65,12 +65,19 @@ service cloud.firestore {
         || (isActiveWorkspaceMember(workspaceOwnerId) && memberDoc().role == 'manager');
     }
 
+    // Settings are owner/manager/program-manager only. A reports or settings
+    // tab alone must never grant saving system settings.
     function canManageSettings(workspaceOwnerId) {
       return isWorkspaceManager(workspaceOwnerId)
         || (isActiveWorkspaceMember(workspaceOwnerId)
-          && (memberDoc().get('canManageProgram', false) == true
-            || (memberDoc().role in ['manager', 'cashier', 'technician']
-              && memberDoc().allowedTabs.hasAny(['settings', 'reports']))));
+          && memberDoc().get('canManageProgram', false) == true);
+    }
+
+    function settingsDiscountCap(workspaceOwnerId) {
+      return exists(/databases/$(database)/documents/settings/$(workspaceOwnerId))
+        ? get(/databases/$(database)/documents/settings/$(workspaceOwnerId)).data
+            .get('maxCashierDiscountPercent', 15)
+        : 15;
     }
 
     function canReadWithAnyTab(workspaceOwnerId, tabs) {
@@ -86,15 +93,22 @@ service cloud.firestore {
     }
 
     function passesStaffSaleLimits(data) {
+      // Effective percent cap: the shop-wide settings cap is a ceiling.
+      // A per-user cap of 0 means "use the shop cap", never "unlimited";
+      // a shop cap of 0 means no cashier discount at all.
+      let shopCap = settingsDiscountCap(data.ownerId);
+      let userCap = memberDoc().get('maxDiscountPercent', 0);
+      let effectiveCap = userCap > 0 && userCap < shopCap ? userCap : shopCap;
       return isWorkspaceOwner(data.ownerId)
+        || memberDoc().role == 'manager'
         || (
           (memberDoc().get('allowCreditSale', true) == true || data.paidAmount >= data.total)
           && (
             memberDoc().get('perms', {}).get('allowInvoiceDiscount', true) == true
               ? (data.subtotal == 0
                   ? data.discount == 0
-                  : (memberDoc().get('maxDiscountPercent', 0) == 0
-                    || data.discount * 100 <= data.subtotal * (memberDoc().get('maxDiscountPercent', 100) + 0.01)))
+                  : data.discount < data.subtotal
+                    && data.discount * 100 <= data.subtotal * (effectiveCap + 0.01))
                 && (memberDoc().get('maxDiscountAmount', 0) == 0
                   || data.discount <= memberDoc().get('maxDiscountAmount', 0))
               : data.discount == 0
@@ -514,7 +528,7 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedAt, 64);
     }
 
-    function isValidSettings(data) {
+    function isValidSettingsCore(data) {
       return hasRequiredFields(data, [
           'ownerId', 'shopName', 'shopNameEn', 'tagline', 'orderPhone',
           'supportPhone1', 'supportPhone2', 'address', 'invoicePrefix',
@@ -531,59 +545,46 @@ service cloud.firestore {
         && isOptionalString(data.supportPhone1, 40)
         && isOptionalString(data.supportPhone2, 40)
         && isOptionalString(data.address, 240)
-        && (!('taxNumber' in data) || isOptionalString(data.taxNumber, 64))
-        && (!('commercialReg' in data) || isOptionalString(data.commercialReg, 64))
-        && (!('vatRate' in data) || (data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 100))
-        && (!('autoApplyVat' in data) || data.autoApplyVat is bool)
-        && (!('fontScale' in data) || (data.fontScale is number && data.fontScale >= 75 && data.fontScale <= 150))
         && isOptionalString(data.invoicePrefix, 16)
         && isOptionalString(data.repairPrefix, 16)
-        && (!('quotePrefix' in data) || isOptionalString(data.quotePrefix, 16))
-        && data.printWidth in ['80mm', '58mm', 'A4']
-        && (!('showImeiOnInvoice' in data) || data.showImeiOnInvoice is bool)
-        && (!('showBalanceOnInvoice' in data) || data.showBalanceOnInvoice is bool)
-        && (!('showSellerOnInvoice' in data) || data.showSellerOnInvoice is bool)
+        && isOptionalString(data.whatsappRepairTemplate, 1500)
+        && isOptionalString(data.invoiceFooter, 300)
+        && (data.updatedAt is string || data.updatedAt is timestamp);
+    }
+
+    function isValidSettingsPricing(data) {
+      return data.printWidth in ['80mm', '58mm', 'A4']
         && data.lossSalePolicy in ['warn', 'block', 'allow']
         && data.autoMarkupDevices is number && data.autoMarkupDevices >= 0 && data.autoMarkupDevices <= 500
         && data.autoMarkupAccessories is number && data.autoMarkupAccessories >= 0 && data.autoMarkupAccessories <= 500
         && data.autoMarkupParts is number && data.autoMarkupParts >= 0 && data.autoMarkupParts <= 500
         && data.commissionTiming in ['on_delivery', 'on_ready']
-        && (!('storeOpen' in data) || data.storeOpen is bool)
-        && (!('hideStorePrices' in data) || data.hideStorePrices is bool)
-        && (!('facebookUrl' in data) || isOptionalString(data.facebookUrl, 300))
-        && (!('instagramUrl' in data) || isOptionalString(data.instagramUrl, 300))
-        && isOptionalString(data.whatsappRepairTemplate, 1500)
-        && (!('whatsappDebtTemplate' in data) || isOptionalString(data.whatsappDebtTemplate, 1500))
-        && isOptionalString(data.invoiceFooter, 300)
-        && (!('customWalletsCsv' in data) || isOptionalString(data.customWalletsCsv, 1200))
-        && (!('branches' in data) || (data.branches is list && data.branches.size() <= 50))
+        && (!('vatRate' in data) || (data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 100))
+        && (!('autoApplyVat' in data) || data.autoApplyVat is bool)
+        && (!('fontScale' in data) || (data.fontScale is number && data.fontScale >= 75 && data.fontScale <= 150))
+        && (!('rememberCustomerPriceMonths' in data) || (data.rememberCustomerPriceMonths is number && data.rememberCustomerPriceMonths >= 1 && data.rememberCustomerPriceMonths <= 120))
+        && (!('maxCashierDiscountPercent' in data) || (data.maxCashierDiscountPercent is number && data.maxCashierDiscountPercent >= 0 && data.maxCashierDiscountPercent <= 100));
+    }
+
+    function isValidSettingsLists(data) {
+      return (!('branches' in data) || (data.branches is list && data.branches.size() <= 50))
         && (!('wallets' in data) || (data.wallets is list && data.wallets.size() <= 50))
         && (!('userOrder' in data) || (data.userOrder is list && data.userOrder.size() <= 100))
-        && (!('priceList1' in data) || isOptionalString(data.priceList1, 40))
-        && (!('priceList2' in data) || isOptionalString(data.priceList2, 40))
-        && (!('priceList3' in data) || isOptionalString(data.priceList3, 40))
-        && (!('priceList4' in data) || isOptionalString(data.priceList4, 40))
-        && (!('rememberCustomerPrice' in data) || data.rememberCustomerPrice is bool)
-        && (!('rememberCustomerPriceMonths' in data) || (data.rememberCustomerPriceMonths is number && data.rememberCustomerPriceMonths >= 1 && data.rememberCustomerPriceMonths <= 120))
-        && (!('currencyName' in data) || isOptionalString(data.currencyName, 32))
-        && (!('currencySubUnitCount' in data) || (data.currencySubUnitCount is number && data.currencySubUnitCount >= 1 && data.currencySubUnitCount <= 10000))
-        && (!('currencySubUnitName' in data) || isOptionalString(data.currencySubUnitName, 32))
-        && (!('currencySymbol' in data) || isOptionalString(data.currencySymbol, 16))
-        && (!('posAutoPrint' in data) || data.posAutoPrint is bool)
-        && (!('posInstantScanSave' in data) || data.posInstantScanSave is bool)
-        && (!('posOpenCashDialog' in data) || data.posOpenCashDialog is bool)
-        && (!('posAllowDuplicateRows' in data) || data.posAllowDuplicateRows is bool)
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
-        && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
-        && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
-        && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
-        && (!('maxCashierDiscountPercent' in data) || (data.maxCashierDiscountPercent is number && data.maxCashierDiscountPercent >= 0 && data.maxCashierDiscountPercent <= 100))
         && (!('blockZeroStockSale' in data) || data.blockZeroStockSale is bool)
         && (!('requireOpenShift' in data) || data.requireOpenShift is bool)
         && (!('enforceCreditLimit' in data) || data.enforceCreditLimit is bool)
+        && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
+        && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
+        && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
         && (!('ownerPinHash' in data) || isOptionalString(data.ownerPinHash, 128))
-        && (!('ownerPinSalt' in data) || isOptionalString(data.ownerPinSalt, 64))
-        && isNonEmptyString(data.updatedAt, 64);
+        && (!('ownerPinSalt' in data) || isOptionalString(data.ownerPinSalt, 64));
+    }
+
+    function isValidSettings(data) {
+      return isValidSettingsCore(data)
+        && isValidSettingsPricing(data)
+        && isValidSettingsLists(data);
     }
 
     match /products/{productId} {
@@ -729,14 +730,10 @@ service cloud.firestore {
       allow delete: if isWorkspaceOwner(ownerId);
       allow create: if canManageSettings(ownerId)
         && request.resource.data.ownerId == ownerId
-        && request.resource.data.shopName is string
-        && request.resource.data.shopName.size() > 0
-        && request.resource.data.keys().size() <= 80;
+        && isValidSettings(request.resource.data);
       allow update: if canManageSettings(ownerId)
         && request.resource.data.ownerId == resource.data.ownerId
-        && request.resource.data.shopName is string
-        && request.resource.data.shopName.size() > 0
-        && request.resource.data.keys().size() <= 80;
+        && isValidSettings(request.resource.data);
     }
 
     function isValidOwnerSecrets(data) {

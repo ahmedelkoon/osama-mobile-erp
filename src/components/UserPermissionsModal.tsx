@@ -984,6 +984,11 @@ export function UserPermissionsModal({
                       <Dot color="red" />
                       <span>الخزائن المسموح بها</span>
                     </span>
+                    <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                      الخزينة المفعّلة في الإعدادات لا تظهر لهذا المستخدم في البيع أو الشراء
+                      إلا إذا كانت محددة هنا. تفعيل خزينة جديدة (مثل خزينة المحل) لا يضيفها
+                      تلقائياً لأي مستخدم.
+                    </p>
                     {!isLocked && (
                       <div className="flex items-center gap-1.5 text-[10px]">
                         <button

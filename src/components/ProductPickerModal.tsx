@@ -298,14 +298,22 @@ export function ProductPickerModal({
     if (open) {
       setWarehouseFilter(defaultWarehouse);
       setStockFilter(onlyInStock ? 'in_stock' : 'all');
-      setGlobalQ(initialQuery || '');
       setActiveRowIdx(0);
       setColMenuOpen(false);
       setTimeout(() => {
         searchInputRef.current?.focus();
       }, 20);
     }
-  }, [open, defaultWarehouse, onlyInStock, initialQuery]);
+  }, [open, defaultWarehouse, onlyInStock]);
+
+  // Keep the picker search in sync with the POS search box while open, so
+  // Enter can never act on a stale, unfiltered list.
+  useEffect(() => {
+    if (open) {
+      setGlobalQ(initialQuery || '');
+      setActiveRowIdx(0);
+    }
+  }, [open, initialQuery]);
 
   const categories = useMemo(
     () => Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort(),
@@ -532,17 +540,30 @@ export function ProductPickerModal({
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActiveRowIdx((i) => Math.max(0, i - 1));
-      } else if (e.key === 'Enter' && filtered[activeRowIdx]) {
+      } else if (e.key === 'Enter') {
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag !== 'BUTTON' && tag !== 'SELECT') {
           e.preventDefault();
-          handlePick(filtered[activeRowIdx]);
+          // Enter (e.g. from a barcode scanner) may only add an exact
+          // barcode/SKU/IMEI match or the single visible result. It must
+          // never add an unrelated highlighted row.
+          const q = globalQ.trim().toLowerCase();
+          const exact = q
+            ? filtered.find(
+                (p) =>
+                  p.sku.toLowerCase() === q ||
+                  (p.barcode2 || '').toLowerCase() === q ||
+                  (p.imei || '').toLowerCase() === q
+              )
+            : undefined;
+          if (exact) handlePick(exact);
+          else if (filtered.length === 1) handlePick(filtered[0]);
         }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, filtered, activeRowIdx, multiAdd]);
+  }, [open, filtered, activeRowIdx, multiAdd, globalQ]);
 
   if (!open) return null;
 
