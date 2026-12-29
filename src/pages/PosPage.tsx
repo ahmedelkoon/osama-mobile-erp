@@ -334,6 +334,10 @@ export function PosPage({
     setSahlUiPrefs(next);
     saveSahlPosUiPrefs(workspaceOwnerId, next);
   };
+  const [stagedProduct, setStagedProduct] = useState<Product | null>(null);
+  const [stagedQty, setStagedQty] = useState<number>(1);
+  const [stagedPrice, setStagedPrice] = useState<number>(0);
+  const classicSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Shared Modals: F11 Cash Dialog, F7 Item Inspector, Quick Add Customer, Quick Customer Statement
   const [cashDialogOpen, setCashDialogOpen] = useState(false);
@@ -522,7 +526,8 @@ export function PosPage({
     !isOwner &&
     Boolean(currentAppUser?.perms?.allowSellUnavailableQty);
 
-  const addToCart = (p: Product) => {
+  const addToCart = (p: Product, customQty?: number, customPrice?: number) => {
+    const qtyToAdd = Math.max(1, Number(customQty) || 1);
     const liveQty = Math.max(0, Number(p.qty) || 0);
     if (!p.isService && liveQty <= 0) {
       if (!canSellUnavailableQty) {
@@ -533,7 +538,7 @@ export function PosPage({
     }
     const remembered = customerId ? getCustomerLastPrice(customerId, p.id) : null;
     const basePrice = pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice;
-    const unitPrice = remembered ?? basePrice;
+    const unitPrice = customPrice !== undefined ? Math.max(0, Number(customPrice) || 0) : (remembered ?? basePrice);
     const newRowId = `${p.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     setViewedSaleIndex(null);
@@ -542,7 +547,7 @@ export function PosPage({
         .filter((i) => i.productId === p.id)
         .reduce((sum, i) => sum + (Number(i.qty) || 0), 0);
 
-      if (!p.isService && !canSellUnavailableQty && totalInCart >= liveQty) {
+      if (!p.isService && !canSellUnavailableQty && totalInCart + qtyToAdd > liveQty) {
         pushToast(`الكمية المتاحة من "${p.name}" هي ${liveQty} فقط — لا يمكن إضافة عدد أكبر!`, 'warning');
         return prev;
       }
@@ -556,7 +561,8 @@ export function PosPage({
             k === idx
               ? {
                   ...i,
-                  qty: i.qty + 1,
+                  qty: i.qty + qtyToAdd,
+                  unitPrice: customPrice !== undefined ? unitPrice : i.unitPrice,
                   maxQty: p.isService || canSellUnavailableQty ? 9999 : liveQty,
                 }
               : i
@@ -573,7 +579,7 @@ export function PosPage({
           name: p.name,
           warehouse: p.warehouse,
           imei: p.imei,
-          qty: 1,
+          qty: qtyToAdd,
           unitPrice,
           costPrice: p.costPrice,
           minPrice: p.minPrice || 0,
@@ -583,6 +589,40 @@ export function PosPage({
         },
       ];
     });
+  };
+
+  const stageOrAddProduct = (p: Product) => {
+    const liveQty = Math.max(0, Number(p.qty) || 0);
+    if (!p.isService && liveQty <= 0 && !canSellUnavailableQty) {
+      pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
+      return;
+    }
+    if (isClassic && !sahlUiPrefs.addOnSelect) {
+      const remembered = customerId ? getCustomerLastPrice(customerId, p.id) : null;
+      const basePrice = pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice;
+      setStagedProduct(p);
+      setStagedQty(1);
+      setStagedPrice(remembered ?? basePrice);
+      setQueryText(p.name);
+      setTimeout(() => {
+        classicQtyInputRef.current?.focus();
+        classicQtyInputRef.current?.select();
+      }, 60);
+      return;
+    }
+    addToCart(p);
+  };
+
+  const commitStagedProduct = () => {
+    if (!stagedProduct) return;
+    addToCart(stagedProduct, stagedQty, stagedPrice);
+    setStagedProduct(null);
+    setStagedQty(1);
+    setStagedPrice(0);
+    setQueryText('');
+    setTimeout(() => {
+      classicSearchInputRef.current?.focus();
+    }, 50);
   };
 
   const updateRowQty = (rowKey: string, nextQty: number) => {
@@ -2430,22 +2470,55 @@ export function PosPage({
                           1
                         </span>
                         <input
-                          value={queryText}
-                          onClick={() => setPosPickerOpen(true)}
+                          ref={classicSearchInputRef}
+                          value={stagedProduct ? stagedProduct.name : queryText}
+                          onClick={() => {
+                            if (!stagedProduct) setPosPickerOpen(true);
+                          }}
                           onChange={(e) => {
+                            if (stagedProduct) setStagedProduct(null);
                             setQueryText(e.target.value);
                             if (!posPickerOpen) setPosPickerOpen(true);
                           }}
                           onKeyDown={(e) => {
+                            if (e.key === 'Escape' && stagedProduct) {
+                              e.preventDefault();
+                              setStagedProduct(null);
+                              setQueryText('');
+                              return;
+                            }
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              handleBarcodeEnter(queryText, () => setQueryText(''));
+                              if (stagedProduct) {
+                                classicQtyInputRef.current?.focus();
+                                classicQtyInputRef.current?.select();
+                              } else {
+                                handleBarcodeEnter(queryText, () => setQueryText(''));
+                              }
                             }
                           }}
                           placeholder="ابحث عن الصنف بالإسم أو الكود أو الباركود..."
-                          className="w-full h-10 pr-8 pl-16 rounded bg-emerald-50/90 dark:bg-slate-900 border-2 border-emerald-600/80 text-xs font-extrabold outline-none focus:bg-white dark:focus:bg-slate-950 cursor-pointer focus:cursor-text"
+                          className={`w-full h-10 pr-8 pl-20 rounded border-2 text-xs font-extrabold outline-none focus:bg-white dark:focus:bg-slate-950 cursor-pointer focus:cursor-text ${
+                            stagedProduct
+                              ? 'bg-emerald-500/20 dark:bg-emerald-950/40 border-emerald-600 text-emerald-950 dark:text-emerald-100'
+                              : 'bg-emerald-50/90 dark:bg-slate-900 border-emerald-600/80'
+                          }`}
                         />
                         <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                          {stagedProduct && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStagedProduct(null);
+                                setQueryText('');
+                                classicSearchInputRef.current?.focus();
+                              }}
+                              className="p-1 rounded bg-rose-500 text-white hover:bg-rose-600"
+                              title="إلغاء الصنف المحدد (Esc)"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <BarcodeScanButton
                             onScan={(code) => handleBarcodeEnter(code, () => setQueryText(''))}
                             title="لقط باركود الصنف بالكاميرا"
@@ -2465,7 +2538,8 @@ export function PosPage({
                       <button
                         type="button"
                         onClick={() => {
-                          if (activeCartItem) openInspector(activeCartItem.productId);
+                          if (stagedProduct) openInspector(stagedProduct.id);
+                          else if (activeCartItem) openInspector(activeCartItem.productId);
                           else setPosPickerOpen(true);
                         }}
                         className="px-2.5 rounded bg-[#f0c430] hover:bg-[#e5b51c] text-slate-950 border border-[#d4a514] font-black text-xs flex items-center gap-1 shrink-0"
@@ -2476,7 +2550,7 @@ export function PosPage({
                       </button>
                     </div>
 
-                    {/* [2] Qty of Active Row */}
+                    {/* [2] Qty of Staged Product OR Active Row */}
                     <div className="col-span-5 md:col-span-2 relative flex items-center">
                       <span className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center pointer-events-none">
                         2
@@ -2485,18 +2559,51 @@ export function PosPage({
                         ref={classicQtyInputRef}
                         type="number"
                         min={1}
-                        disabled={!activeCartItem}
-                        value={activeCartItem ? activeCartItem.qty : 1}
+                        disabled={!stagedProduct && !activeCartItem}
+                        value={stagedProduct ? stagedQty : activeCartItem ? activeCartItem.qty : 1}
                         onChange={(e) => {
+                          const val = Math.max(1, Number(e.target.value) || 1);
+                          if (stagedProduct) {
+                            const maxStock = stagedProduct.isService || canSellUnavailableQty ? 9999 : Math.max(1, Number(stagedProduct.qty) || 1);
+                            if (val > maxStock) {
+                              pushToast(`الكمية المتاحة من "${stagedProduct.name}" هي ${maxStock} فقط`, 'warning');
+                              setStagedQty(maxStock);
+                            } else {
+                              setStagedQty(val);
+                            }
+                            return;
+                          }
                           if (!activeCartItem) return;
-                          updateRowQty(activeRowKey, Math.max(1, Number(e.target.value) || 1));
+                          updateRowQty(activeRowKey, val);
                         }}
-                        className="w-full h-10 pr-8 pl-2 rounded bg-emerald-50/90 dark:bg-slate-900 border-2 border-emerald-600/60 text-xs font-black text-center disabled:opacity-60 outline-none"
-                        title="الكمية للسطر المحدد (F5)"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && stagedProduct) {
+                            e.preventDefault();
+                            setStagedProduct(null);
+                            setQueryText('');
+                            classicSearchInputRef.current?.focus();
+                            return;
+                          }
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (canEditSalePrice || !stagedProduct) {
+                              classicPriceInputRef.current?.focus();
+                              classicPriceInputRef.current?.select();
+                            } else {
+                              commitStagedProduct();
+                            }
+                          }
+                        }}
+                        className={`w-full h-10 pr-8 pl-2 rounded border-2 text-xs font-black text-center disabled:opacity-60 outline-none ${
+                          stagedProduct
+                            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-500 ring-2 ring-amber-400/40'
+                            : 'bg-emerald-50/90 dark:bg-slate-900 border-emerald-600/60'
+                        }`}
+                        title="الكمية (اضغط Enter للانتقال للسعر)"
                       />
                     </div>
 
-                    {/* [3] Price of Active Row */}
+                    {/* [3] Price of Staged Product OR Active Row */}
                     <div className="col-span-5 md:col-span-3 relative flex items-center">
                       <span className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center pointer-events-none">
                         3
@@ -2504,24 +2611,57 @@ export function PosPage({
                       <input
                         ref={classicPriceInputRef}
                         type="number"
-                        disabled={!activeCartItem || !canEditSalePrice}
-                        value={activeCartItem ? activeCartItem.unitPrice : 0}
+                        disabled={(!stagedProduct && !activeCartItem) || !canEditSalePrice}
+                        value={stagedProduct ? stagedPrice : activeCartItem ? activeCartItem.unitPrice : 0}
                         onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          if (stagedProduct) {
+                            setStagedPrice(val);
+                            return;
+                          }
                           if (!activeCartItem) return;
-                          updateRowPrice(activeRowKey, Number(e.target.value) || 0);
+                          updateRowPrice(activeRowKey, val);
                         }}
-                        className="w-full h-10 pr-8 pl-2 rounded bg-emerald-50/90 dark:bg-slate-900 border-2 border-emerald-600/60 text-xs font-black text-center disabled:opacity-60 outline-none"
-                        title="سعر البيع للسطر المحدد (F6)"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && stagedProduct) {
+                            e.preventDefault();
+                            setStagedProduct(null);
+                            setQueryText('');
+                            classicSearchInputRef.current?.focus();
+                            return;
+                          }
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (stagedProduct) {
+                              commitStagedProduct();
+                            } else {
+                              classicSearchInputRef.current?.focus();
+                            }
+                          }
+                        }}
+                        className={`w-full h-10 pr-8 pl-2 rounded border-2 text-xs font-black text-center disabled:opacity-60 outline-none ${
+                          stagedProduct
+                            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-500'
+                            : 'bg-emerald-50/90 dark:bg-slate-900 border-emerald-600/60'
+                        }`}
+                        title="سعر البيع (اضغط Enter لإضافة الصنف للفاتورة)"
                       />
                     </div>
 
-                    {/* [4] Add / Open Picker Button */}
+                    {/* [4] Commit Staged Product OR Open Picker Button */}
                     <div className="col-span-2 md:col-span-1">
                       <button
                         type="button"
-                        onClick={() => setPosPickerOpen(true)}
-                        className="w-full h-10 rounded bg-[#f0c430] hover:bg-[#e5b51c] border-2 border-[#d4a514] text-slate-950 font-black text-xs flex items-center justify-center gap-0.5"
-                        title="إضافة صنف (4)"
+                        onClick={() => {
+                          if (stagedProduct) commitStagedProduct();
+                          else setPosPickerOpen(true);
+                        }}
+                        className={`w-full h-10 rounded border-2 font-black text-xs flex items-center justify-center gap-0.5 ${
+                          stagedProduct
+                            ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-700 text-white animate-pulse'
+                            : 'bg-[#f0c430] hover:bg-[#e5b51c] border-[#d4a514] text-slate-950'
+                        }`}
+                        title={stagedProduct ? 'تأكيد إضافة الصنف للفاتورة (Enter)' : 'إضافة صنف (4)'}
                       >
                         <span>4</span>
                         <Check className="w-4 h-4 stroke-[3]" />
@@ -2951,7 +3091,7 @@ export function PosPage({
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() => addToCart(p)}
+                      onClick={() => stageOrAddProduct(p)}
                       className="px-2.5 py-1 rounded bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition"
                       title={`${p.name} — ${formatEGP(pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice)}`}
                     >
@@ -4647,8 +4787,8 @@ export function PosPage({
           setQueryText('');
         }}
         onSelect={(p) => {
-          addToCart(p);
-          setQueryText('');
+          setPosPickerOpen(false);
+          stageOrAddProduct(p);
         }}
         title="البحث عن الأصناف بالأعمدة والفلترة — نقطة البيع (POS)"
         multiAdd={false}

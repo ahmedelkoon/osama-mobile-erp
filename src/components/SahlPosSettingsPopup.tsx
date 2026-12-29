@@ -27,7 +27,7 @@ export interface SahlPosUiPrefs {
 }
 
 export const DEFAULT_SAHL_POS_UI_PREFS: SahlPosUiPrefs = {
-  addOnSelect: true,
+  addOnSelect: false,
   showQuickShelf: true,
   autoShowMoreOnAdd: false,
   fields: {
