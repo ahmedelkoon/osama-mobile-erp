@@ -906,9 +906,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : fallback;
     };
+    const nextSeqSku = () => {
+      let maxNum = 0;
+      for (const p of products) {
+        const n = Number(String(p.sku || '').trim());
+        if (Number.isInteger(n) && n > maxNum && n < 100000000) maxNum = n;
+      }
+      return String(maxNum + 1);
+    };
     const raw: Record<string, unknown> = {
       ...item,
-      sku: String(item.sku || '').trim().slice(0, 64) || String(Math.floor(1000 + Math.random() * 8999)),
+      sku: String(item.sku || '').trim().slice(0, 64) || nextSeqSku(),
       barcode2: String(item.barcode2 || '').trim().slice(0, 64),
       name: String(item.name || '').trim().slice(0, 200),
       warehouse: ['devices', 'accessories', 'parts', 'assets'].includes(String(item.warehouse))

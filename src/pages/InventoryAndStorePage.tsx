@@ -158,19 +158,19 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     `622${String(Math.floor(100000000 + Math.random() * 899999999))}`;
 
   const blankProductForm = () => ({
-    sku: String(Math.floor(1000 + Math.random() * 8999)),
+    sku: '',
     barcode2: '',
     name: '',
     warehouse: 'parts' as WarehouseType,
     category: 'شاشات',
-    brand: 'Apple',
+    brand: '',
     imei: '',
-    condition: 'أصلي',
+    condition: '',
     unit: 'قطعة',
     alternatives: '',
-    monthlyTarget: 4,
-    qty: 1,
-    minQty: 2,
+    monthlyTarget: 0,
+    qty: 0,
+    minQty: 0,
     costPrice: 0,
     minPrice: 0,
     retailPrice: 0,
@@ -767,7 +767,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
           const invColumns: SmartColumn<Product>[] = [
             {
               key: 'sku',
-              label: 'الكود / الباركود',
+              label: 'رقم الصنف',
               defaultWidth: 120,
               sortable: true,
               filterType: 'text',
