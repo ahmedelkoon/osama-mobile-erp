@@ -900,6 +900,94 @@ export function UserPermissionsModal({
           );
         })()}
 
+        {/* Select All / Deselect All Permissions Bar */}
+        {(() => {
+          const allPermKeys = Object.keys(
+            DEFAULT_PERMS_BY_ROLE('manager')
+          ) as (keyof UserPermissionsMap)[];
+          const enabledPermCount = allPermKeys.filter((k) => Boolean(form.perms[k])).length;
+          const allTopFlagsOn =
+            form.canManageProgram &&
+            form.canBackup &&
+            form.canRestoreBackup &&
+            form.canEditInvoiceNumbers &&
+            form.canEditDateTime &&
+            form.canSendEInvoices &&
+            form.canViewCosts &&
+            form.canEditSalePrice &&
+            form.allowCreditSale &&
+            !form.todaySalesOnly &&
+            !form.editTodaySalesOnly &&
+            !form.hideTreasuryBalance &&
+            !form.hideCustomerBalances;
+          const allSelected =
+            allPermKeys.length > 0 &&
+            enabledPermCount === allPermKeys.length &&
+            form.allowedTabs.length >= ALL_NAV_TABS.length &&
+            allTopFlagsOn;
+
+          const setAllPermissions = (enable: boolean) => {
+            const nextPerms: UserPermissionsMap = {};
+            allPermKeys.forEach((k) => {
+              nextPerms[k] = enable;
+            });
+            setForm((prev) => ({
+              ...prev,
+              perms: nextPerms,
+              allowedTabs: enable ? [...ALL_NAV_TABS] : (['dashboard'] as NavSection[]),
+              canManageProgram: enable,
+              canBackup: enable,
+              canRestoreBackup: enable,
+              canEditInvoiceNumbers: enable,
+              canEditDateTime: enable,
+              canSendEInvoices: enable,
+              canViewCosts: enable,
+              canEditSalePrice: enable,
+              allowCreditSale: enable,
+              todaySalesOnly: !enable,
+              editTodaySalesOnly: !enable,
+              hideTreasuryBalance: !enable,
+              hideCustomerBalances: !enable,
+              maxDiscountPercent: enable ? 100 : 0,
+              maxDiscountAmount: enable ? prev.maxDiscountAmount : 0,
+            }));
+          };
+
+          return (
+            <div className="px-4 sm:px-5 py-2 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label className="inline-flex items-center gap-2 font-black text-slate-800 dark:text-slate-100 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={(e) => setAllPermissions(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                />
+                <span>تحديد كل الصلاحيات للمستخدم</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  {enabledPermCount} / {allPermKeys.length}
+                </span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAllPermissions(true)}
+                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition"
+                >
+                  تحديد الكل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllPermissions(false)}
+                  className="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 font-bold text-[11px] transition"
+                >
+                  إلغاء الكل
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 7 Sahl Tabs Strip */}
         <div className="px-3 sm:px-5 pt-2.5 bg-[#f1f5f9] dark:bg-slate-900 border-b border-slate-300 dark:border-slate-700 flex items-end gap-1 overflow-x-auto no-scrollbar">
           {PERM_TABS.map((t) => {

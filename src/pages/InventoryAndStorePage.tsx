@@ -333,8 +333,12 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
       if (after === 'close') {
         setShowModal(false);
       } else if (after === 'new') {
+        const nextBlank = blankProductForm();
         setEditing(null);
-        setForm(blankProductForm());
+        setForm(nextBlank);
+        setAutoCalcPriceFromCost(false);
+        setItemCardTab('basic');
+        setItemCardSnapshot(JSON.stringify(nextBlank));
       } else {
         setEditing(null);
         setForm((prev) => ({
@@ -1591,7 +1595,11 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                   const calc = (v: number) =>
                     Math.max(0, roundUpTo5(bulkMode === 'fixed' ? v + bulkPct : v * (1 + bulkPct / 100)));
                   const patch: Partial<Product> = {};
-                  if (bulkTarget === 'retail' || bulkTarget === 'both') patch.retailPrice = calc(baseRetail);
+                  if (bulkTarget === 'retail' || bulkTarget === 'both') {
+                    const nextRetail = calc(baseRetail);
+                    patch.retailPrice = nextRetail;
+                    if (p.showInStore) patch.storePrice = nextRetail;
+                  }
                   if (bulkTarget === 'wholesale' || bulkTarget === 'both') patch.wholesalePrice = calc(baseWhole);
                   await updateProduct(p.id, patch);
                 }

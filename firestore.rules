@@ -448,7 +448,7 @@ service cloud.firestore {
           'canManageProgram', 'canBackup', 'canRestoreBackup',
           'canEditInvoiceNumbers', 'canEditDateTime', 'canSendEInvoices',
           'allowedWarehouses', 'allowedWallets', 'forcedTransferTargetWallet',
-          'perms', 'pinHash', 'pinSalt', 'active', 'createdAt'
+          'perms', 'pinHash', 'pinSalt', 'active', 'lastLoginAt', 'createdAt'
         ])
         && isNonEmptyString(data.uid, 128)
         && isNonEmptyString(data.ownerId, 128)
@@ -488,6 +488,7 @@ service cloud.firestore {
         && (!('pinHash' in data) || isOptionalString(data.pinHash, 128))
         && (!('pinSalt' in data) || isOptionalString(data.pinSalt, 64))
         && data.active is bool
+        && (!('lastLoginAt' in data) || isOptionalString(data.lastLoginAt, 64))
         && isNonEmptyString(data.createdAt, 64);
     }
 

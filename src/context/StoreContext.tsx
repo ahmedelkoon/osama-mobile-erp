@@ -922,14 +922,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       return String(maxNum + 1);
     };
+    const cleanCustomFields =
+      item.customFields && typeof item.customFields === 'object'
+        ? Object.fromEntries(
+            Object.entries(item.customFields)
+              .filter(([k, v]) => k.trim() && String(v ?? '').trim())
+              .slice(0, 15)
+              .map(([k, v]) => [k.trim(), String(v).trim().slice(0, 160)])
+          )
+        : undefined;
     const raw: Record<string, unknown> = {
-      ...item,
       sku: String(item.sku || '').trim().slice(0, 64) || nextSeqSku(),
       barcode2: String(item.barcode2 || '').trim().slice(0, 64),
       name: String(item.name || '').trim().slice(0, 200),
       warehouse: ['devices', 'accessories', 'parts', 'assets'].includes(String(item.warehouse))
         ? item.warehouse
         : 'parts',
+      ...(item.branch ? { branch: String(item.branch).trim().slice(0, 80) } : {}),
       category: String(item.category || '').trim().slice(0, 80) || 'عام',
       brand: String(item.brand || '').trim().slice(0, 60),
       imei: String(item.imei || '').trim().slice(0, 64),
@@ -951,6 +960,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       showInStore: Boolean(item.showInStore),
       storePrice: num(item.storePrice, 0),
       notes: String(item.notes || '').trim().slice(0, 500),
+      ...(cleanCustomFields && Object.keys(cleanCustomFields).length > 0 ? { customFields: cleanCustomFields } : {}),
     };
     return Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
   };
@@ -973,6 +983,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast(`تمت إضافة الصنف "${clean.name}" للمخزن`, 'success');
       return true;
     } catch (err) {
+      pushToast('تعذّر حفظ الصنف الجديد — راجع البيانات أو الصلاحيات وأعد المحاولة', 'error');
       handleFirestoreError(err, OperationType.CREATE, 'products');
       return false;
     }
@@ -982,9 +993,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const u = await ensureUser();
     if (!u) return false;
     try {
-      const { id: _id, ownerId: _o, ...rest } = patch;
+      const { id: _id, ownerId: _o, updatedAt: _u, ...rest } = patch;
       const existing = products.find((p) => p.id === id);
-      const clean = sanitizeProductPayload({ ...existing, ...rest });
+      const { id: _eid, ownerId: _eo, updatedAt: _eu, ...existingRest } = existing || ({} as Partial<Product>);
+      const clean = sanitizeProductPayload({ ...existingRest, ...rest });
       if (!clean.name) {
         pushToast('يرجى إدخال اسم الصنف أولاً', 'error');
         return false;
@@ -996,6 +1008,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast('تم تحديث بيانات الصنف', 'success');
       return true;
     } catch (err) {
+      pushToast('تعذّر حفظ تعديل الصنف — راجع البيانات أو الصلاحيات وأعد المحاولة', 'error');
       handleFirestoreError(err, OperationType.UPDATE, `products/${id}`);
       return false;
     }
@@ -1412,6 +1425,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
       return { id: saleRef.id, ...saleData };
     } catch (err) {
+      pushToast('تعذّر حفظ الفاتورة — راجع البيانات أو الصلاحيات أو الاتصال وأعد المحاولة', 'error');
       handleFirestoreError(err, OperationType.WRITE, 'sales');
     }
   };

@@ -1050,9 +1050,17 @@ export function PosPage({
       pushToast(`سعر "${belowMinPriceItem.name}" أقل من أقل سعر بيع مسموح!`, 'error');
       return;
     }
-    if (status === 'completed' && hasLossItem && (!canSellBelowCost || settings.lossSalePolicy === 'block')) {
-      pushToast('صلاحيتك أو سياسة المحل تمنع البيع بسعر أقل من سعر الشراء!', 'error');
-      return;
+    if (status === 'completed' && hasLossItem) {
+      if (!isOwner && (!canSellBelowCost || settings.lossSalePolicy === 'block')) {
+        pushToast('صلاحيتك أو سياسة المحل تمنع البيع بسعر أقل من سعر الشراء!', 'error');
+        return;
+      }
+      if (isOwner && settings.lossSalePolicy === 'block') {
+        const ok = window.confirm(
+          'تنبيه: الفاتورة تحتوي على صنف بسعر أقل من سعر التكلفة/الشراء (أو بخسارة). هل تريد المتابعة وحفظ الفاتورة كمالك؟'
+        );
+        if (!ok) return;
+      }
     }
     if (activeTradeIn > 0 && !tradeInDevice.trim()) {
       pushToast('يرجى كتابة اسم/موديل الجهاز المستبدل قبل خصم قيمة الاستبدال!', 'error');
