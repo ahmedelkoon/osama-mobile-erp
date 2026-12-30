@@ -1,6 +1,6 @@
 # دليل التفعيل الكامل لواتساب الرسمي والوكيل الشخصي (جاهز للتنفيذ)
 
-> **الوضع الحالي للفرع `feat/whatsapp-agent-service` (`a5daa99`):**
+> **الوضع الحالي للفرع `feat/whatsapp-agent-service`:**
 > - كل الإصلاحات البرمجية والتحصينات مكتملة ومختبرة (`30/30` واتساب والوكيل + `14/14` الأساسية + `tsc` + `vite build`).
 > - الفرع `main` ما زال على `53b9f17` (`v2.48`) — **لا دمج ولا نشر ولا إرسال حقيقي حتى موافقة أحمد**.
 > - `WHATSAPP_DRY_RUN=true` افتراضياً ولا يُغلق إلا بقيمة `false` صريحة في بيئة اختبار منفصلة أولاً.
@@ -14,15 +14,28 @@
 | المفتاح في النظام | اسم القالب في Meta | الفئة | النص المقترح | مثال المتغيرات |
 | --- | --- | --- | --- | --- |
 | `order_confirmed` | `order_confirmed_ar` | `UTILITY` | `تم تأكيد طلبك رقم {{1}} بنجاح من أسامة موبايل بإجمالي {{2}} ج.م. سنقوم بإبلاغك فور تجهيز الطلب. لإيقاف الرسائل أرسل إيقاف.` | `ORD-1024`, `1450` |
-| `repair_ready` | `repair_ready_ar` | `UTILITY` | `عزيزنا العميل، جهازك ({{2}}) بأمر صيانة رقم {{1}} جاهز للاستلام الآن من أسامة موبايل. لإيقاف الرسائل أرسل إيقاف.` | `R-305`, `iPhone 13` |
-| `installment_reminder` | `installment_reminder_ar` | `UTILITY` | `تذكير ودي من أسامة موبايل: {{1}}، القسط المستحق بقيمة {{2}} ج.م موعده {{3}}. نتشرف بزيارتك. لإيقاف الرسائل أرسل إيقاف.` | `أحمد علي`, `650`, `2026-01-05` |
-| `payment_confirmed` | `payment_confirmed_ar` | `UTILITY` | `تم تسجيل دفعتك بنجاح لدى أسامة موبايل بقيمة {{2}} ج.م للمستند رقم {{1}}. شكراً لتعاملك معنا. لإيقاف الرسائل أرسل إيقاف.` | `PAY-881`, `650` |
+| `repair_ready` | `repair_ready_ar` | `UTILITY` | `عزيزنا العميل، أمر صيانة رقم {{1}} لجهازك ({{2}}) جاهز للاستلام الآن من أسامة موبايل. لإيقاف الرسائل أرسل إيقاف.` | `R-305`, `iPhone 13` |
+| `installment_reminder` | `installment_reminder_ar` | `UTILITY` | `تذكير ودي من أسامة موبايل: {{1}}، القسط المستحق بقيمة {{2}} ج.م موعده {{3}}. نتشرف بزيارتك. لإيقاف الرسائل أرسل إيقاف.` | `أحمد علي`, `650`, `2027-01-05` |
+| `payment_confirmed` | `payment_confirmed_ar` | `UTILITY` | `تم تسجيل دفعتك بنجاح لدى أسامة موبايل للمستند رقم {{1}} بقيمة {{2}} ج.م. شكراً لتعاملك معنا. لإيقاف الرسائل أرسل إيقاف.` | `PAY-881`, `650` |
 | `invoice_followup` | `invoice_followup_ar` | `MARKETING` | `مرحباً، نتابع معك بخصوص الفاتورة/العرض رقم {{1}} من أسامة موبايل. يسعدنا الرد على أي استفسار أو تأكيد الطلب. لإيقاف الرسائل أرسل إيقاف.` | `INV-2612-110` |
 | `owner_morning_report` | `owner_morning_report_ar` | `UTILITY` | `تقرير أسامة موبايل الصباحي ليوم {{1}}: {{2}}` | `2026-12-29`, `تقرير صباحي (2026-12-29) \| مبيعات: 12500 ج.م (14 فاتورة) \| صافي ربح: 2800 ج.م \| مشتريات: 4000 ج.م \| مديونيات العملاء: 6200 ج.م \| نواقص مخزون: 5 \| واتساب بانتظار رد: 2` |
 | `owner_evening_report` | `owner_evening_report_ar` | `UTILITY` | `تقرير أسامة موبايل المسائي ليوم {{1}}: {{2}}` | `2026-12-30`, `تقرير مسائي (2026-12-30) \| مبيعات: 9800 ج.م (11 فاتورة) \| صافي ربح: 2100 ج.م \| مشتريات: 3500 ج.م \| مديونيات العملاء: 5900 ج.م \| نواقص مخزون: 4 \| واتساب بانتظار رد: 1` |
 
-**ملاحظة مهمة:** بعد موافقة Meta على أي قالب، يجب تسجيل اعتماده داخل النظام وإلا سيُرفض الإرسال بكود `APPROVAL_REQUIRED`:
+**ملاحظة مهمة:** بعد موافقة Meta على أي قالب، يجب تسجيل اعتماده داخل النظام (نفّذ أمر الاعتماد الخاص بكل قالب تتم الموافقة عليه) وإلا سيُرفض الإرسال بكود `APPROVAL_REQUIRED`:
 ```bash
+# قوالب العملاء
+curl -X POST "$SERVICE_URL/api/whatsapp/templates/order_confirmed/approve" \
+  -H "X-Owner-Admin-Key: $OWNER_ADMIN_KEY"
+curl -X POST "$SERVICE_URL/api/whatsapp/templates/repair_ready/approve" \
+  -H "X-Owner-Admin-Key: $OWNER_ADMIN_KEY"
+curl -X POST "$SERVICE_URL/api/whatsapp/templates/installment_reminder/approve" \
+  -H "X-Owner-Admin-Key: $OWNER_ADMIN_KEY"
+curl -X POST "$SERVICE_URL/api/whatsapp/templates/payment_confirmed/approve" \
+  -H "X-Owner-Admin-Key: $OWNER_ADMIN_KEY"
+curl -X POST "$SERVICE_URL/api/whatsapp/templates/invoice_followup/approve" \
+  -H "X-Owner-Admin-Key: $OWNER_ADMIN_KEY"
+
+# قوالب تقارير المالك (09:00 و 23:30 بتوقيت القاهرة)
 curl -X POST "$SERVICE_URL/api/whatsapp/templates/owner_morning_report/approve" \
   -H "X-Owner-Admin-Key: $OWNER_ADMIN_KEY"
 curl -X POST "$SERVICE_URL/api/whatsapp/templates/owner_evening_report/approve" \
