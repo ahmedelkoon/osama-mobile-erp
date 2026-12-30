@@ -40,9 +40,16 @@ export function ScreenLockOverlay({
   const hasPin = Boolean(pinHash && pinSalt);
   const hasPasswordLogin = currentUserHasPasswordProvider();
 
+  const attemptsStorageKey = `erp_pin_attempts_${encodeURIComponent(shopName)}_${encodeURIComponent(userSubtitle)}`;
   const [mode, setMode] = useState<'pin' | 'password'>(() => (hasPin ? 'pin' : 'password'));
   const [pinDigits, setPinDigits] = useState('');
-  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [failedAttempts, setFailedAttempts] = useState<number>(() => {
+    try {
+      return Math.max(0, Number(localStorage.getItem(attemptsStorageKey)) || 0);
+    } catch {
+      return 0;
+    }
+  });
   const [verifying, setVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [shake, setShake] = useState(false);
@@ -52,6 +59,12 @@ export function ScreenLockOverlay({
   const [showPassword, setShowPassword] = useState(false);
 
   const pinLockedOut = failedAttempts >= MAX_PIN_ATTEMPTS;
+
+  useEffect(() => {
+    if (pinLockedOut && mode === 'pin') {
+      setMode('password');
+    }
+  }, [pinLockedOut, mode]);
 
   const triggerShake = () => {
     setShake(true);
@@ -68,10 +81,20 @@ export function ScreenLockOverlay({
         if (ok) {
           setPinDigits('');
           setFailedAttempts(0);
+          try {
+            localStorage.removeItem(attemptsStorageKey);
+          } catch {
+            // ignore
+          }
           onUnlock();
         } else {
           const nextAttempts = failedAttempts + 1;
           setFailedAttempts(nextAttempts);
+          try {
+            localStorage.setItem(attemptsStorageKey, String(nextAttempts));
+          } catch {
+            // ignore
+          }
           setPinDigits('');
           triggerShake();
           if (nextAttempts >= MAX_PIN_ATTEMPTS) {
@@ -88,7 +111,7 @@ export function ScreenLockOverlay({
         setVerifying(false);
       }
     },
-    [hasPin, pinLockedOut, verifying, pinHash, pinSalt, failedAttempts, onUnlock]
+    [hasPin, pinLockedOut, verifying, pinHash, pinSalt, failedAttempts, onUnlock, attemptsStorageKey]
   );
 
   const appendDigit = useCallback(

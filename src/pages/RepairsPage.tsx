@@ -23,6 +23,9 @@ export function RepairsPage() {
     products,
     staff,
     settings,
+    isOwner,
+    currentAppUser,
+    pushToast,
     createRepair,
     updateRepairStatus,
     consumeRepairPart,
@@ -79,7 +82,7 @@ export function RepairsPage() {
   const formatWhatsAppMsg = (r: RepairTicket) => {
     const stageLabel = REPAIR_STAGES.find((s) => s.id === r.status)?.label || r.status;
     const total = r.finalCost || r.estimatedCost;
-    const remaining = Math.max(0, total - r.deposit);
+    const remaining = Math.max(0, total - Number(r.paidAmount ?? r.deposit ?? 0));
     return settings.whatsappRepairTemplate
       .replaceAll('{customer_name}', r.customerName)
       .replaceAll('{company_name}', settings.shopName)
@@ -147,14 +150,18 @@ export function RepairsPage() {
           <div className="text-[11px] font-bold text-slate-500">إيراد الصيانة</div>
           <div className="text-xl font-black mt-1">{formatEGP(totalRevenue)}</div>
         </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">تكلفة قطع الغيار</div>
-          <div className="text-xl font-black mt-1 text-amber-500">{formatEGP(totalParts)}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">صافي ربح الصيانة</div>
-          <div className="text-xl font-black mt-1 text-emerald-500">{formatEGP(netProfit)}</div>
-        </div>
+        {(isOwner || currentAppUser?.role === 'manager' || currentAppUser?.canViewCosts) && (
+          <>
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-bold text-slate-500">تكلفة قطع الغيار</div>
+              <div className="text-xl font-black mt-1 text-amber-500">{formatEGP(totalParts)}</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-bold text-slate-500">صافي ربح الصيانة</div>
+              <div className="text-xl font-black mt-1 text-emerald-500">{formatEGP(netProfit)}</div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Controls */}
@@ -201,7 +208,7 @@ export function RepairsPage() {
         {filtered.map((r) => {
           const stage = REPAIR_STAGES.find((s) => s.id === r.status);
           const total = r.finalCost || r.estimatedCost;
-          const remaining = Math.max(0, total - r.deposit);
+          const remaining = Math.max(0, total - Number(r.paidAmount ?? r.deposit ?? 0));
           return (
             <div
               key={r.id}
@@ -360,7 +367,7 @@ export function RepairsPage() {
               sortValue: (r) => r.finalCost || r.estimatedCost,
               render: (r) => {
                 const total = r.finalCost || r.estimatedCost;
-                const remaining = Math.max(0, total - r.deposit);
+                const remaining = Math.max(0, total - Number(r.paidAmount ?? r.deposit ?? 0));
                 return (
                   <div>
                     <div className="font-extrabold">{formatEGP(total)}</div>
@@ -618,7 +625,7 @@ export function RepairsPage() {
                 <div className="text-slate-500">المتبقي على العميل</div>
                 <div className="text-lg font-black text-emerald-500 mt-0.5">
                   {formatEGP(
-                    Math.max(0, (activeTicket.finalCost || activeTicket.estimatedCost) - activeTicket.deposit)
+                    Math.max(0, (activeTicket.finalCost || activeTicket.estimatedCost) - Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0))
                   )}
                 </div>
               </div>
@@ -666,6 +673,19 @@ export function RepairsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
               <button
                 onClick={async () => {
+                  const hasPaid = Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0) > 0;
+                  const hasParts = Array.isArray(activeTicket.partsLog) && activeTicket.partsLog.length > 0;
+                  if (activeTicket.status === 'delivered' || hasPaid || hasParts) {
+                    pushToast(
+                      'لا يمكن حذف تذكرة صيانة عليها دفعات أو قطع غيار أو تم تسليمها! قم بتعديل الحالة أو عمل تسوية.',
+                      'error'
+                    );
+                    return;
+                  }
+                  const ok = window.confirm(
+                    `تأكيد حذف تذكرة الصيانة ${activeTicket.ticketNo} نهائياً؟ لا يمكن التراجع عن الحذف.`
+                  );
+                  if (!ok) return;
                   await deleteRepair(activeTicket.id);
                   setSelected(null);
                 }}

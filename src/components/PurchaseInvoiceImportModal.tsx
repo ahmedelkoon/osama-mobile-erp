@@ -242,11 +242,21 @@ export function PurchaseInvoiceImportModal({
 
     setImporting(true);
     const created: Transaction[] = [];
+    const failed: string[] = [];
     try {
       for (const inv of readyInvoices) {
         const matchedSup =
           customers.find((c) => norm(c.name) === norm(inv.supplierName)) ||
           customers.find((c) => c.id === defaultSupplierId);
+        const missingProd = inv.matchedRows.find((r) => !products.find((p) => p.id === r.matchedProductId));
+        if (missingProd) {
+          failed.push(`${inv.invoiceNo} (صنف غير موجود)`);
+          continue;
+        }
+        if (inv.matchedRows.some((r) => !Number.isFinite(Number(r.unitCost)) || Number(r.unitCost) <= 0)) {
+          failed.push(`${inv.invoiceNo} (تحتوي على تكلفة صفر)`);
+          continue;
+        }
         const items: PurchaseCartItem[] = inv.matchedRows.map((r) => {
           const prod = products.find((p) => p.id === r.matchedProductId)!;
           return {
@@ -270,6 +280,16 @@ export function PurchaseInvoiceImportModal({
           note: `استيراد مالك — فاتورة رقم: ${inv.invoiceNo}`,
         });
         if (tx) created.push(tx);
+        else failed.push(inv.invoiceNo);
+      }
+      if (created.length === 0) {
+        pushToast(`فشل إدخال الفواتير (${failed.length}) — لم يتم إغلاق النافذة.`, 'error');
+        return;
+      }
+      if (failed.length > 0) {
+        pushToast(`تم إدخال ${created.length} فاتورة، وفشلت ${failed.length}: ${failed.join('، ')}`, 'warning');
+        onImported?.(created);
+        return;
       }
       pushToast(`تم إدخال ${created.length} فاتورة شراء بنجاح ✓`, 'success');
       onImported?.(created);
@@ -277,6 +297,8 @@ export function PurchaseInvoiceImportModal({
       setPasteText('');
       setFileName('');
       onClose();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'حدث خطأ أثناء الاستيراد — أُبقيت النافذة مفتوحة.', 'error');
     } finally {
       setImporting(false);
     }

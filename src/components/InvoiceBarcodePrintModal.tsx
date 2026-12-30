@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Barcode, Printer, RefreshCw, Settings2, Sparkles, X } from 'lucide-react';
 import type { Product } from '../types';
 import { generateBarcodeSvgString, loadBarcodeSettings } from '../utils/barcodeSvg';
+import { formatEGP } from '../utils/format';
 import { BarcodeSettingsModal } from './BarcodeSettingsModal';
 
 export interface InvoiceBarcodeRow {
@@ -108,17 +109,24 @@ export function InvoiceBarcodePrintModal({
           : localBarcodes[it.productId] || it.sku || '0000';
       const svg = generateBarcodeSvgString(code, cfg.barcodeHeightMm);
       const priceVal = cfg.priceIncludesVat && vatRate > 0 ? it.price * (1 + vatRate / 100) : it.price;
-      const priceText = `${Number(priceVal || 0).toFixed(2)} ج.م`;
+      const esc = (v: unknown) =>
+        String(v ?? '')
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+      const priceText = esc(formatEGP(priceVal));
       const nameStyle = cfg.twoLineName
         ? `font-size:${cfg.nameFontSize}pt;line-height:1.15;max-height:2.4em;overflow:hidden;`
         : `font-size:${cfg.nameFontSize}pt;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
 
       const oneLabel = `
-        <div class="lbl" style="width:${cfg.labelWidthMm}mm;padding-top:${cfg.topMarginMm}mm;padding-left:${cfg.leftMarginMm}mm;font-family:${cfg.fontFamily},Tahoma,Arial,sans-serif;">
-          ${shopName ? `<div style="font-size:${cfg.titleFontSize}pt;font-weight:700;text-align:center;">${shopName}</div>` : ''}
+        <div class="lbl" style="width:${cfg.labelWidthMm}mm;padding-top:${cfg.topMarginMm}mm;padding-left:${cfg.leftMarginMm}mm;font-family:${esc(cfg.fontFamily)},Tahoma,Arial,sans-serif;">
+          ${shopName ? `<div style="font-size:${cfg.titleFontSize}pt;font-weight:700;text-align:center;">${esc(shopName)}</div>` : ''}
           ${svg}
-          ${cfg.showCode ? `<div style="font-size:${cfg.codeFontSize}pt;text-align:center;font-family:monospace;">${code}</div>` : ''}
-          ${cfg.showName ? `<div style="${nameStyle}font-weight:700;text-align:center;">${it.name}</div>` : ''}
+          ${cfg.showCode ? `<div style="font-size:${cfg.codeFontSize}pt;text-align:center;font-family:monospace;">${esc(code)}</div>` : ''}
+          ${cfg.showName ? `<div style="${nameStyle}font-weight:700;text-align:center;">${esc(it.name)}</div>` : ''}
           ${cfg.showPrice ? `<div style="font-size:${cfg.priceFontSize}pt;font-weight:800;text-align:center;">${priceText}</div>` : ''}
         </div>
       `;
@@ -137,7 +145,8 @@ export function InvoiceBarcodePrintModal({
       pushToast('اسمح بفتح النوافذ المنبثقة لإتمام الطباعة', 'error');
       return;
     }
-    w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>${title}</title>
+    const safeTitle = String(title || '').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>${safeTitle}</title>
       <style>
         *{box-sizing:border-box;margin:0;padding:0;}
         body{background:#fff;padding:4mm;}

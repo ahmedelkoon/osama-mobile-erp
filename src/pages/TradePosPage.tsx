@@ -222,8 +222,12 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
       return;
     }
 
+    if (mode === 'purchase' && cart.some((r) => !Number.isFinite(Number(r.unitPrice)) || Number(r.unitPrice) <= 0)) {
+      pushToast('يوجد صنف في فاتورة الشراء بسعر تكلفة صفر أو غير صالح — أدخل سعر الشراء أولاً!', 'error');
+      return;
+    }
+
     setSubmitting(true);
-    const beforeTxId = transactions[0]?.id;
     try {
       const selectedParty = customers.find((c) => c.id === partyId);
       if (mode === 'purchase') {
@@ -249,11 +253,14 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
           note: note.trim(),
           ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
         });
-        if (tx) setPrintTx(tx);
+        if (!tx) return;
+        setPrintTx(tx);
       } else if (mode === 'sale_return') {
         const refundMode: 'cash' | 'credit' = payMode === 'credit' ? 'credit' : 'cash';
+        let lastTx: Transaction | null = null;
+        const failedRows: typeof cart = [];
         for (const r of cart) {
-          await recordSalesReturn({
+          const tx = await recordSalesReturn({
             productId: r.productId,
             qty: r.qty,
             unitPrice: r.unitPrice,
@@ -264,16 +271,21 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             note: note.trim(),
             ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
           });
+          if (tx) lastTx = tx;
+          else failedRows.push(r);
         }
-        // Open latest created transaction for printing/sharing
-        setTimeout(() => {
-          const latest = transactions.find((t) => t.id !== beforeTxId && t.type === 'sale' && t.direction === 'out');
-          if (latest) setPrintTx(latest);
-        }, 350);
+        if (lastTx) setPrintTx(lastTx);
+        if (failedRows.length > 0) {
+          setCart(failedRows);
+          pushToast(`تم حفظ ${cart.length - failedRows.length} صنف، وتعذّر حفظ ${failedRows.length} صنف — بقيت في السلة للمراجعة.`, 'warning');
+          return;
+        }
       } else {
         const refundMode: 'cash' | 'credit' = payMode === 'credit' ? 'credit' : 'cash';
+        let lastTx: Transaction | null = null;
+        const failedRows: typeof cart = [];
         for (const r of cart) {
-          await recordPurchaseReturn({
+          const tx = await recordPurchaseReturn({
             productId: r.productId,
             qty: r.qty,
             unitCost: r.unitPrice,
@@ -284,11 +296,15 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             note: note.trim(),
             ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
           });
+          if (tx) lastTx = tx;
+          else failedRows.push(r);
         }
-        setTimeout(() => {
-          const latest = transactions.find((t) => t.id !== beforeTxId && t.type === 'purchase' && t.direction === 'in');
-          if (latest) setPrintTx(latest);
-        }, 350);
+        if (lastTx) setPrintTx(lastTx);
+        if (failedRows.length > 0) {
+          setCart(failedRows);
+          pushToast(`تم حفظ ${cart.length - failedRows.length} صنف، وتعذّر حفظ ${failedRows.length} صنف — بقيت في السلة للمراجعة.`, 'warning');
+          return;
+        }
       }
 
       setCart([]);
@@ -296,6 +312,8 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
       setPaidAmount(0);
       setNote('');
       setCustomDateTime('');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر حفظ العملية — لم تُمسح السلة.', 'error');
     } finally {
       setSubmitting(false);
     }

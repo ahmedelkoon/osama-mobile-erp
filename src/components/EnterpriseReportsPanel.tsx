@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Clock, Download, Lock, PackageX, ShieldCheck, Unlock } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useStore } from '../context/StoreContext';
-import { formatDateTimeAr, formatEGP } from '../utils/format';
+import { computeShiftExpectedCash, formatDateTimeAr, formatEGP } from '../utils/format';
 
 export type EnterpriseReportKind = 'shifts' | 'aging' | 'dead_stock' | 'audit';
 
@@ -15,15 +15,17 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
     products,
     transactions,
     activeWallets,
+    isOwner,
+    currentAppUser,
     openShift,
     closeShift,
   } = useStore();
+  const canViewCosts = isOwner || currentAppUser?.role === 'manager' || currentAppUser?.canViewCosts === true;
 
   // --- Shift Closure state (م1) ---
   const [shiftWallet, setShiftWallet] = useState(activeWallets[0] || 'خزينة المحل');
   const [openingCash, setOpeningCash] = useState('0');
-  const [countedCash, setCountedCash] = useState('');
-  const [closeReason, setCloseReason] = useState('');
+  const [shiftInputs, setShiftInputs] = useState<Record<string, { counted: string; reason: string }>>({});
   const [busy, setBusy] = useState(false);
 
   // --- Dead Stock state (م12) ---
@@ -38,27 +40,55 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
     [shifts]
   );
 
-  // --- Debt Aging (م2) ---
+  // --- Debt Aging (م2 — FIFO across unpaid completed/partial_returned invoices only) ---
   const agingRows = useMemo(() => {
     const nowMs = Date.now();
     const debtors = customers.filter((c) => c.kind === 'customer' && c.balance > 0);
     return debtors
       .map((c) => {
         const custSales = sales
-          .filter((s) => s.customerId === c.id && s.status !== 'returned' && s.paidAmount < s.total)
-          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        const oldestIso = custSales[0]?.createdAt || c.createdAt;
-        const ageDays = Math.max(0, Math.floor((nowMs - new Date(oldestIso).getTime()) / 86400000));
+          .filter(
+            (s) =>
+              s.customerId === c.id &&
+              (s.status === 'completed' || s.status === 'partial_returned') &&
+              s.paidAmount < s.total
+          )
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt)); // newest unpaid first
+        let rem = c.balance;
+        let b0_30 = 0;
+        let b31_60 = 0;
+        let b61_90 = 0;
+        let b90Plus = 0;
+        let maxAgeDays = 0;
+        for (const s of custSales) {
+          if (rem <= 0) break;
+          const unpaid = Math.min(rem, Math.max(0, s.total - s.paidAmount));
+          const days = Math.max(0, Math.floor((nowMs - new Date(s.createdAt).getTime()) / 86400000));
+          if (days > maxAgeDays) maxAgeDays = days;
+          if (days <= 30) b0_30 += unpaid;
+          else if (days <= 60) b31_60 += unpaid;
+          else if (days <= 90) b61_90 += unpaid;
+          else b90Plus += unpaid;
+          rem -= unpaid;
+        }
+        if (rem > 0) {
+          const fallbackDays = Math.max(0, Math.floor((nowMs - new Date(c.createdAt).getTime()) / 86400000));
+          if (fallbackDays > maxAgeDays) maxAgeDays = fallbackDays;
+          if (fallbackDays <= 30) b0_30 += rem;
+          else if (fallbackDays <= 60) b31_60 += rem;
+          else if (fallbackDays <= 90) b61_90 += rem;
+          else b90Plus += rem;
+        }
         return {
           id: c.id,
           name: c.name,
           phone: c.phone || '—',
           balance: c.balance,
-          ageDays,
-          b0_30: ageDays <= 30 ? c.balance : 0,
-          b31_60: ageDays > 30 && ageDays <= 60 ? c.balance : 0,
-          b61_90: ageDays > 60 && ageDays <= 90 ? c.balance : 0,
-          b90Plus: ageDays > 90 ? c.balance : 0,
+          ageDays: maxAgeDays,
+          b0_30: Math.round(b0_30 * 100) / 100,
+          b31_60: Math.round(b31_60 * 100) / 100,
+          b61_90: Math.round(b61_90 * 100) / 100,
+          b90Plus: Math.round(b90Plus * 100) / 100,
         };
       })
       .sort((a, b) => b.balance - a.balance);
@@ -198,13 +228,14 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
               <div className="text-xs text-slate-400 font-bold py-4 text-center">لا توجد ورديات مفتوحة حالياً</div>
             ) : (
               openShifts.map((sh) => {
-                const sinceTx = transactions.filter(
-                  (t) => !t.voided && t.walletName === sh.walletName && t.createdAt >= sh.openedAt
+                const { expectedCash: expected } = computeShiftExpectedCash(
+                  sh.openingCash,
+                  sh.walletName,
+                  sh.openedAt,
+                  transactions
                 );
-                const inSum = sinceTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + (t.fee || 0), 0);
-                const outSum = sinceTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount + (t.fee || 0), 0);
-                const expected = Math.round((sh.openingCash + inSum - outSum) * 100) / 100;
-                const countedNum = Number(countedCash) || 0;
+                const shInput = shiftInputs[sh.id] || { counted: '', reason: '' };
+                const countedNum = Number(shInput.counted) || 0;
                 const previewDiff = Math.round((countedNum - expected) * 100) / 100;
 
                 return (
@@ -216,7 +247,7 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
                     <div className="flex flex-wrap gap-3 font-black">
                       <span>افتتاحي: {formatEGP(sh.openingCash)}</span>
                       <span className="text-[#0f766e]">المتوقع الآن: {formatEGP(expected)}</span>
-                      {countedCash !== '' && (
+                      {shInput.counted !== '' && (
                         <span className={previewDiff === 0 ? 'text-emerald-600' : 'text-rose-600'}>
                           الفرق: {previewDiff > 0 ? '+' : ''}{formatEGP(previewDiff)}
                         </span>
@@ -227,27 +258,40 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
                         type="number"
                         min={0}
                         placeholder="النقد المعدود فعلياً"
-                        value={countedCash}
-                        onChange={(e) => setCountedCash(e.target.value)}
+                        value={shInput.counted}
+                        onChange={(e) =>
+                          setShiftInputs((prev) => ({
+                            ...prev,
+                            [sh.id]: { ...shInput, counted: e.target.value },
+                          }))
+                        }
                         className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black font-mono"
                       />
                       <input
                         type="text"
                         placeholder="سبب الفرق (إلزامي لو > 5)"
-                        value={closeReason}
-                        onChange={(e) => setCloseReason(e.target.value)}
+                        value={shInput.reason}
+                        onChange={(e) =>
+                          setShiftInputs((prev) => ({
+                            ...prev,
+                            [sh.id]: { ...shInput, reason: e.target.value },
+                          }))
+                        }
                         className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700"
                       />
                       <button
                         type="button"
-                        disabled={busy || countedCash === ''}
+                        disabled={busy || shInput.counted === ''}
                         onClick={async () => {
                           setBusy(true);
                           try {
-                            const ok = await closeShift(sh, Number(countedCash) || 0, closeReason);
+                            const ok = await closeShift(sh, Number(shInput.counted) || 0, shInput.reason);
                             if (ok) {
-                              setCountedCash('');
-                              setCloseReason('');
+                              setShiftInputs((prev) => {
+                                const next = { ...prev };
+                                delete next[sh.id];
+                                return next;
+                              });
                             }
                           } finally {
                             setBusy(false);
@@ -410,9 +454,11 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
             ))}
           </div>
           <div className="flex items-center gap-3">
-            <div className="text-xs font-black text-rose-600">
-              رأس المال المعلق: {formatEGP(deadStockData.totalLocked)} ({deadStockData.pct}% من المخزون)
-            </div>
+            {canViewCosts && (
+              <div className="text-xs font-black text-rose-600">
+                رأس المال المعلق: {formatEGP(deadStockData.totalLocked)} ({deadStockData.pct}% من المخزون)
+              </div>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -422,8 +468,12 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
                     الكود: r.sku,
                     التصنيف: r.category,
                     المتاح: r.qty,
-                    التكلفة: r.costPrice,
-                    'قيمة رأس المال المعلق': r.lockedValue,
+                    ...(canViewCosts
+                      ? {
+                          التكلفة: r.costPrice,
+                          'قيمة رأس المال المعلق': r.lockedValue,
+                        }
+                      : {}),
                     'أيام الركود': r.daysIdle ?? 'لم يُبع أبداً',
                   })),
                   `dead-stock-${deadDays}d.xlsx`
@@ -444,8 +494,8 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
                 <th className="p-2">الصنف</th>
                 <th className="p-2">التصنيف</th>
                 <th className="p-2">المتاح</th>
-                <th className="p-2">التكلفة</th>
-                <th className="p-2">رأس المال المعلق</th>
+                {canViewCosts && <th className="p-2">التكلفة</th>}
+                {canViewCosts && <th className="p-2">رأس المال المعلق</th>}
                 <th className="p-2">مدة الركود</th>
               </tr>
             </thead>

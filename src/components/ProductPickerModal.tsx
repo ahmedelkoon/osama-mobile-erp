@@ -230,19 +230,17 @@ export function ProductPickerModal({
   }, [storageKey, cloudSig]);
 
   const updatePrefs = (updater: (prev: TablePrefs) => TablePrefs) => {
-    setPrefs((prev) => {
-      const next = updater(prev);
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        // ignore quota errors
-      }
-      saveUserTablePrefs(tableKey, {
-        visible: { ...next.visible },
-        order: [...next.order],
-        widths: { ...next.widths },
-      });
-      return next;
+    const next = updater(prefs);
+    setPrefs(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+    saveUserTablePrefs(tableKey, {
+      visible: { ...next.visible },
+      order: [...next.order],
+      widths: { ...next.widths },
     });
   };
 

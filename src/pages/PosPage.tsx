@@ -45,7 +45,14 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { buildWhatsAppUrl, formatDateTimeAr, formatEGP } from '../utils/format';
+import {
+  buildWhatsAppUrl,
+  capPaidToTotal,
+  computeExpectedSaleProfit,
+  formatDateTimeAr,
+  formatEGP,
+  toCairoDateKey,
+} from '../utils/format';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerModal } from '../components/ProductPickerModal';
 import { BarcodeScanButton } from '../components/BarcodeScannerModal';
@@ -609,8 +616,7 @@ export function PosPage({
 
   const canSellUnavailableQty =
     !settings.blockZeroStockSale &&
-    !isOwner &&
-    Boolean(currentAppUser?.perms?.allowSellUnavailableQty);
+    (isOwner || Boolean(currentAppUser?.perms?.allowSellUnavailableQty));
 
   const addToCart = (p: Product, customQty?: number, customPrice?: number) => {
     const qtyToAdd = Math.max(1, Number(customQty) || 1);
@@ -824,7 +830,13 @@ export function PosPage({
   const extraChargesTotal = computedExtraCharges.reduce((s, c) => s + c.amount, 0);
   const activeTradeIn = enableTradeIn ? tradeInCredit : 0;
   const total = Math.max(0, taxableBase + taxAmount + deliveryFee + extraChargesTotal - activeTradeIn);
-  const expectedProfit = total - taxAmount - costTotal;
+  const expectedProfit = computeExpectedSaleProfit({
+    subtotal,
+    discount: discountAmount,
+    deliveryFee,
+    extraChargesTotal,
+    costTotal,
+  });
   const paidAmount =
     paymentMethod === 'آجل' && paidOverride === ''
       ? 0
@@ -856,6 +868,7 @@ export function PosPage({
     setPaidOverride('');
     setNote('');
     setInternalNote('');
+    setCustomDateTime('');
     setInvoiceCustomFields({});
     setSaleCalcOverrides(['', '']);
     setCartMoreOpen(false);
@@ -945,7 +958,7 @@ export function PosPage({
         name: it.name,
         warehouse: prod?.warehouse || 'parts',
         imei: prod?.imei || '',
-        qty: Math.max(1, it.qty),
+        qty: isService ? Math.max(0.01, Number(it.qty) || 1) : Math.max(1, Number(it.qty) || 1),
         unitPrice: it.unitPrice,
         costPrice: it.costPrice,
         minPrice: prod?.minPrice || 0,
@@ -961,6 +974,7 @@ export function PosPage({
     setCart(loadedCart);
     setSelectedRowId(loadedCart[0]?.rowId || '');
     setCustomerId(sale.customerId || '');
+    setSalespersonId(sale.salespersonId || '');
     setPricingTier(sale.pricingTier || 'retail');
     setDiscountType('fixed');
     setDiscountVal(sale.discount || 0);
@@ -1093,6 +1107,7 @@ export function PosPage({
     status: 'completed' | 'held' | 'quote',
     options?: { skipCashDialog?: boolean; overridePaid?: number; autoPrint?: boolean }
   ) => {
+    if (submitting) return;
     if (cart.length === 0) {
       pushToast('السلة فارغة — اختر أصنافاً أولاً لإتمام الفاتورة', 'warning');
       return;
@@ -1108,9 +1123,19 @@ export function PosPage({
           qty: (prevEntry?.qty || 0) + (Number(item.qty) || 0),
         });
       }
+      const oldSoldByProd = new Map<string, number>();
+      if (editingSale && editingSale.status === 'completed' && Array.isArray(editingSale.items)) {
+        for (const oldIt of editingSale.items) {
+          if (oldIt.isService || !oldIt.productId) continue;
+          oldSoldByProd.set(
+            oldIt.productId,
+            (oldSoldByProd.get(oldIt.productId) || 0) + (Number(oldIt.qty) || 0)
+          );
+        }
+      }
       for (const [pid, req] of requestedByProduct.entries()) {
         const liveProd = products.find((p) => p.id === pid);
-        const avail = Math.max(0, Number(liveProd?.qty) || 0);
+        const avail = Math.max(0, Number(liveProd?.qty) || 0) + (oldSoldByProd.get(pid) || 0);
         if (req.qty > avail) {
           pushToast(
             `الكمية المطلوبة من "${req.name}" (${req.qty}) أكبر من المتاح في المخزن (${avail})!`,
@@ -1128,8 +1153,9 @@ export function PosPage({
       pushToast('يوجد صنف في السلة سعره صفر — يرجى تحديد السعر قبل إتمام البيع!', 'error');
       return;
     }
-    const effectivePaid =
+    const rawEffectivePaid =
       options?.overridePaid !== undefined ? options.overridePaid : status === 'completed' ? paidAmount : 0;
+    const effectivePaid = status === 'completed' ? capPaidToTotal(rawEffectivePaid, total) : 0;
 
     const needsCustomerForCredit =
       status === 'completed' && (paymentMethod === 'آجل' || effectivePaid < total);
@@ -1192,13 +1218,17 @@ export function PosPage({
     }
     if (status === 'completed' && hasLossItem) {
       const policy = settings.lossSalePolicy || 'warn';
+      if (!isOwner && !canSellBelowCost) {
+        pushToast('صلاحية حسابك لا تسمح بالبيع بسعر أقل من سعر الشراء (التكلفة)!', 'error');
+        return;
+      }
       if (policy === 'block') {
-        if (!isOwner) {
+        if (!isOwner && !canSellBelowCost) {
           pushToast('سياسة المحل تمنع البيع بسعر أقل من سعر الشراء!', 'error');
           return;
         }
         const ok = window.confirm(
-          'تحذير: الفاتورة تحتوي على صنف بسعر أقل من سعر الشراء (التكلفة) أو بخسارة.\nهل تريد متابعة البيع كمالك رغم سياسة المنع؟'
+          'تحذير: الفاتورة تحتوي على صنف بسعر أقل من سعر الشراء (التكلفة) أو بخسارة.\nهل تريد متابعة البيع رغم سياسة المنع؟'
         );
         if (!ok) return;
       } else if (policy === 'warn') {
@@ -1225,6 +1255,7 @@ export function PosPage({
         ? Math.max(0, editingSale.total - editingSale.paidAmount)
         : 0;
     if (
+      settings.enforceCreditLimit !== false &&
       status === 'completed' &&
       selectedCustomer &&
       selectedCustomer.creditLimit > 0 &&
@@ -1274,7 +1305,7 @@ export function PosPage({
             }
           : {}),
         status,
-        ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
+        ...(!editingSale && canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
       };
       const saved = editingSale
         ? await updateSaleInvoice({ originalSale: editingSale, ...commonPayload })
@@ -3405,10 +3436,7 @@ export function PosPage({
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      setDiscountType('percent');
-                      setDiscountVal(5);
-                    }}
+                    onClick={() => applyQuickPercentDiscount(5)}
                     className="h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-bold text-[11px] hover:bg-emerald-100"
                   >
                     5%

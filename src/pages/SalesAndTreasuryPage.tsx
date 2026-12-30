@@ -180,10 +180,14 @@ export function SalesAndTreasuryPage({
     return allNames
       .map((w) => {
         const wTx = transactions.filter((t) => t.walletName === w);
-        const totalIn = wTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + t.fee, 0);
-        const totalOut = wTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
-        const fees = wTx.reduce((s, t) => s + t.fee, 0);
-        const balance = totalIn - totalOut;
+        const totalIn = Math.round(wTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + (t.fee || 0), 0) * 100) / 100;
+        const totalOut = Math.round(wTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount + (t.fee || 0), 0) * 100) / 100;
+        const fees = Math.round(
+          wTx
+            .filter((t) => !t.voided && !t.reversesRefNo && !(t.refNo || '').startsWith('VOID-'))
+            .reduce((s, t) => s + (t.fee || 0), 0) * 100
+        ) / 100;
+        const balance = Math.round((totalIn - totalOut) * 100) / 100;
         const disabled = !activeSet.has(w);
         return { name: w, balance, totalIn, totalOut, fees, disabled };
       })
@@ -2553,18 +2557,21 @@ export function SalesAndTreasuryPage({
                 <Share2 className="w-3.5 h-3.5" />
               </button>
               {!t.voided && !t.reversesRefNo ? (
-                <button
-                  onClick={() => {
-                    const reason = window.prompt(`اكتب سبب إلغاء الحركة المالية ${t.refNo} (سيتم إنشاء قيد عكسي بدون حذف):`);
-                    if (reason && reason.trim()) {
-                      void voidTransaction(t.id, reason.trim());
-                    }
-                  }}
-                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
-                  title="إلغاء الحركة (قيد عكسي)"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                (isOwner || currentAppUser?.role === 'manager') &&
+                !['sale', 'purchase', 'sale_return', 'purchase_return', 'installment'].includes(t.type) ? (
+                  <button
+                    onClick={() => {
+                      const reason = window.prompt(`اكتب سبب إلغاء الحركة المالية ${t.refNo} (سيتم إنشاء قيد عكسي بدون حذف):`);
+                      if (reason && reason.trim()) {
+                        void voidTransaction(t.id, reason.trim());
+                      }
+                    }}
+                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                    title="إلغاء الحركة (قيد عكسي)"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ) : null
               ) : (
                 <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold text-slate-500">
                   {t.voided ? 'ملغاة' : 'عكسي'}
@@ -2573,8 +2580,11 @@ export function SalesAndTreasuryPage({
             </div>
           )}
           renderFooterSummary={(rowsNow) => {
-            const sumIn = rowsNow.filter((x) => x.direction === 'in').reduce((s, x) => s + x.amount, 0);
-            const sumOut = rowsNow.filter((x) => x.direction === 'out').reduce((s, x) => s + x.amount, 0);
+            const activeRows = rowsNow.filter(
+              (x) => !x.voided && !x.reversesRefNo && !(x.refNo || '').startsWith('VOID-')
+            );
+            const sumIn = Math.round(activeRows.filter((x) => x.direction === 'in').reduce((s, x) => s + x.amount + (x.fee || 0), 0) * 100) / 100;
+            const sumOut = Math.round(activeRows.filter((x) => x.direction === 'out').reduce((s, x) => s + x.amount + (x.fee || 0), 0) * 100) / 100;
             return (
               <div className="flex flex-wrap items-center gap-3">
                 <span>

@@ -5,6 +5,7 @@ import type { Product } from '../types';
 import { formatEGP } from '../utils/format';
 import {
   type BarcodeLabelSettings,
+  escapeHtml,
   generateBarcodeSvgString,
   loadBarcodeSettings,
   saveBarcodeSettings,
@@ -40,16 +41,16 @@ function printLabelsHtml(
         width:${cfg.labelWidthMm}mm;
         padding-top:${cfg.topMarginMm}mm;
         padding-left:${cfg.leftMarginMm}mm;
-        font-family:${cfg.fontFamily}, sans-serif;
+        font-family:${escapeHtml(cfg.fontFamily)}, sans-serif;
         box-sizing:border-box;
         text-align:center;
         overflow:hidden;
       ">
-        ${shopName ? `<div style="font-size:${cfg.titleFontSize}pt;font-weight:700;line-height:1.1;margin-bottom:0.6mm;">${shopName}</div>` : ''}
+        ${shopName ? `<div style="font-size:${cfg.titleFontSize}pt;font-weight:700;line-height:1.1;margin-bottom:0.6mm;">${escapeHtml(shopName)}</div>` : ''}
         <div style="width:100%;">${svg}</div>
-        ${cfg.showCode ? `<div style="font-size:${cfg.codeFontSize}pt;font-weight:700;font-family:monospace;line-height:1.1;margin-top:0.4mm;">${it.code}</div>` : ''}
-        ${cfg.showName ? `<div style="font-size:${cfg.nameFontSize}pt;font-weight:700;line-height:1.15;${cfg.twoLineName ? '' : 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'}">${it.name}</div>` : ''}
-        ${cfg.showPrice ? `<div style="font-size:${cfg.priceFontSize}pt;font-weight:900;line-height:1.15;">${formatEGP(it.price)}</div>` : ''}
+        ${cfg.showCode ? `<div style="font-size:${cfg.codeFontSize}pt;font-weight:700;font-family:monospace;line-height:1.1;margin-top:0.4mm;">${escapeHtml(it.code)}</div>` : ''}
+        ${cfg.showName ? `<div style="font-size:${cfg.nameFontSize}pt;font-weight:700;line-height:1.15;${cfg.twoLineName ? '' : 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'}">${escapeHtml(it.name)}</div>` : ''}
+        ${cfg.showPrice ? `<div style="font-size:${cfg.priceFontSize}pt;font-weight:900;line-height:1.15;">${escapeHtml(formatEGP(it.price))}</div>` : ''}
       </div>
     `;
   };

@@ -10,6 +10,7 @@ import { createFirestoreErpDataProvider } from './server/erpDataProvider.js';
 import {
   createWhatsAppService,
   handleWebhookVerify,
+  normalizePhoneDigits,
   verifyWebhookSignature,
   APPROVED_TEMPLATES,
 } from './server/whatsappService.js';
@@ -170,11 +171,23 @@ async function requireOwnerOrManagerAuth(req, res, next) {
     if (testUser) {
       userRoleInfo = testUser;
     } else {
-      const verified = await verifyFirebaseIdToken(bearer);
+      let verified = null;
+      try {
+        verified = await verifyFirebaseIdToken(bearer);
+      } catch (err) {
+        if (err instanceof SyntaxError) {
+          return res.status(401).json({ error: 'Invalid authentication token format', code: 'UNAUTHORIZED' });
+        }
+        return res.status(503).json({ error: 'تعذر التحقق من جلسة الدخول حالياً — أعد المحاولة.', code: 'AUTH_UPSTREAM_ERROR' });
+      }
       if (!verified) {
         return res.status(401).json({ error: 'Invalid or expired authentication token', code: 'UNAUTHORIZED' });
       }
-      userRoleInfo = await erpDataProvider.getAppUserRole(verified.uid);
+      try {
+        userRoleInfo = await erpDataProvider.getAppUserRole(verified.uid);
+      } catch {
+        return res.status(503).json({ error: 'تعذر قراءة صلاحيات الحساب حالياً — أعد المحاولة.', code: 'AUTH_UPSTREAM_ERROR' });
+      }
     }
 
     if (!userRoleInfo || userRoleInfo.active === false) {
@@ -343,7 +356,7 @@ app.patch('/api/whatsapp/conversations/:phone', requireOwnerOrManagerAuth, requi
       }
       const existing = whatsappService
         .getConversations()
-        .find((c) => c.phone === String(req.params.phone || '').replace(/\D+/g, ''));
+        .find((c) => c.phone === normalizePhoneDigits(req.params.phone));
       if (existing?.consentActor === 'customer_stop' && body.overrideStop !== true) {
         return res.status(409).json({
           ok: false,

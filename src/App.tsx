@@ -47,7 +47,7 @@ function loadInitialDarkMode(): boolean {
 }
 
 function AppShell() {
-  const { user, isOwner, currentAppUser, authLoading, settings, ownerPinHash, ownerPinSalt, allowedTabs, signOut } = useStore();
+  const { user, workspaceOwnerId, isOwner, currentAppUser, authLoading, settings, ownerPinHash, ownerPinSalt, allowedTabs, signOut } = useStore();
   const [routeMode, setRouteMode] = useState<'erp' | 'store'>(() =>
     isPublicStoreRoute() ? 'store' : 'erp'
   );
@@ -75,7 +75,7 @@ function AppShell() {
     setScreenLocked(true);
     if (lockSessionKey) {
       try {
-        sessionStorage.setItem(lockSessionKey, now);
+        localStorage.setItem(lockSessionKey, now);
       } catch {
         // ignore
       }
@@ -88,17 +88,33 @@ function AppShell() {
     setIdleWarnSecondsLeft(null);
     if (lockSessionKey) {
       try {
-        sessionStorage.removeItem(lockSessionKey);
+        localStorage.removeItem(lockSessionKey);
+        localStorage.removeItem(`erp_pin_attempts_${user?.uid || ''}`);
       } catch {
         // ignore
       }
     }
-  }, [lockSessionKey]);
+  }, [lockSessionKey, user?.uid]);
 
   const handleSwitchUserFromLock = useCallback(() => {
+    try {
+      const ownerKey = workspaceOwnerId || user?.uid || '';
+      const rawDraft = ownerKey ? localStorage.getItem(`osama_pos_open_draft_v1_${ownerKey}`) : null;
+      if (rawDraft) {
+        const parsed = JSON.parse(rawDraft);
+        if (parsed && Array.isArray(parsed.cart) && parsed.cart.length > 0) {
+          const ok = window.confirm(
+            'توجد فاتورة مفتوحة غير محفوظة في نقطة البيع. سيتم الاحتفاظ بمسودتها محلياً، هل تريد تبديل المستخدم الآن؟'
+          );
+          if (!ok) return;
+        }
+      }
+    } catch {
+      // ignore parse errors
+    }
     if (lockSessionKey) {
       try {
-        sessionStorage.removeItem(lockSessionKey);
+        localStorage.removeItem(lockSessionKey);
       } catch {
         // ignore
       }
@@ -106,27 +122,36 @@ function AppShell() {
     setScreenLocked(false);
     setIdleWarnSecondsLeft(null);
     void signOut();
-  }, [lockSessionKey, signOut]);
+  }, [lockSessionKey, signOut, workspaceOwnerId, user?.uid]);
 
-  // Restore lock state across accidental browser refresh while locked
+  // Restore lock state across browser refreshes and new tabs (synced via localStorage)
   useEffect(() => {
     if (!user || routeMode === 'store') {
       setScreenLocked(false);
       setIdleWarnSecondsLeft(null);
       return;
     }
+    const key = `erp_screen_locked_${user.uid}`;
     lastActivityRef.current = Date.now();
-    try {
-      const savedLock = sessionStorage.getItem(`erp_screen_locked_${user.uid}`);
-      if (savedLock) {
-        setLockedAtIso(savedLock);
-        setScreenLocked(true);
-      } else {
+    const syncFromStorage = () => {
+      try {
+        const savedLock = localStorage.getItem(key);
+        if (savedLock) {
+          setLockedAtIso(savedLock);
+          setScreenLocked(true);
+        } else {
+          setScreenLocked(false);
+        }
+      } catch {
         setScreenLocked(false);
       }
-    } catch {
-      setScreenLocked(false);
-    }
+    };
+    syncFromStorage();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === key) syncFromStorage();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [user?.uid, routeMode]);
 
   // Idle Detection (mouse, keyboard, touch, scroll, visibility wake)
@@ -329,7 +354,7 @@ function AppShell() {
   }
 
   const navigate = (s: NavSection) => {
-    if (!allowedTabs.includes(s)) {
+    if (!canAccessTab(s)) {
       // Never fail silently (dead repair/settings shortcuts): tell the
       // user this section is not enabled for their account.
       window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
@@ -365,7 +390,7 @@ function AppShell() {
       navigate('purchase_return');
       return;
     }
-    if (!allowedTabs.includes('sales')) {
+    if (!canAccessTab('sales')) {
       window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
       return;
     }
@@ -376,6 +401,10 @@ function AppShell() {
   };
 
   const openVoucher = (dir: VoucherDirection) => {
+    if (!canAccessTab('voucher')) {
+      window.alert('شاشة السندات غير متاحة لحسابك. اطلب تفعيلها من مدير المؤسسة.');
+      return;
+    }
     setVoucherDir(dir);
     setOpenTabs((prev) => (prev.includes('voucher') ? prev : [...prev, 'voucher']));
     setActive('voucher');

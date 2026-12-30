@@ -1076,7 +1076,7 @@ export function UnifiedInvoicesHub({
       finalAmt += r.amount * sign;
       paid += r.paidAmount * sign;
       creditTotal += r.creditAmount * sign;
-      if (r.creditAmount <= 0) cashTotal += r.amount * sign;
+      cashTotal += r.paidAmount * sign;
       if (r.kind === 'sale' || r.kind === 'sale_return') {
         if (r.costTotal !== null) saleCost += r.costTotal;
         if (r.profit !== null) saleProfit += r.profit;
@@ -1960,10 +1960,12 @@ export function UnifiedInvoicesHub({
                                   <Printer className="w-3.5 h-3.5 text-cyan-500" /> طباعة / مشاركة
                                 </button>
                               )}
-                              {(row.kind === 'purchase' ? canVoidPurchase : canDeleteInvoices) &&
-                                (row.sale || row.tx) &&
-                                !row.voided &&
-                                row.sale?.status !== 'returned' && (
+                              {!row.voided &&
+                                ((row.sale && row.sale.status === 'completed' && canDeleteInvoices) ||
+                                  (row.tx && row.kind === 'purchase' && canVoidPurchase) ||
+                                  (row.tx &&
+                                    canDeleteInvoices &&
+                                    ['transfer', 'expense', 'salary', 'debt_payment', 'repair'].includes(row.tx.type))) && (
                                   <button
                                     type="button"
                                     onClick={() => {

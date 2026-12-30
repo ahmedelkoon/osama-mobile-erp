@@ -522,7 +522,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
       'رقم الصنف': p.sku,
       'اسم الصنف': p.name,
       'إجمالى الكمية': p.qty,
-      'آخر سعر شراء': p.costPrice,
+      ...(canViewCosts ? { 'آخر سعر شراء': p.costPrice } : {}),
       'التصنيف': p.category,
       'بدائل': p.alternatives || '',
       'كمية تكفي شهر': p.monthlyTarget ?? 4,
@@ -1702,7 +1702,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
                 >
                   <option value="current">سعر البيع الحالي</option>
-                  <option value="cost">سعر الشراء (التكلفة)</option>
+                  {canViewCosts && <option value="cost">سعر الشراء (التكلفة)</option>}
                 </select>
               </div>
             </div>
@@ -1862,31 +1862,27 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
               </div>
             </div>
             <div className="p-5 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {printList.slice(0, 48).map((p) => (
-                <div
-                  key={p.id}
-                  className="p-3 rounded-xl border border-dashed border-slate-400 text-center space-y-1"
-                >
-                  <div className="text-[10px] font-black truncate">{settings.shopName}</div>
-                  <div className="text-xs font-bold truncate">{p.name}</div>
-                  <div className="inline-flex items-end gap-[1.5px] h-8 px-2 bg-white">
-                    {`${p.barcode2 || p.sku}`.split('').map((ch, idx) => (
-                      <span
-                        key={idx}
-                        className="bg-slate-900 inline-block"
-                        style={{
-                          width: (ch.charCodeAt(0) % 2) + 1,
-                          height: `${65 + (ch.charCodeAt(0) % 35)}%`,
-                        }}
-                      />
-                    ))}
+              {printList.map((p) => {
+                const codeVal = p.barcode2 || p.sku;
+                return (
+                  <div
+                    key={p.id}
+                    className="p-3 rounded-xl border border-dashed border-slate-400 text-center space-y-1"
+                  >
+                    <div className="text-[10px] font-black truncate">{settings.shopName}</div>
+                    <div className="text-xs font-bold truncate">{p.name}</div>
+                    <div
+                      className="mx-auto max-w-[160px] bg-white px-1 py-0.5"
+                      dangerouslySetInnerHTML={{ __html: generateBarcodeSvgString(codeVal, 9) }}
+                    />
+                    <div className="text-[9px] font-mono text-slate-600">{codeVal}</div>
+                    <div className="flex items-center justify-between text-[10px] font-mono pt-1 border-t border-slate-200">
+                      <span>#{p.sku}</span>
+                      <span className="font-black">{formatEGP(p.retailPrice)}</span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-[10px] font-mono pt-1 border-t border-slate-200">
-                    <span>#{p.sku}</span>
-                    <span className="font-black">{formatEGP(p.retailPrice)}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -2180,27 +2176,29 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                       </div>
 
                       <div className="space-y-3.5">
-                        <div className="flex items-center justify-between gap-3">
-                          <label className="text-sm font-bold text-slate-300 shrink-0">سعر التكلفة</label>
-                          <div className="relative w-36">
-                            <input
-                              type="number"
-                              value={form.costPrice}
-                              onChange={(e) => {
-                                const nextCost = Math.max(0, Number(e.target.value) || 0);
-                                if (autoCalcPriceFromCost) {
-                                  applyAutoMarkup(nextCost, form.warehouse);
-                                } else {
-                                  setForm((prev) => ({ ...prev, costPrice: nextCost }));
-                                }
-                              }}
-                              className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
-                            />
-                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold">
-                              ج.م
-                            </span>
+                        {canViewCosts && (
+                          <div className="flex items-center justify-between gap-3">
+                            <label className="text-sm font-bold text-slate-300 shrink-0">سعر التكلفة</label>
+                            <div className="relative w-36">
+                              <input
+                                type="number"
+                                value={form.costPrice}
+                                onChange={(e) => {
+                                  const nextCost = Math.max(0, Number(e.target.value) || 0);
+                                  if (autoCalcPriceFromCost) {
+                                    applyAutoMarkup(nextCost, form.warehouse);
+                                  } else {
+                                    setForm((prev) => ({ ...prev, costPrice: nextCost }));
+                                  }
+                                }}
+                                className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
+                              />
+                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold">
+                                ج.م
+                              </span>
+                            </div>
                           </div>
-                        </div>
+                        )}
 
                         <div className="flex items-center justify-between gap-3">
                           <label className="text-sm font-bold text-slate-200 shrink-0">سعر البيع</label>

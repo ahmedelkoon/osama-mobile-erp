@@ -202,16 +202,14 @@ export function SmartDataTable<T>({
   }, [columns]);
 
   const updatePrefs = (updater: (prev: TablePrefs) => TablePrefs) => {
-    setPrefs((prev) => {
-      const next = updater(prev);
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        // ignore storage quota
-      }
-      saveUserTablePrefs(tableId, next);
-      return next;
-    });
+    const next = updater(prefs);
+    setPrefs(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage quota
+    }
+    saveUserTablePrefs(tableId, next);
   };
 
   const resetPrefs = () => {

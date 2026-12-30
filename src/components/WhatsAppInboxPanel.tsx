@@ -305,7 +305,18 @@ export function WhatsAppInboxPanel({
                     <div className="font-bold whitespace-pre-wrap">{m.text}</div>
                     <div className="text-[10px] opacity-70 flex items-center justify-between gap-3">
                       <span className="font-mono">{m.status}</span>
-                      <span>{m.at.slice(11, 16)}</span>
+                      <span>
+                        {(() => {
+                          const d = new Date(m.at);
+                          if (Number.isNaN(d.getTime())) return m.at.slice(11, 16);
+                          return new Intl.DateTimeFormat('en-GB', {
+                            timeZone: 'Africa/Cairo',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          }).format(d);
+                        })()}
+                      </span>
                     </div>
                   </div>
                 ))}

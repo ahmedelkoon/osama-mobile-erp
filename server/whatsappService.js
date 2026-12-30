@@ -101,7 +101,9 @@ export function handleWebhookVerify(query, verifyToken) {
   const token = String(query?.['hub.verify_token'] || '');
   const challenge = String(query?.['hub.challenge'] || '');
   if (!verifyToken) return { ok: false, status: 503, body: 'Webhook verify token not configured' };
-  if (mode === 'subscribe' && token && token === verifyToken) {
+  const hA = crypto.createHash('sha256').update(token, 'utf8').digest();
+  const hB = crypto.createHash('sha256').update(String(verifyToken), 'utf8').digest();
+  if (mode === 'subscribe' && token && crypto.timingSafeEqual(hA, hB)) {
     return { ok: true, status: 200, body: challenge };
   }
   return { ok: false, status: 403, body: 'Forbidden' };
@@ -206,8 +208,28 @@ export function normalizeWebhookPayload(payload) {
   return { messages, statuses };
 }
 
-function normalizePhoneDigits(raw) {
-  return String(raw || '').replace(/\D+/g, '');
+export function normalizePhoneDigits(raw) {
+  let digits = String(raw || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (/^01[0125]\d{8}$/.test(digits)) return `2${digits}`;
+  if (/^1[0125]\d{8}$/.test(digits)) return `20${digits}`;
+  return digits;
+}
+
+/**
+ * Sanitizes template body parameters for Meta Cloud API:
+ * replaces \r, \n, \t with spaces, collapses 5+ consecutive spaces, trims, caps at 1024 chars,
+ * and replaces empty strings with '-' to prevent Graph error 132018 / 131009.
+ */
+export function sanitizeMetaTemplateParam(raw) {
+  const cleaned = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/ {5,}/g, '    ')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+    .slice(0, 1024);
+  return cleaned || '-';
 }
 
 /**
@@ -646,8 +668,15 @@ export function createWhatsAppService(options = {}) {
           let usedRemoteApproval = false;
           if (!remotePreApproved) {
             const apr = approvalId ? ag.approvals?.[approvalId] : null;
-            if (!apr || apr.status !== 'approved' || !apr.decidedBy || apr.consumedAt) {
-              return { abort: true, ok: false, code: 'APPROVAL_REQUIRED', error: 'تم سحب اعتماد القالب أو استهلاك الموافقة مسبقاً.' };
+            const expectedAction = templateMeta ? 'send_template' : 'send_text';
+            const bindingOk = Boolean(
+              apr &&
+                apr.actionType === expectedAction &&
+                normalizePhoneDigits(apr.targetPhone) === phone &&
+                (!templateMeta || apr.templateKey === templateKey)
+            );
+            if (!apr || apr.status !== 'approved' || !apr.decidedBy || apr.consumedAt || !bindingOk) {
+              return { abort: true, ok: false, code: 'APPROVAL_REQUIRED', error: 'تم سحب اعتماد القالب أو استهلاك الموافقة أو عدم تطابق بياناتها.' };
             }
             apr.status = 'executed';
             apr.consumedAt = new Date(nowMs).toISOString();
@@ -775,7 +804,7 @@ export function createWhatsAppService(options = {}) {
                 components: [
                   {
                     type: 'body',
-                    parameters: templateParams.map((p) => ({ type: 'text', text: String(p) })),
+                    parameters: templateParams.map((p) => ({ type: 'text', text: sanitizeMetaTemplateParam(p) })),
                   },
                 ],
               },
@@ -1147,6 +1176,15 @@ export function createWhatsAppService(options = {}) {
         };
       }
       const conv = wa.conversations[key];
+      if (patch.optedIn === true && conv.consentActor === 'customer_stop' && patch.overrideStop !== true) {
+        return {
+          abort: true,
+          ok: false,
+          status: 409,
+          code: 'STOP_OVERRIDE_REQUIRED',
+          error: 'هذا العميل أرسل إيقاف (STOP) مسبقاً — يلزم تأكيد صريح (overrideStop: true) من المالك مع إثبات جديد.',
+        };
+      }
       const detail = applyConversationPatch(conv, patch, actor, nowIso);
       wa.auditLog = wa.auditLog || [];
       wa.auditLog.push({
@@ -1160,7 +1198,14 @@ export function createWhatsAppService(options = {}) {
       updatedConv = { ...conv };
       return { ok: true };
     });
-    if (!res?.ok) return { ok: false, status: 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر حفظ تحديث المحادثة سحابياً.' };
+    if (!res?.ok) {
+      return {
+        ok: false,
+        status: res?.status || 503,
+        code: res?.code || 'SAVE_FAILED',
+        error: res?.error || 'تعذر حفظ تحديث المحادثة سحابياً.',
+      };
+    }
     reload();
     return { ok: true, conversation: updatedConv };
   };
@@ -1206,6 +1251,9 @@ export function createWhatsAppService(options = {}) {
           };
         }
         const conv = wa.conversations[key];
+        if (msg.contactName && (!conv.contactName || conv.contactName === conv.phone)) {
+          conv.contactName = clampText(msg.contactName, 200);
+        }
         const lowerText = msg.text.trim().toLowerCase();
         if (['stop', 'إيقاف', 'ايقاف', 'الغاء الاشتراك', 'إلغاء الاشتراك'].includes(lowerText)) {
           conv.optedIn = false;
@@ -1218,7 +1266,11 @@ export function createWhatsAppService(options = {}) {
           conv.urgent = true;
           conv.matchedUrgentKeywords = Array.from(new Set([...conv.matchedUrgentKeywords, ...matched]));
         }
-        conv.lastInboundAt = msg.timestampIso;
+        const prevInboundMs = conv.lastInboundAt ? new Date(conv.lastInboundAt).getTime() : 0;
+        const msgInboundMs = msg.timestampIso ? new Date(msg.timestampIso).getTime() : Date.now();
+        if (!Number.isNaN(msgInboundMs) && msgInboundMs >= (Number.isNaN(prevInboundMs) ? 0 : prevInboundMs)) {
+          conv.lastInboundAt = msg.timestampIso;
+        }
         conv.needsReply = true;
         conv.status = conv.status === 'closed' ? 'open' : conv.status;
         conv.messages.push({ id: msg.id, direction: 'in', type: msg.type, text: msg.text, status: 'received', at: msg.timestampIso });

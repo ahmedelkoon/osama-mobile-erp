@@ -70,6 +70,7 @@ service cloud.firestore {
     function canManageSettings(workspaceOwnerId) {
       return isWorkspaceManager(workspaceOwnerId)
         || (isActiveWorkspaceMember(workspaceOwnerId)
+          && memberDoc().role in ['manager', 'cashier', 'technician']
           && memberDoc().get('canManageProgram', false) == true);
     }
 
@@ -121,6 +122,14 @@ service cloud.firestore {
       return isWorkspaceOwner(data.ownerId)
         || (canWriteWithAnyTab(data.ownerId, ['transfers']) && data.type in ['transfer', 'debt_payment', 'expense', 'salary'])
         || (canWriteWithAnyTab(data.ownerId, ['pos']) && data.type == 'sale')
+        || (canWriteWithAnyTab(data.ownerId, ['pos', 'sales', 'transfers'])
+          && data.type == 'expense'
+          && data.get('refNo', '').matches('^SHF-.*'))
+        || (isActiveWorkspaceMember(data.ownerId)
+          && memberDoc().role in ['manager', 'cashier', 'technician']
+          && memberDoc().get('perms', {}).get('purchases_delete', false) == true
+          && data.type == 'purchase'
+          && data.get('reversesRefNo', '') != '')
         || (canWriteWithAnyTab(data.ownerId, ['sales']) && data.type in ['sale', 'purchase'])
         || (canWriteWithAnyTab(data.ownerId, ['repairs']) && data.type == 'repair')
         || (canWriteWithAnyTab(data.ownerId, ['installments']) && data.type == 'installment')
@@ -468,10 +477,12 @@ service cloud.firestore {
         && data.role in ['manager', 'cashier', 'technician', 'viewer']
         && data.allowedTabs is list
         && data.allowedTabs.size() >= 1
-        && data.allowedTabs.size() <= 15
+        && data.allowedTabs.size() <= 20
         && data.allowedTabs.hasOnly([
-          'dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront',
-          'sales', 'transfers', 'customers', 'staff', 'reports', 'settings'
+          'dashboard', 'pos', 'sale_return', 'purchase', 'purchase_return',
+          'repairs', 'installments', 'inventory', 'storefront',
+          'sales', 'transfers', 'voucher', 'customers', 'staff',
+          'reports', 'whatsapp_inbox', 'settings'
         ])
         && data.canViewCosts is bool
         && (!('defaultWallet' in data) || isOptionalString(data.defaultWallet, 80))
@@ -619,6 +630,8 @@ service cloud.firestore {
           || (canWriteWithAnyTab(resource.data.ownerId, ['repairs', 'installments'])
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
           || (canWriteWithAnyTab(resource.data.ownerId, ['sales'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
+          || (isWorkspaceManager(resource.data.ownerId)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'costPrice', 'showInStore', 'updatedAt']))
         )
         && areImmutableFieldsUnchanged(['ownerId'])
@@ -634,7 +647,8 @@ service cloud.firestore {
         && (request.resource.data.status != 'completed' || passesStaffSaleLimits(request.resource.data));
       allow update: if (
           (isWorkspaceManager(resource.data.ownerId)
-            && ((resource.data.status == 'completed' && request.resource.data.status in ['completed', 'returned'])
+            && ((resource.data.status == 'completed' && request.resource.data.status in ['completed', 'partial_returned', 'returned'])
+              || (resource.data.status == 'partial_returned' && request.resource.data.status in ['partial_returned', 'returned'])
               || (resource.data.status in ['held', 'quote'] && request.resource.data.status in ['held', 'quote', 'completed'])))
           || (canWriteWithAnyTab(resource.data.ownerId, ['pos', 'sales'])
             && (isValidSaleStatusTransition()
@@ -703,6 +717,7 @@ service cloud.firestore {
               || (resource.data.type == 'purchase'
                 && resource.data.direction == 'out'
                 && isActiveWorkspaceMember(resource.data.ownerId)
+                && memberDoc().role in ['manager', 'cashier', 'technician']
                 && memberDoc().get('perms', {}).get('purchases_delete', false) == true))
             && resource.data.get('voided', false) == false
             && request.resource.data.voided == true
@@ -710,6 +725,7 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo']))
           || (resource.data.type == 'purchase'
             && resource.data.direction == 'out'
+            && resource.data.get('voided', false) == false
             && (isWorkspaceManager(resource.data.ownerId)
               || canWriteWithAnyTab(resource.data.ownerId, ['sales', 'transfers']))
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus']))
@@ -838,7 +854,8 @@ service cloud.firestore {
         || isActiveWorkspaceMember(resource.data.ownerId);
       allow delete: if false;
       allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
-          || isActiveWorkspaceMember(request.resource.data.ownerId))
+          || (isActiveWorkspaceMember(request.resource.data.ownerId)
+            && memberDoc().role in ['manager', 'cashier', 'technician']))
         && isNonEmptyString(request.resource.data.ownerId, 128)
         && isNonEmptyString(request.resource.data.cashierName, 120)
         && isNonEmptyString(request.resource.data.walletName, 80)
@@ -846,16 +863,25 @@ service cloud.firestore {
         && request.resource.data.status in ['open', 'closed']
         && isNonEmptyString(request.resource.data.openedAt, 64);
       allow update: if (isWorkspaceOwner(resource.data.ownerId)
-          || isActiveWorkspaceMember(resource.data.ownerId))
+          || (isActiveWorkspaceMember(resource.data.ownerId)
+            && memberDoc().role in ['manager', 'cashier', 'technician']))
         && areImmutableFieldsUnchanged(['ownerId', 'cashierName', 'walletName', 'openingCash', 'openedAt'])
         && resource.data.status == 'open'
-        && request.resource.data.status == 'closed';
+        && request.resource.data.status == 'closed'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'expectedCash', 'countedCash', 'diff', 'reason', 'status', 'closedAt'
+        ]);
     }
 
     match /auditLogs/{logId} {
       allow get, list: if isWorkspaceManager(resource.data.ownerId);
       allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
-          || isActiveWorkspaceMember(request.resource.data.ownerId))
+          || (isActiveWorkspaceMember(request.resource.data.ownerId)
+            && memberDoc().role in ['manager', 'cashier', 'technician']))
+        && hasOnlyAllowedFields(request.resource.data, [
+          'ownerId', 'actorName', 'action', 'entityType', 'entityRef',
+          'beforeSummary', 'afterSummary', 'createdAt'
+        ])
         && isNonEmptyString(request.resource.data.ownerId, 128)
         && isNonEmptyString(request.resource.data.actorName, 120)
         && isNonEmptyString(request.resource.data.action, 120)

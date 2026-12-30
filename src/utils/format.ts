@@ -254,5 +254,115 @@ export function addMonthsClamped(baseDate: Date | string, monthsToAdd: number): 
 }
 
 export function roundUpTo5(val: number): number {
-  return Math.ceil(val / 5) * 5;
+  const safe = Math.round((Number(val) || 0) * 100) / 100;
+  return Math.ceil(safe / 5) * 5;
 }
+
+/** Converts any Date or ISO timestamp to YYYY-MM-DD in Africa/Cairo timezone. */
+export function toCairoDateKey(input: Date | string = new Date()): string {
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(d.getTime())) {
+    return typeof input === 'string' ? input.slice(0, 10) : '';
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+/**
+ * Financed principal+interest EXCLUDING upfront downPayment and adminFee.
+ * Guards against legacy contracts where totalPayable may already omit upfront fees.
+ */
+export function computeInstallmentFinancedTotal(
+  totalPayable: number,
+  downPayment = 0,
+  adminFee = 0
+): number {
+  const tp = Math.max(0, Number(totalPayable) || 0);
+  const upfront = Math.max(0, Number(downPayment) || 0) + Math.max(0, Number(adminFee) || 0);
+  return Math.max(0, Math.round((tp - upfront) * 100) / 100);
+}
+
+/** Caps collected payment on completed sale at invoice grand total (prevents change-given overstating drawer). */
+export function capPaidToTotal(paidAmount: number, total: number): number {
+  const cleanTotal = Math.max(0, Number(total) || 0);
+  const cleanPaid = Math.max(0, Number(paidAmount) || 0);
+  return Math.round(Math.min(cleanTotal, cleanPaid) * 100) / 100;
+}
+
+/** Sale profit BEFORE trade-in tender (trade-in is acquired inventory, not a discount). */
+export function computeExpectedSaleProfit(args: {
+  subtotal: number;
+  discount: number;
+  deliveryFee?: number;
+  extraChargesTotal?: number;
+  costTotal: number;
+}): number {
+  const profit =
+    (Number(args.subtotal) || 0) -
+    (Number(args.discount) || 0) +
+    (Number(args.deliveryFee) || 0) +
+    (Number(args.extraChargesTotal) || 0) -
+    (Number(args.costTotal) || 0);
+  return Math.round(profit * 100) / 100;
+}
+
+export interface WalletTxLike {
+  walletName: string;
+  direction: 'in' | 'out';
+  amount: number;
+  fee?: number;
+  voided?: boolean;
+  reversesRefNo?: string;
+  refNo?: string;
+  createdAt?: string;
+}
+
+/**
+ * Single source of truth for wallet balance across Dashboard, Treasury, Voucher, Reports, and Shift Close.
+ * Includes `fee` on BOTH 'in' and 'out' so transfer fee debits the source wallet accurately and void reversals cancel to 0.
+ * Does NOT drop voided/reversal pairs when summing cash movement so original + reversal cancel cleanly.
+ */
+export function computeWalletBalance(walletName: string, txs: WalletTxLike[]): { inSum: number; outSum: number; balance: number } {
+  let inSum = 0;
+  let outSum = 0;
+  for (const t of txs) {
+    if (t.walletName !== walletName) continue;
+    const amt = Math.max(0, Number(t.amount) || 0) + Math.max(0, Number(t.fee) || 0);
+    if (t.direction === 'in') inSum += amt;
+    else outSum += amt;
+  }
+  const rIn = Math.round(inSum * 100) / 100;
+  const rOut = Math.round(outSum * 100) / 100;
+  return { inSum: rIn, outSum: rOut, balance: Math.round((rIn - rOut) * 100) / 100 };
+}
+
+/**
+ * Computes expected drawer cash for a shift since `openedAt`.
+ * Keeps paired voided + reversal entries inside the movement sum so voiding a shift expense nets to 0 instead of phantom +cash.
+ */
+export function computeShiftExpectedCash(
+  openingCash: number,
+  walletName: string,
+  openedAt: string,
+  txs: WalletTxLike[]
+): { inSum: number; outSum: number; expectedCash: number } {
+  const sinceTx = txs.filter(
+    (t) => t.walletName === walletName && (t.createdAt || '') >= openedAt
+  );
+  const { inSum, outSum, balance } = computeWalletBalance(walletName, sinceTx);
+  return {
+    inSum,
+    outSum,
+    expectedCash: Math.round(((Number(openingCash) || 0) + balance) * 100) / 100,
+  };
+}
+

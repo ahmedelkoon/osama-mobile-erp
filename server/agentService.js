@@ -692,24 +692,25 @@ export function createAgentService(options = {}) {
     return { ok: true, report: scoped };
   };
 
-  const requestApproval = (rawKey, payload = {}) => {
-    const auth = authenticate(rawKey);
-    if (!auth.ok) return auth;
+  const buildApprovalRecord = (auth, payload = {}) => {
     const rawAction = typeof payload.actionType === 'string' ? payload.actionType : '';
     // Exact case-sensitive allowlist: reject empty, unknown, whitespace-padded, or wrong-case types
     if (!ALLOWED_ACTION_SET.has(rawAction)) {
-      recordAudit({ agentId: auth.agent.id, action: 'approval_rejected_invalid_type', detail: rawAction || '(empty)' });
-      flush();
       return {
         ok: false,
         status: 400,
         code: 'INVALID_ACTION_TYPE',
+        auditAction: 'approval_rejected_invalid_type',
+        auditDetail: rawAction || '(empty)',
         error: `نوع الإجراء غير مسموح به (${rawAction || 'فارغ'}). الأنواع المسموحة فقط: ${ALLOWED_APPROVAL_ACTION_TYPES.join(', ')}`,
       };
     }
 
     const actionType = rawAction;
-    const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
+    let targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
+    if (targetPhone.startsWith('00')) targetPhone = targetPhone.slice(2);
+    if (/^01[0125]\d{8}$/.test(targetPhone)) targetPhone = `2${targetPhone}`;
+    else if (/^1[0125]\d{8}$/.test(targetPhone)) targetPhone = `20${targetPhone}`;
     const templateKey = typeof (payload.templateKey ?? payload.payload?.templateKey) === 'string'
       ? String(payload.templateKey ?? payload.payload?.templateKey)
       : '';
@@ -724,7 +725,6 @@ export function createAgentService(options = {}) {
       } else if (Array.isArray(payload.payload?.templateParams)) {
         paramsArr = payload.payload.templateParams.map((p) => String(p));
       } else if (payload.contentToApprove !== undefined) {
-        // Explicit single-parameter fallback ONLY when caller passes a single string/array
         paramsArr = Array.isArray(payload.contentToApprove)
           ? payload.contentToApprove.map((p) => String(p))
           : [String(payload.contentToApprove)];
@@ -751,7 +751,6 @@ export function createAgentService(options = {}) {
       canonicalContent = canonicalizeApprovalContent({ isTemplate: false, text: textContent });
       previewFallback = textContent;
     } else {
-      // Non-send proposed actions (update_price, create_draft_purchase) still require non-empty content
       const textContent =
         payload.contentToApprove !== undefined
           ? String(payload.contentToApprove)
@@ -786,8 +785,23 @@ export function createAgentService(options = {}) {
       consumedMessageId: '',
       executionResult: '',
     };
-    approvals[id] = record;
-    recordAudit({ agentId: auth.agent.id, action: 'approval_requested', detail: `${id}:${record.actionType}` });
+    return { ok: true, approval: record };
+  };
+
+  const requestApproval = (rawKey, payload = {}) => {
+    const auth = authenticate(rawKey);
+    if (!auth.ok) return auth;
+    const built = buildApprovalRecord(auth, payload);
+    if (!built.ok) {
+      if (built.auditAction) {
+        recordAudit({ agentId: auth.agent.id, action: built.auditAction, detail: built.auditDetail });
+        flush();
+      }
+      return { ok: false, status: built.status, ...(built.code ? { code: built.code } : {}), error: built.error };
+    }
+    const record = built.approval;
+    approvals[record.id] = record;
+    recordAudit({ agentId: auth.agent.id, action: 'approval_requested', detail: `${record.id}:${record.actionType}` });
     flush();
     return { ok: true, approval: record };
   };
@@ -1220,10 +1234,11 @@ export function createAgentService(options = {}) {
     if (!isAsyncStore) return requestApproval(rawKey, payload);
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
-    // Reuse validation logic via temporary record build on a shallow snapshot
-    const temp = requestApproval(rawKey, payload);
-    if (!temp.ok) return temp;
-    const rec = temp.approval;
+    const built = buildApprovalRecord(auth, payload);
+    if (!built.ok) {
+      return { ok: false, status: built.status, ...(built.code ? { code: built.code } : {}), error: built.error };
+    }
+    const rec = built.approval;
     const commitRes = await store.runAtomic((working) => {
       working.agent.approvals[rec.id] = rec;
       working.agent.auditLog = working.agent.auditLog || [];
