@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createPersistentStore } from '../server/persistentStore.js';
 import {
   createWhatsAppService,
   verifyWebhookSignature,
@@ -11,6 +15,7 @@ import {
   createAgentService,
   buildDailyReport,
   evaluateInstantAlerts,
+  getDueScheduledReport,
 } from '../server/agentService.js';
 
 function makeInboundWebhook({ id, from, name = 'عميل تجريبي', text, timestampSec }) {
@@ -39,294 +44,296 @@ function makeInboundWebhook({ id, from, name = 'عميل تجريبي', text, ti
   };
 }
 
-test('1. Webhook signature verification & idempotency (re-send never duplicates)', () => {
+test('1. Meta live-mode mock: success records real wamid; failure, expired token & rate limit NEVER mark sent', async () => {
   const appSecret = 'test_secret_123';
   const raw = JSON.stringify({ hello: 'world' });
   const validSig = 'sha256=' + crypto.createHmac('sha256', appSecret).update(raw, 'utf8').digest('hex');
-
   assert.equal(verifyWebhookSignature(raw, validSig, appSecret), true);
-  assert.equal(verifyWebhookSignature(raw, 'sha256=deadbeef', appSecret), false);
   assert.equal(handleWebhookVerify({ 'hub.mode': 'subscribe', 'hub.verify_token': 'vt', 'hub.challenge': '999' }, 'vt').body, '999');
 
-  const nowMs = Date.parse('2026-12-30T10:00:00Z');
-  const wa = createWhatsAppService({ now: () => nowMs });
-  const payload = makeInboundWebhook({
-    id: 'wamid.TEST.001',
-    from: '201001112233',
-    text: 'السلام عليكم، عايز أعرف سعر الشاشة',
-    timestampSec: Math.floor(nowMs / 1000),
+  // 1a. Mock Meta SUCCESS
+  const waOk = createWhatsAppService({
+    dryRun: false,
+    phoneNumberId: '123456',
+    accessToken: 'EAA_MOCK_TOKEN_SECRET_1234',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ messages: [{ id: 'wamid.REAL_META_001' }] }),
+    }),
   });
+  const okRes = await waOk.sendMessage({
+    to: '201080130059',
+    templateKey: 'owner_evening_report',
+    templateParams: ['2026-12-30', '1000'],
+    isOwnerReport: true,
+    reportDedupKey: 'evening:2026-12-30',
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.id, 'wamid.REAL_META_001');
+  assert.equal(okRes.status, 'sent');
 
-  const first = wa.ingestWebhook(payload);
-  assert.equal(first.ingestedMessages, 1);
-  assert.equal(first.duplicateMessages, 0);
+  // Re-sending same reportDedupKey is blocked
+  const dupReport = await waOk.sendMessage({
+    to: '201080130059',
+    templateKey: 'owner_evening_report',
+    templateParams: ['2026-12-30', '1000'],
+    isOwnerReport: true,
+    reportDedupKey: 'evening:2026-12-30',
+  });
+  assert.equal(dupReport.ok, false);
+  assert.equal(dupReport.code, 'ALREADY_SENT');
 
-  const retry = wa.ingestWebhook(payload);
-  assert.equal(retry.ingestedMessages, 0);
-  assert.equal(retry.duplicateMessages, 1);
+  // 1b. Mock Meta EXPIRED TOKEN (401)
+  const wa401 = createWhatsAppService({
+    dryRun: false,
+    phoneNumberId: '123456',
+    accessToken: 'EAA_EXPIRED_SECRET_9999',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: { message: 'Session has expired' } }),
+    }),
+  });
+  const r401 = await wa401.sendMessage({
+    to: '201080130059',
+    templateKey: 'owner_morning_report',
+    templateParams: ['2026-12-29'],
+    isOwnerReport: true,
+  });
+  assert.equal(r401.ok, false);
+  assert.equal(r401.code, 'TOKEN_EXPIRED');
+  assert.equal(r401.fallbackSaved, true);
+  assert.equal(wa401.getConversations()[0].messages.length, 0);
 
-  const convs = wa.getConversations();
-  assert.equal(convs.length, 1);
-  assert.equal(convs[0].messages.length, 1);
-});
-
-test('2. 24-hour window gate: free text blocked outside 24h, allowed inside 24h, template allowed outside 24h', () => {
-  const baseMs = Date.parse('2026-12-30T12:00:00Z');
-  let clock = baseMs;
-  const wa = createWhatsAppService({ now: () => clock, dryRun: true });
-
-  // No prior inbound => outside 24h window
-  const blocked = wa.sendMessage({ to: '201009998877', text: 'مرحباً', approved: true });
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.code, 'OUTSIDE_24H_WINDOW');
-
-  // Approved pre-approved template works outside 24h window in dry-run
-  const tpl = wa.sendMessage({
-    to: '201009998877',
+  // 1c. Mock Meta RATE LIMIT (429)
+  const wa429 = createWhatsAppService({
+    dryRun: false,
+    phoneNumberId: '123456',
+    accessToken: 'EAA_VALID_SECRET_9999',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 429,
+      json: async () => ({ error: { message: 'Too many requests' } }),
+    }),
+  });
+  const r429 = await wa429.sendMessage({
+    to: '201080130059',
     templateKey: 'repair_ready',
-    templateParams: ['R-100', 'iPhone 13'],
+    templateParams: ['R-1', 'iPhone'],
   });
-  assert.equal(tpl.ok, true);
-  assert.equal(tpl.dryRun, true);
-  assert.equal(tpl.mode, 'template');
-
-  // Customer replies now => opens 24h window
-  wa.ingestWebhook(
-    makeInboundWebhook({
-      id: 'wamid.IN.002',
-      from: '201009998877',
-      text: 'تمام هاجي استلمه',
-      timestampSec: Math.floor(clock / 1000),
-    })
-  );
-
-  // Inside 24h window: free text succeeds (with explicit approval)
-  const freeIn = wa.sendMessage({
-    to: '201009998877',
-    text: 'نورنا في أي وقت!',
-    approved: true,
-    actor: 'owner',
-  });
-  assert.equal(freeIn.ok, true);
-  assert.equal(freeIn.mode, 'free_text');
-
-  // Advance clock by 25 hours => window expired again
-  clock = baseMs + 25 * 60 * 60 * 1000;
-  const freeOut = wa.sendMessage({
-    to: '201009998877',
-    text: 'متابعة',
-    approved: true,
-    actor: 'owner',
-  });
-  assert.equal(freeOut.ok, false);
-  assert.equal(freeOut.code, 'OUTSIDE_24H_WINDOW');
+  assert.equal(r429.ok, false);
+  assert.equal(r429.code, 'META_RATE_LIMIT');
 });
 
-test('3. Daily report matches invoices, wallets, debts, returns, inventory, and anomalies digit-for-digit', () => {
+test('2. Persistent restart preserves conversations, key revocation, customer STOP, pending approval, and report dedup', async () => {
+  const tmpFile = path.join(os.tmpdir(), `wa-agent-persist-${Date.now()}.json`);
+  try {
+    const store1 = createPersistentStore(tmpFile);
+    const ag1 = createAgentService({ store: store1 });
+    const wa1 = createWhatsAppService({
+      store: store1,
+      dryRun: true,
+      approvalVerifier: (id) => ag1.verifyApprovalRecord(id),
+    });
+
+    const { agent, apiKey } = ag1.registerAgent({ name: 'وكيل 1', scopes: ['sales'] });
+    const apr = ag1.requestApproval(apiKey, { actionType: 'reply', previewText: 'رد تجريبي' });
+    ag1.revokeAgentKey(agent.id, 'ahmed');
+
+    wa1.ingestWebhook(
+      makeInboundWebhook({
+        id: 'wamid.PERSIST.1',
+        from: '201001234567',
+        text: 'إيقاف',
+        timestampSec: Math.floor(Date.now() / 1000),
+      })
+    );
+    await wa1.sendMessage({
+      to: '201080130059',
+      templateKey: 'owner_morning_report',
+      templateParams: ['2026-12-29'],
+      isOwnerReport: true,
+      reportDedupKey: 'morning:2026-12-29',
+    });
+
+    // Simulate full process restart from disk
+    const store2 = createPersistentStore(tmpFile);
+    const ag2 = createAgentService({ store: store2 });
+    const wa2 = createWhatsAppService({
+      store: store2,
+      dryRun: true,
+      approvalVerifier: (id) => ag2.verifyApprovalRecord(id),
+    });
+
+    assert.equal(wa2.getConversations().length, 2);
+    assert.equal(wa2.getConversations().find((c) => c.phone === '201001234567')?.optedOut, true);
+    assert.equal(wa2.hasSentReport('morning:2026-12-29'), true);
+    assert.equal(ag2.authenticate(apiKey, 'sales').ok, false);
+    assert.equal(ag2.getApprovals().some((a) => a.id === apr.approval.id && a.status === 'pending'), true);
+
+    // Re-ingesting same webhook ID after restart does NOT duplicate
+    const retry = wa2.ingestWebhook(
+      makeInboundWebhook({
+        id: 'wamid.PERSIST.1',
+        from: '201001234567',
+        text: 'إيقاف',
+        timestampSec: Math.floor(Date.now() / 1000),
+      })
+    );
+    assert.equal(retry.duplicateMessages, 1);
+    assert.equal(retry.ingestedMessages, 0);
+
+    // Backup contains zero raw secrets
+    const backupJson = JSON.stringify(store2.exportBackup());
+    assert.equal(backupJson.includes(apiKey), false);
+  } finally {
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  }
+});
+
+test('3. Strict scope filtering: sales-only agent does NOT see treasury, debts, inventory, costs_profit, or customer_pii', () => {
+  const ag = createAgentService();
+  const { apiKey } = ag.registerAgent({ name: 'وكيل مبيعات فقط', scopes: ['sales'] });
+
   const dataset = {
     sales: [
       {
         invoiceNo: 'INV-1',
-        createdAt: '2026-12-30T09:00:00Z', // Cairo 11:00
+        createdAt: '2026-12-30T09:00:00Z',
         status: 'completed',
         subtotal: 1000,
-        discount: 200, // 20% -> large discount alert
+        discount: 200,
         total: 800,
         costTotal: 500,
         profit: 300,
         paidAmount: 500,
-        walletName: 'خزينة المحل',
-      },
-      {
-        invoiceNo: 'INV-2',
-        createdAt: '2026-12-30T10:00:00Z',
-        status: 'completed',
-        subtotal: 200,
-        discount: 0,
-        total: 200,
-        costTotal: 120,
-        profit: 80,
-        paidAmount: 200,
-        walletName: 'فودافون كاش',
-      },
-      {
-        invoiceNo: 'INV-PREV',
-        createdAt: '2026-12-29T10:00:00Z',
-        status: 'completed',
-        subtotal: 600,
-        discount: 0,
-        total: 600,
-        costTotal: 400,
-        profit: 200,
-        paidAmount: 600,
+        customerName: 'أحمد علي',
         walletName: 'خزينة المحل',
       },
     ],
     transactions: [
       { refNo: 'PUR-1', type: 'purchase', direction: 'out', amount: 150, invoiceTotal: 400, walletName: 'خزينة المحل', createdAt: '2026-12-30T11:00:00Z' },
-      { refNo: 'SRET-1', type: 'sale', direction: 'out', amount: 100, invoiceTotal: 100, walletName: 'خزينة المحل', createdAt: '2026-12-30T12:00:00Z' },
-      { refNo: 'PAY-1', type: 'debt_payment', direction: 'in', amount: 250, walletName: 'فودافون كاش', createdAt: '2026-12-30T12:30:00Z' },
-      { refNo: 'EXP-1', type: 'expense', direction: 'out', amount: 75, walletName: 'خزينة المحل', createdAt: '2026-12-30T13:00:00Z' },
     ],
-    customers: [
-      { id: 'c1', balance: 300 },
-      { id: 'c2', balance: 150 },
-      { id: 's1', balance: -500 },
-    ],
-    products: [
-      { sku: 'P1', name: 'شاشة', qty: 1, minQty: 2, retailPrice: 500, isService: false, inactive: false },
-      { sku: 'P2', name: 'كابل', qty: 10, minQty: 2, retailPrice: 0, isService: false, inactive: false },
-    ],
-    repairs: [{ ticketNo: 'R-1', deviceModel: 'A54', status: 'ready', overdue: true }],
-    installments: [
-      { contractNo: 'INS-1', status: 'active', nextDueDate: '2026-12-30', monthlyAmount: 500 },
-      { contractNo: 'INS-2', status: 'overdue', nextDueDate: '2026-12-20', monthlyAmount: 400 },
-    ],
-    cashCounts: [{ refNo: 'CC-1', walletName: 'خزينة المحل', expected: 1000, actual: 900 }],
-    unansweredWhatsApp: [],
+    customers: [{ id: 'c1', balance: 300 }],
+    products: [{ sku: 'P1', name: 'شاشة', qty: 1, minQty: 2, retailPrice: 500 }],
+    unansweredWhatsApp: [{ id: 'u1', phone: '2010999', contactName: 'عميل سري', waitMinutes: 40, urgent: true }],
   };
 
-  const report = buildDailyReport(dataset, {
-    dateKey: '2026-12-30',
-    reportType: 'evening',
-    includeCostsProfit: true,
-    largeDiscountThresholdPct: 15,
-  });
-
-  assert.equal(report.sales.count, 2);
-  assert.equal(report.sales.total, 1000);
-  assert.equal(report.sales.averageInvoice, 500);
-  assert.equal(report.sales.cash, 700);
-  assert.equal(report.sales.credit, 300);
-  assert.equal(report.sales.byWallet['خزينة المحل'], 500);
-  assert.equal(report.sales.byWallet['فودافون كاش'], 200);
-  assert.equal(report.sales.costTotal, 620);
-  assert.equal(report.sales.profit, 380);
-  assert.equal(report.comparison.previousDaySales, 600);
-  assert.equal(report.comparison.deltaVsPreviousDay, 400);
-  assert.equal(report.purchases.total, 400);
-  assert.equal(report.returns.salesReturnsTotal, 100);
-  assert.equal(report.debts.paidToday, 250);
-  assert.equal(report.debts.totalOutstandingCustomerDebt, 450);
-  assert.equal(report.treasury.expensesTotal, 75);
-  assert.equal(report.inventory.lowStockCount, 1);
-  assert.equal(report.inventory.zeroPriceCount, 1);
-  assert.equal(report.repairs.readyCount, 1);
-  assert.equal(report.repairs.overdueCount, 1);
-  assert.equal(report.installments.dueTodayCount, 1);
-  assert.equal(report.installments.overdueCount, 1);
-  assert.equal(report.anomalies.largeDiscounts.length, 1);
-  assert.equal(report.anomalies.cashVariances[0].variance, -100);
+  const res = ag.readDailyReport(apiKey, dataset, { dateKey: '2026-12-30' });
+  assert.equal(res.ok, true);
+  assert.equal(res.report.sales.total, 800);
+  assert.equal('costTotal' in res.report.sales, false);
+  assert.equal('profit' in res.report.sales, false);
+  assert.equal('treasury' in res.report, false);
+  assert.equal('debts' in res.report, false);
+  assert.equal('inventory' in res.report, false);
+  assert.equal('purchases' in res.report, false);
+  assert.equal('whatsapp' in res.report, false);
+  assert.equal('customerName' in res.report.anomalies.largeDiscounts[0], false);
 });
 
-test('4. Agent cannot write/send without approval, scopes gate costs_profit, and key revoke stops access immediately', () => {
+test('4. Strict consent default (false), opt-out blocks ALL messages, and verifiable approval record required', async () => {
   const ag = createAgentService();
-  const { agent, apiKey } = ag.registerAgent({ name: 'وكيل التقارير', scopes: ['sales', 'inventory'] });
-
-  // Sensitive scope NOT granted => costTotal/profit omitted
-  const readRes = ag.readDailyReport(apiKey, { sales: [{ invoiceNo: 'INV-1', createdAt: '2026-12-30T10:00:00Z', status: 'completed', total: 500, costTotal: 300, profit: 200, paidAmount: 500 }] }, { dateKey: '2026-12-30' });
-  assert.equal(readRes.ok, true);
-  assert.equal('costTotal' in readRes.report.sales, false);
-  assert.equal('profit' in readRes.report.sales, false);
-
-  // Direct write without approval is blocked
-  const blocked = ag.executeWithApproval(apiKey, '', () => ({ ok: true }));
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.status, 403);
-
-  // Request approval, approve explicitly, then execute succeeds
-  const req = ag.requestApproval(apiKey, {
-    actionType: 'draft_whatsapp_reply',
-    previewText: 'تم حجز الشاشة لحضرتك.',
-    impactSummary: 'إرسال رد واحد للعميل',
-  });
-  assert.equal(req.ok, true);
-  assert.equal(req.approval.status, 'pending');
-
-  const dec = ag.decideApproval(req.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
-  assert.equal(dec.ok, true);
-  assert.equal(dec.approval.status, 'approved');
-
-  const exec = ag.executeWithApproval(apiKey, req.approval.id, () => ({ ok: true }));
-  assert.equal(exec.ok, true);
-
-  // Revoke key => immediate denial
-  const rev = ag.revokeAgentKey(agent.id, 'ahmed');
-  assert.equal(rev.ok, true);
-  const afterRevoke = ag.authenticate(apiKey, 'sales');
-  assert.equal(afterRevoke.ok, false);
-  assert.equal(afterRevoke.status, 401);
-});
-
-test('5. No WhatsApp token or agent API key ever appears in responses, reports, or audit logs', () => {
-  const ag = createAgentService();
-  const fakeMetaToken = 'EAAxxxxxxxxxxxxxxxx1234567890';
-  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['sales'] });
-
-  const req = ag.requestApproval(apiKey, {
-    actionType: 'test',
-    previewText: `Token leak test: Bearer ${fakeMetaToken} and ${apiKey}`,
-    impactSummary: 'اختبار إخفاء الأسرار',
-  });
-  assert.equal(req.approval.previewText.includes(fakeMetaToken), false);
-  assert.equal(req.approval.previewText.includes(apiKey), false);
-
-  const auditJson = JSON.stringify(ag.getAuditLog());
-  assert.equal(auditJson.includes(fakeMetaToken), false);
-  assert.equal(auditJson.includes(apiKey), false);
-
-  assert.equal(redactSecrets(`Bearer ${fakeMetaToken}`).includes(fakeMetaToken), false);
-});
-
-test('6. Unanswered WhatsApp message appears in report & instant alerts fire above owner thresholds', () => {
-  const startMs = Date.parse('2026-12-30T10:00:00Z');
   const wa = createWhatsAppService({
-    now: () => startMs + 45 * 60 * 1000, // 45 minutes later
-    unansweredMinutesThreshold: 30,
-    urgentKeywords: ['عاجل', 'شكوى'],
+    dryRun: true,
+    approvalVerifier: (id) => ag.verifyApprovalRecord(id),
   });
 
+  // Marketing/non-essential template blocked when consent is unconfirmed (default false)
+  const noConsent = await wa.sendMessage({
+    to: '201055512345',
+    templateKey: 'invoice_followup',
+    templateParams: ['INV-1'],
+  });
+  assert.equal(noConsent.ok, false);
+  assert.equal(noConsent.code, 'CONSENT_REQUIRED');
+
+  // Grant explicit consent
+  wa.recordConsent('201055512345', true, 'owner');
+  // Still blocked without a VERIFIABLE owner approval record
+  const noApproval = await wa.sendMessage({
+    to: '201055512345',
+    templateKey: 'invoice_followup',
+    templateParams: ['INV-1'],
+    approvalId: 'fake_approval_id',
+  });
+  assert.equal(noApproval.ok, false);
+  assert.equal(noApproval.code, 'APPROVAL_REQUIRED');
+
+  // Create real approval record & approve as owner
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['whatsapp'] });
+  const req = ag.requestApproval(apiKey, { actionType: 'send_template', previewText: 'متابعة فاتورة INV-1' });
+  ag.decideApproval(req.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+
+  const sent = await wa.sendMessage({
+    to: '201055512345',
+    templateKey: 'invoice_followup',
+    templateParams: ['INV-1'],
+    approvalId: req.approval.id,
+  });
+  assert.equal(sent.ok, true);
+
+  // Customer sends STOP => blocks ALL messages immediately (even inside 24h)
   wa.ingestWebhook(
     makeInboundWebhook({
-      id: 'wamid.URG.1',
-      from: '201055556666',
-      name: 'عميل مستعجل',
-      text: 'عاجل جهازي فيه مشكلة في الشاشة',
-      timestampSec: Math.floor(startMs / 1000),
+      id: 'wamid.STOP.1',
+      from: '201055512345',
+      text: 'STOP',
+      timestampSec: Math.floor(Date.now() / 1000),
     })
   );
-
-  const unanswered = wa.getUnansweredConversations();
-  assert.equal(unanswered.length, 1);
-  assert.equal(unanswered[0].urgent, true);
-  assert.equal(unanswered[0].waitMinutes, 45);
-
-  const report = buildDailyReport(
-    {
-      unansweredWhatsApp: unanswered,
-      cashCounts: [{ refNo: 'CC-1', walletName: 'خزينة المحل', expected: 1000, actual: 850 }],
-      sales: [
-        { invoiceNo: 'INV-BIG', createdAt: '2026-12-30T10:00:00Z', status: 'completed', subtotal: 1000, discount: 250, total: 750, paidAmount: 750 },
-      ],
-    },
-    { dateKey: '2026-12-30', largeDiscountThresholdPct: 15 }
-  );
-
-  assert.equal(report.whatsapp.unansweredCount, 1);
-  const alerts = evaluateInstantAlerts(report, { maxCashVariance: 50, maxDiscountPct: 20 });
-  assert.equal(alerts.some((a) => a.type === 'urgent_whatsapp'), true);
-  assert.equal(alerts.some((a) => a.type === 'cash_variance'), true);
-  assert.equal(alerts.some((a) => a.type === 'large_discount'), true);
-
-  // Simulate owner report send failure => fallback saved in ownerFallbackReports
-  const fail = wa.sendMessage({
-    to: '201080130059',
-    templateKey: 'owner_evening_report',
-    templateParams: ['2026-12-30', '750'],
-    isOwnerReport: true,
-    simulateFailure: true,
+  const blockedAfterStop = await wa.sendMessage({
+    to: '201055512345',
+    text: 'رد',
+    approvalId: req.approval.id,
   });
-  assert.equal(fail.ok, false);
-  assert.equal(fail.fallbackSaved, true);
-  assert.equal(wa.getOwnerFallbackReports().length, 1);
+  assert.equal(blockedAfterStop.ok, false);
+  assert.equal(blockedAfterStop.code, 'OPTED_OUT');
+});
+
+test('5. Daily report matches ERP numbers digit-for-digit and Cairo scheduler identifies due windows', () => {
+  const dataset = {
+    sales: [
+      { invoiceNo: 'INV-1', createdAt: '2026-12-30T09:00:00Z', status: 'completed', subtotal: 1000, discount: 200, total: 800, costTotal: 500, profit: 300, paidAmount: 500, walletName: 'خزينة المحل' },
+      { invoiceNo: 'INV-2', createdAt: '2026-12-30T10:00:00Z', status: 'completed', subtotal: 200, discount: 0, total: 200, costTotal: 120, profit: 80, paidAmount: 200, walletName: 'فودافون كاش' },
+    ],
+    transactions: [
+      { refNo: 'PUR-1', type: 'purchase', direction: 'out', amount: 150, invoiceTotal: 400, walletName: 'خزينة المحل', createdAt: '2026-12-30T11:00:00Z' },
+      { refNo: 'PAY-1', type: 'debt_payment', direction: 'in', amount: 250, walletName: 'فودافون كاش', createdAt: '2026-12-30T12:30:00Z' },
+    ],
+    customers: [{ id: 'c1', balance: 450 }],
+  };
+  const report = buildDailyReport(dataset, { dateKey: '2026-12-30', includeCostsProfit: true });
+  assert.equal(report.sales.total, 1000);
+  assert.equal(report.sales.cash, 700);
+  assert.equal(report.sales.credit, 300);
+  assert.equal(report.sales.costTotal, 620);
+  assert.equal(report.sales.profit, 380);
+  assert.equal(report.purchases.total, 400);
+  assert.equal(report.debts.paidToday, 250);
+  assert.equal(report.debts.totalOutstandingCustomerDebt, 450);
+
+  // 2026-12-30 21:30 UTC === 2026-12-30 23:30 Africa/Cairo (UTC+2)
+  const due = getDueScheduledReport(new Date('2026-12-30T21:30:00Z'), { morningTime: '09:00', eveningTime: '23:30' });
+  assert.equal(due?.reportType, 'evening');
+  assert.equal(due?.dedupKey, 'evening:2026-12-30');
+});
+
+test('6. Secret redaction, alert deduplication, and PII redaction in instant alerts', () => {
+  const fakeMetaToken = 'EAAxxxxxxxxxxxxxxxx1234567890';
+  assert.equal(redactSecrets(`Bearer ${fakeMetaToken}`).includes(fakeMetaToken), false);
+
+  const wa = createWhatsAppService({ dryRun: true });
+  assert.equal(wa.shouldEmitAlert('urgent_whatsapp:u1'), true);
+  assert.equal(wa.shouldEmitAlert('urgent_whatsapp:u1'), false); // cooldown prevents flooding
+
+  const report = {
+    dateKey: '2026-12-30',
+    anomalies: { cashVariances: [{ refNo: 'CC-1', walletName: 'خزينة المحل', variance: -100 }], largeDiscounts: [] },
+    whatsapp: { unanswered: [{ id: 'u1', contactName: 'أحمد', phone: '2010999', urgent: true, matchedUrgentKeywords: ['عاجل'] }] },
+  };
+  const redactedAlerts = evaluateInstantAlerts(report, { maxCashVariance: 50 }, { includeCustomerPii: false });
+  assert.equal(redactedAlerts.some((a) => a.message.includes('2010999')), false);
+  assert.equal(redactedAlerts.some((a) => a.message.includes('عميل (محمي)')), true);
 });

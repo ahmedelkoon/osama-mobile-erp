@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createPersistentStore } from './server/persistentStore.js';
 import {
   createWhatsAppService,
   handleWebhookVerify,
@@ -19,14 +20,36 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const distDir = path.join(__dirname, 'dist');
 
+// Persistent server-side state (survives restarts; zero secrets saved)
+const stateFile =
+  process.env.WA_AGENT_STATE_FILE || path.join(__dirname, '.data', 'whatsapp-agent-state.json');
+const persistentStore = createPersistentStore(stateFile);
+
 // Server-side-only instances (dryRun=true by default; zero real messages sent in this batch)
-const whatsappService = createWhatsAppService({
-  dryRun: process.env.WHATSAPP_DRY_RUN !== 'false',
-  unansweredMinutesThreshold: Number(process.env.WA_UNANSWERED_MINUTES) || 30,
-});
 const agentService = createAgentService({
+  store: persistentStore,
   rateLimitPerMinute: Number(process.env.AGENT_RATE_LIMIT_PER_MIN) || 60,
 });
+const whatsappService = createWhatsAppService({
+  store: persistentStore,
+  dryRun: process.env.WHATSAPP_DRY_RUN !== 'false',
+  phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+  accessToken: process.env.WHATSAPP_ACCESS_TOKEN || '',
+  unansweredMinutesThreshold: Number(process.env.WA_UNANSWERED_MINUTES) || 30,
+  approvalVerifier: (approvalId) => agentService.verifyApprovalRecord(approvalId),
+});
+
+function requireOwnerKey(req, res, next) {
+  const configured = process.env.OWNER_ADMIN_KEY || '';
+  if (!configured) {
+    return res.status(503).json({ error: 'OWNER_ADMIN_KEY is not configured on server' });
+  }
+  const provided = req.get('X-Owner-Admin-Key') || '';
+  if (!provided || provided !== configured) {
+    return res.status(401).json({ error: 'Unauthorized owner action' });
+  }
+  next();
+}
 
 app.disable('x-powered-by');
 app.use(
@@ -80,9 +103,65 @@ app.get('/api/whatsapp/templates', (_req, res) => {
   res.json({ ok: true, dryRun: whatsappService.dryRun, templates: APPROVED_TEMPLATES });
 });
 
-// ================= Personal AI Agent (Read-Only by default, approval-gated writes) =================
+app.get('/api/whatsapp/inbox', requireOwnerKey, (req, res) => {
+  const q = String(req.query.q || '');
+  const status = String(req.query.status || 'all');
+  res.json({
+    ok: true,
+    dryRun: whatsappService.dryRun,
+    conversations: whatsappService.searchConversations({ q, status }),
+    unanswered: whatsappService.getUnansweredConversations(),
+  });
+});
+
+app.patch('/api/whatsapp/conversations/:phone', requireOwnerKey, (req, res) => {
+  const conv = whatsappService.updateConversationMeta(req.params.phone, req.body || {}, 'owner');
+  res.json({ ok: true, conversation: conv });
+});
+
+app.post('/api/whatsapp/send', requireOwnerKey, async (req, res) => {
+  const result = await whatsappService.sendMessage({
+    ...(req.body || {}),
+    actor: 'owner',
+  });
+  if (!result.ok) return res.status(result.status || 400).json(result);
+  return res.json(result);
+});
+
+// ================= Personal AI Agent (Read-Only by default, strict scopes, approval-gated writes) =================
 app.get('/api/agent/scopes', (_req, res) => {
   res.json({ ok: true, scopes: ALL_AGENT_SCOPES, defaultMode: 'read_only' });
+});
+
+app.post('/api/agent/keys', requireOwnerKey, (req, res) => {
+  const { name, scopes, role } = req.body || {};
+  const created = agentService.registerAgent({ name, scopes, role });
+  res.status(201).json({ ok: true, ...created });
+});
+
+app.get('/api/agent/keys', requireOwnerKey, (_req, res) => {
+  res.json({ ok: true, agents: agentService.getAgents() });
+});
+
+app.post('/api/agent/keys/:id/revoke', requireOwnerKey, (req, res) => {
+  const result = agentService.revokeAgentKey(req.params.id, 'owner');
+  if (!result.ok) return res.status(404).json(result);
+  res.json(result);
+});
+
+app.post('/api/agent/reports/daily', (req, res) => {
+  const rawKey = req.get('X-Agent-Key') || '';
+  const { dataset = {}, dateKey, reportType } = req.body || {};
+  const result = agentService.readDailyReport(rawKey, {
+    ...dataset,
+    unansweredWhatsApp: whatsappService.getUnansweredConversations(),
+  }, { dateKey, reportType });
+  if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
+  res.json(result);
+});
+
+app.get('/api/agent/approvals', requireOwnerKey, (_req, res) => {
+  res.json({ ok: true, approvals: agentService.getApprovals() });
 });
 
 app.post('/api/agent/approvals', (req, res) => {
@@ -90,6 +169,29 @@ app.post('/api/agent/approvals', (req, res) => {
   const result = agentService.requestApproval(rawKey, req.body || {});
   if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
   return res.json(result);
+});
+
+app.post('/api/agent/approvals/:id/decide', requireOwnerKey, (req, res) => {
+  const result = agentService.decideApproval(req.params.id, {
+    decision: req.body?.decision,
+    decidedBy: 'owner',
+    note: req.body?.note || '',
+  });
+  if (!result.ok) return res.status(result.status || 400).json(result);
+  res.json(result);
+});
+
+app.get('/api/agent/audit', requireOwnerKey, (_req, res) => {
+  res.json({
+    ok: true,
+    whatsappAudit: whatsappService.getAuditLog(),
+    agentAudit: agentService.getAuditLog(),
+    ownerFallbackReports: whatsappService.getOwnerFallbackReports(),
+  });
+});
+
+app.get('/api/whatsapp-agent/backup', requireOwnerKey, (_req, res) => {
+  res.json({ ok: true, backup: persistentStore.exportBackup() });
 });
 
 app.all('/api/*', (_req, res) => {

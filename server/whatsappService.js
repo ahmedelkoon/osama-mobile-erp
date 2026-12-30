@@ -10,42 +10,49 @@ export const APPROVED_TEMPLATES = Object.freeze({
     category: 'UTILITY',
     label: 'تأكيد طلب',
     ownerPreApproved: true,
+    essentialService: true,
   },
   repair_ready: {
     name: 'repair_ready_ar',
     category: 'UTILITY',
     label: 'صيانة جاهزة',
     ownerPreApproved: true,
+    essentialService: true,
   },
   installment_reminder: {
     name: 'installment_reminder_ar',
     category: 'UTILITY',
     label: 'تذكير قسط',
     ownerPreApproved: true,
+    essentialService: true,
   },
   payment_confirmed: {
     name: 'payment_confirmed_ar',
     category: 'UTILITY',
     label: 'تأكيد دفع',
     ownerPreApproved: true,
+    essentialService: true,
   },
   invoice_followup: {
     name: 'invoice_followup_ar',
-    category: 'UTILITY',
-    label: 'متابعة فاتورة',
+    category: 'MARKETING',
+    label: 'متابعة فاتورة / عرض',
     ownerPreApproved: false,
+    essentialService: false,
   },
   owner_morning_report: {
     name: 'owner_morning_report_ar',
     category: 'UTILITY',
     label: 'تقرير المالك الصباحي',
     ownerPreApproved: true,
+    essentialService: true,
   },
   owner_evening_report: {
     name: 'owner_evening_report_ar',
     category: 'UTILITY',
     label: 'تقرير المالك المسائي',
     ownerPreApproved: true,
+    essentialService: true,
   },
 });
 
@@ -191,13 +198,12 @@ function normalizePhoneDigits(raw) {
 }
 
 /**
- * Creates a self-contained WhatsApp server service with:
- * - Idempotent webhook ingestion (no duplicate messages on retries)
- * - Conversation inbox state (status, assignee, linked customer, consent/opt-out)
- * - Strict 24h window enforcement & approved template gate
- * - Limited safe automation (published products, repair status, installments after phone check, handoff)
- * - Unanswered & urgent-keyword detection
- * - Secret-safe audit log & dry-run default (never sends real Meta HTTP calls in this batch)
+ * Production-grade WhatsApp Business Platform server service:
+ * - Persistent storage via optional `store` (survives restarts cleanly)
+ * - Real Meta Graph API dispatch when `dryRun === false` (never fakes a Meta message ID on live mode)
+ * - Strict customer consent: starts UNCONFIRMED (`optedIn: false`); explicit opt-in required for non-essential templates; STOP sets `optedOut: true` blocking ALL messages
+ * - Verifiable owner approval record (`approvalVerifier`) rather than trusting caller booleans
+ * - Report & alert deduplication surviving restarts
  */
 export function createWhatsAppService(options = {}) {
   const dryRun = options.dryRun !== false; // default true: never send real messages in this batch
@@ -209,21 +215,47 @@ export function createWhatsAppService(options = {}) {
   const unansweredMinutesThreshold =
     Number(options.unansweredMinutesThreshold) > 0 ? Number(options.unansweredMinutesThreshold) : 30;
   const automationEnabled = options.automationEnabled !== false;
+  const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch;
+  const apiVersion = options.apiVersion || 'v21.0';
+  const phoneNumberId = options.phoneNumberId || '';
+  const accessToken = options.accessToken || '';
+  const approvalVerifier = typeof options.approvalVerifier === 'function' ? options.approvalVerifier : null;
+  const store = options.store || null;
 
-  /** @type {Map<string, any>} */
-  const seenMessageIds = new Map();
-  /** @type {Map<string, any>} */
-  const conversations = new Map();
-  /** @type {Array<any>} */
-  const auditLog = [];
-  /** @type {Array<any>} */
+  const extraSecrets = [accessToken].filter(Boolean);
+  const backing = store
+    ? store.getState().whatsapp
+    : {
+        seenMessageIds: [],
+        conversations: {},
+        auditLog: [],
+        ownerFallbackReports: [],
+        sentReports: {},
+        sentAlerts: {},
+      };
+
+  const seenMessageIds = new Set(backing.seenMessageIds || []);
+  const conversations = backing.conversations || {};
+  const auditLog = backing.auditLog || [];
+  const ownerFallbackReports = backing.ownerFallbackReports || [];
+  const sentReports = backing.sentReports || {};
+  const sentAlerts = backing.sentAlerts || {};
   const sendTimestamps = [];
-  /** @type {Array<any>} */
-  const ownerFallbackReports = [];
+
+  const flush = () => {
+    if (!store) return;
+    backing.seenMessageIds = Array.from(seenMessageIds);
+    backing.conversations = conversations;
+    backing.auditLog = auditLog;
+    backing.ownerFallbackReports = ownerFallbackReports;
+    backing.sentReports = sentReports;
+    backing.sentAlerts = sentAlerts;
+    store.save();
+  };
 
   const getOrCreateConv = (phone, contactName = '') => {
     const key = normalizePhoneDigits(phone);
-    let conv = conversations.get(key);
+    let conv = conversations[key];
     if (!conv) {
       conv = {
         id: `conv_${key}`,
@@ -232,7 +264,11 @@ export function createWhatsAppService(options = {}) {
         status: 'open', // open | pending | handoff | closed
         assignedTo: '',
         linkedCustomerId: '',
-        optedIn: true,
+        // Strict consent default: NOT opted in until explicitly confirmed
+        optedIn: false,
+        optedOut: false,
+        consentUpdatedAt: '',
+        consentActor: '',
         lastInboundAt: '',
         lastOutboundAt: '',
         needsReply: false,
@@ -240,7 +276,7 @@ export function createWhatsAppService(options = {}) {
         matchedUrgentKeywords: [],
         messages: [],
       };
-      conversations.set(key, conv);
+      conversations[key] = conv;
     } else if (contactName && conv.contactName === conv.phone) {
       conv.contactName = contactName;
     }
@@ -252,8 +288,24 @@ export function createWhatsAppService(options = {}) {
       id: `wa_audit_${auditLog.length + 1}`,
       at: new Date(nowFn()).toISOString(),
       ...entry,
-      detail: redactSecrets(entry.detail || ''),
+      detail: redactSecrets(entry.detail || '', extraSecrets),
     });
+  };
+
+  const recordConsent = (phone, optedIn, actor = 'owner') => {
+    const conv = getOrCreateConv(phone);
+    conv.optedIn = Boolean(optedIn);
+    conv.optedOut = !optedIn;
+    conv.consentUpdatedAt = new Date(nowFn()).toISOString();
+    conv.consentActor = String(actor);
+    logAudit({
+      action: optedIn ? 'consent_granted' : 'consent_revoked',
+      phone: conv.phone,
+      actor,
+      detail: optedIn ? 'explicit opt-in recorded' : 'opt-out recorded',
+    });
+    flush();
+    return conv;
   };
 
   const ingestWebhook = (payload) => {
@@ -267,18 +319,20 @@ export function createWhatsAppService(options = {}) {
         duplicateMessages += 1;
         continue;
       }
-      seenMessageIds.set(msg.id, true);
+      seenMessageIds.add(msg.id);
       ingestedMessages += 1;
 
       const conv = getOrCreateConv(msg.from, msg.contactName);
       const lowerText = msg.text.trim().toLowerCase();
 
-      // Opt-out / STOP handling
+      // Opt-out / STOP handling immediately revokes consent and blocks ALL messages
       if (['stop', 'إيقاف', 'ايقاف', 'الغاء الاشتراك', 'إلغاء الاشتراك'].includes(lowerText)) {
         conv.optedIn = false;
+        conv.optedOut = true;
+        conv.consentUpdatedAt = new Date(nowFn()).toISOString();
+        conv.consentActor = 'customer_stop';
       }
 
-      // Urgent keyword detection
       const matched = urgentKeywords.filter((kw) => lowerText.includes(kw));
       if (matched.length > 0) {
         conv.urgent = true;
@@ -306,7 +360,7 @@ export function createWhatsAppService(options = {}) {
     }
 
     for (const st of statuses) {
-      const conv = conversations.get(normalizePhoneDigits(st.recipientId));
+      const conv = conversations[normalizePhoneDigits(st.recipientId)];
       if (!conv) continue;
       const target = conv.messages.find((m) => m.id === st.messageId);
       if (!target) continue;
@@ -318,6 +372,7 @@ export function createWhatsAppService(options = {}) {
       }
     }
 
+    flush();
     return { ingestedMessages, duplicateMessages, updatedStatuses };
   };
 
@@ -326,9 +381,7 @@ export function createWhatsAppService(options = {}) {
       return { action: 'handoff', reason: 'الأتمتة متوقفة من الإعدادات', replyText: '' };
     }
     const q = String(text || '').trim().toLowerCase();
-    if (!q) {
-      return { action: 'handoff', reason: 'رسالة غير نصية', replyText: '' };
-    }
+    if (!q) return { action: 'handoff', reason: 'رسالة غير نصية', replyText: '' };
     if (['موظف', 'بشري', 'خدمة العملاء', 'مساعدة'].some((k) => q.includes(k))) {
       return {
         action: 'handoff',
@@ -337,7 +390,6 @@ export function createWhatsAppService(options = {}) {
       };
     }
 
-    // 1. Repair status inquiry
     if (q.includes('صيانة') || q.includes('جهازي')) {
       const norm = normalizePhoneDigits(phone);
       const found = repairs.find((r) => normalizePhoneDigits(r.customerPhone).endsWith(norm.slice(-10)));
@@ -351,7 +403,6 @@ export function createWhatsAppService(options = {}) {
       return { action: 'handoff', reason: 'لم يُعثر على تذكرة صيانة مطابقة للرقم', replyText: '' };
     }
 
-    // 2. Installment inquiry (ONLY after verifying phone matches registered customer)
     if (q.includes('قسط') || q.includes('أقساط') || q.includes('اقساط')) {
       const norm = normalizePhoneDigits(phone);
       const found = installments.find((c) => normalizePhoneDigits(c.customerPhone).endsWith(norm.slice(-10)));
@@ -365,13 +416,8 @@ export function createWhatsAppService(options = {}) {
       return { action: 'handoff', reason: 'يلزم التحقق من رقم هاتف مسجل للأقساط', replyText: '' };
     }
 
-    // 3. Price/stock check from PUBLISHED products ONLY
     const publishedMatch = publishedProducts.find(
-      (p) =>
-        p.published === true &&
-        p.showInStore !== false &&
-        p.name &&
-        q.includes(String(p.name).trim().toLowerCase())
+      (p) => p.published === true && p.showInStore !== false && p.name && q.includes(String(p.name).trim().toLowerCase())
     );
     if (publishedMatch) {
       const avail = publishedMatch.isService || Number(publishedMatch.qty) > 0 ? 'متوفر حالياً' : 'غير متوفر حالياً';
@@ -385,46 +431,72 @@ export function createWhatsAppService(options = {}) {
     return { action: 'handoff', reason: 'استفسار يحتاج مراجعة موظف', replyText: '' };
   };
 
-  const sendMessage = ({
+  /**
+   * Honest WhatsApp send:
+   * - Enforces rate limits, opt-out, explicit consent (non-essential/marketing), 24h window, and verifiable owner approval
+   * - In `dryRun === true`: records `status: 'simulated'` (never claims real Meta delivery)
+   * - In `dryRun === false`: dispatches to Meta Graph API and requires a real `wamid` returned by Meta; failures stay `failed` and are NEVER marked sent!
+   */
+  const sendMessage = async ({
     to,
     text = '',
     templateKey = '',
     templateParams = [],
-    approved = false,
+    approvalId = '',
     actor = 'system',
     isOwnerReport = false,
+    reportDedupKey = '',
     simulateFailure = false,
   }) => {
     const phone = normalizePhoneDigits(to);
     if (!phone) return { ok: false, error: 'رقم المستلم غير صالح' };
 
+    if (reportDedupKey && sentReports[reportDedupKey]) {
+      logAudit({ action: 'report_dedup_skipped', phone, actor, detail: reportDedupKey });
+      flush();
+      return { ok: false, code: 'ALREADY_SENT', error: 'تم إرسال هذا التقرير مسبقاً لنفس اليوم والنوع.' };
+    }
+
     const nowMs = nowFn();
-    // Rate limit enforcement
     while (sendTimestamps.length > 0 && nowMs - sendTimestamps[0] > 60_000) {
       sendTimestamps.shift();
     }
     if (sendTimestamps.length >= maxPerMinute) {
       logAudit({ action: 'send_blocked_rate_limit', phone, actor, detail: 'rate limit exceeded' });
-      return { ok: false, error: 'تم تجاوز الحد الأقصى للإرسال في الدقيقة' };
+      flush();
+      return { ok: false, code: 'RATE_LIMITED', error: 'تم تجاوز الحد الأقصى للإرسال في الدقيقة' };
     }
 
     const conv = getOrCreateConv(phone);
-    if (!isOwnerReport && !conv.optedIn) {
+    if (!isOwnerReport && conv.optedOut) {
       logAudit({ action: 'send_blocked_opt_out', phone, actor, detail: 'customer opted out' });
-      return { ok: false, error: 'العميل أوقف استقبال رسائل واتساب (Opt-out)' };
+      flush();
+      return { ok: false, code: 'OPTED_OUT', error: 'العميل أوقف استقبال رسائل واتساب (STOP / Opt-out)' };
     }
 
     const in24h = isWithin24HourWindow(conv.lastInboundAt, nowMs);
     const templateMeta = templateKey ? APPROVED_TEMPLATES[templateKey] : null;
-
     if (templateKey && !templateMeta) {
       logAudit({ action: 'send_blocked_unknown_template', phone, actor, detail: templateKey });
-      return { ok: false, error: 'القالب المطلوب غير معتمد' };
+      flush();
+      return { ok: false, code: 'UNKNOWN_TEMPLATE', error: 'القالب المطلوب غير معتمد' };
     }
 
-    // Strict 24h window gate: outside 24h, free text is NEVER allowed
+    // Strict consent gate: non-essential/marketing templates require EXPLICIT recorded opt-in
+    if (!isOwnerReport && templateMeta && !templateMeta.essentialService && !conv.optedIn) {
+      logAudit({ action: 'send_blocked_no_consent', phone, actor, detail: templateKey });
+      flush();
+      return {
+        ok: false,
+        code: 'CONSENT_REQUIRED',
+        error: 'لا يمكن إرسال قالب تسويقي أو غير ضروري بدون موافقة صريحة مسجلة من العميل.',
+      };
+    }
+
+    // Strict 24h window gate
     if (!in24h && !templateMeta) {
       logAudit({ action: 'send_blocked_outside_24h', phone, actor, detail: 'free text outside 24h window' });
+      flush();
       return {
         ok: false,
         code: 'OUTSIDE_24H_WINDOW',
@@ -432,14 +504,19 @@ export function createWhatsAppService(options = {}) {
       };
     }
 
-    // Explicit approval gate (unless owner-pre-approved template)
+    // Verifiable owner approval record (never trust a caller boolean!)
     const preApproved = Boolean(templateMeta?.ownerPreApproved);
-    if (!approved && !preApproved) {
+    let approvalOk = preApproved;
+    if (!approvalOk && approvalId && approvalVerifier) {
+      approvalOk = Boolean(approvalVerifier(approvalId, { phone, templateKey, text }));
+    }
+    if (!approvalOk) {
       logAudit({ action: 'send_blocked_needs_approval', phone, actor, detail: templateKey || 'free_text' });
+      flush();
       return {
         ok: false,
         code: 'APPROVAL_REQUIRED',
-        error: 'إرسال هذه الرسالة يحتاج موافقة صريحة مسجلة من المالك قبل التنفيذ.',
+        error: 'إرسال هذه الرسالة يحتاج سجل موافقة مالك موثّق وقابل للتحقق قبل التنفيذ.',
       };
     }
 
@@ -455,10 +532,97 @@ export function createWhatsAppService(options = {}) {
         });
       }
       logAudit({ action: 'send_failed_fallback', phone, actor, detail: failId });
+      flush();
       return { ok: false, code: 'SEND_FAILED', fallbackSaved: isOwnerReport, error: 'فشل الإرسال وحُفظت نسخة احتياطية' };
     }
 
-    const msgId = `wamid.sim.${nowMs}.${Math.random().toString(36).slice(2, 8)}`;
+    // Live Meta Graph API dispatch when dryRun === false
+    let remoteMessageId = '';
+    if (!dryRun) {
+      if (!phoneNumberId || !accessToken) {
+        logAudit({ action: 'send_failed_missing_config', phone, actor, detail: 'missing meta creds' });
+        flush();
+        return {
+          ok: false,
+          code: 'META_NOT_CONFIGURED',
+          error: 'إعدادات Meta (Phone Number ID أو Access Token) غير مكتملة على السيرفر.',
+        };
+      }
+      const metaBody = templateMeta
+        ? {
+            messaging_product: 'whatsapp',
+            to: phone,
+            type: 'template',
+            template: {
+              name: templateMeta.name,
+              language: { code: 'ar' },
+              components: [
+                {
+                  type: 'body',
+                  parameters: templateParams.map((p) => ({ type: 'text', text: String(p) })),
+                },
+              ],
+            },
+          }
+        : {
+            messaging_product: 'whatsapp',
+            to: phone,
+            type: 'text',
+            text: { body: String(text) },
+          };
+
+      try {
+        const resp = await fetchImpl(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(metaBody),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const errCode = resp.status === 401 ? 'TOKEN_EXPIRED' : resp.status === 429 ? 'META_RATE_LIMIT' : 'META_HTTP_ERROR';
+          const errMsg = redactSecrets(data?.error?.message || `HTTP ${resp.status}`, extraSecrets);
+          if (isOwnerReport) {
+            ownerFallbackReports.push({
+              id: `wa_fail_${nowMs}`,
+              at: new Date(nowMs).toISOString(),
+              templateKey,
+              params: templateParams,
+              reason: `${errCode}: ${errMsg}`,
+            });
+          }
+          logAudit({ action: 'send_failed_meta', phone, actor, detail: `${errCode}: ${errMsg}` });
+          flush();
+          return { ok: false, code: errCode, status: resp.status, error: errMsg, fallbackSaved: isOwnerReport };
+        }
+        remoteMessageId = String(data?.messages?.[0]?.id || '').trim();
+        if (!remoteMessageId) {
+          logAudit({ action: 'send_failed_no_meta_id', phone, actor, detail: 'missing messages[0].id' });
+          flush();
+          return { ok: false, code: 'NO_META_MESSAGE_ID', error: 'لم تُعد Meta معرف رسالة صالحاً (wamid)؛ لم تُعلّم الرسالة كمرسلة.' };
+        }
+      } catch (err) {
+        const errMsg = redactSecrets(err instanceof Error ? err.message : 'network error', extraSecrets);
+        if (isOwnerReport) {
+          ownerFallbackReports.push({
+            id: `wa_fail_${nowMs}`,
+            at: new Date(nowMs).toISOString(),
+            templateKey,
+            params: templateParams,
+            reason: `NETWORK_ERROR: ${errMsg}`,
+          });
+        }
+        logAudit({ action: 'send_failed_network', phone, actor, detail: errMsg });
+        flush();
+        return { ok: false, code: 'NETWORK_ERROR', error: errMsg, fallbackSaved: isOwnerReport };
+      }
+    }
+
+    const msgId = dryRun
+      ? `wamid.dryrun.${nowMs}.${Math.random().toString(36).slice(2, 8)}`
+      : remoteMessageId;
     sendTimestamps.push(nowMs);
     conv.lastOutboundAt = new Date(nowMs).toISOString();
     conv.needsReply = false;
@@ -473,6 +637,10 @@ export function createWhatsAppService(options = {}) {
       at: conv.lastOutboundAt,
     });
 
+    if (reportDedupKey) {
+      sentReports[reportDedupKey] = { at: conv.lastOutboundAt, messageId: msgId, dryRun };
+    }
+
     logAudit({
       action: dryRun ? 'send_simulated' : 'send_dispatched',
       phone,
@@ -480,13 +648,23 @@ export function createWhatsAppService(options = {}) {
       messageId: msgId,
       detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
     });
+    flush();
 
-    return { ok: true, id: msgId, dryRun, mode: templateMeta ? 'template' : 'free_text' };
+    return { ok: true, id: msgId, dryRun, status: dryRun ? 'simulated' : 'sent', mode: templateMeta ? 'template' : 'free_text' };
+  };
+
+  const shouldEmitAlert = (dedupKey, cooldownMs = 60 * 60 * 1000) => {
+    const nowMs = nowFn();
+    const last = sentAlerts[dedupKey] ? new Date(sentAlerts[dedupKey]).getTime() : 0;
+    if (last && nowMs - last < cooldownMs) return false;
+    sentAlerts[dedupKey] = new Date(nowMs).toISOString();
+    flush();
+    return true;
   };
 
   const getUnansweredConversations = (nowMs = nowFn()) => {
     const out = [];
-    for (const conv of conversations.values()) {
+    for (const conv of Object.values(conversations)) {
       if (!conv.needsReply || !conv.lastInboundAt) continue;
       const waitMinutes = Math.floor((nowMs - new Date(conv.lastInboundAt).getTime()) / 60_000);
       if (waitMinutes >= unansweredMinutesThreshold) {
@@ -504,14 +682,28 @@ export function createWhatsAppService(options = {}) {
     return out;
   };
 
+  const searchConversations = ({ q = '', status = 'all' } = {}) => {
+    const query = String(q || '').trim().toLowerCase();
+    return Object.values(conversations).filter((c) => {
+      if (status !== 'all' && c.status !== status) return false;
+      if (!query) return true;
+      const msgText = (c.messages || []).map((m) => m.text).join(' ');
+      return `${c.phone} ${c.contactName} ${c.assignedTo} ${msgText}`.toLowerCase().includes(query);
+    });
+  };
+
   return {
     dryRun,
     APPROVED_TEMPLATES,
     ingestWebhook,
     sendMessage,
+    recordConsent,
+    shouldEmitAlert,
+    hasSentReport: (dedupKey) => Boolean(sentReports[dedupKey]),
     evaluateLimitedAutomation,
     getUnansweredConversations,
-    getConversations: () => Array.from(conversations.values()),
+    searchConversations,
+    getConversations: () => Object.values(conversations),
     getOwnerFallbackReports: () => [...ownerFallbackReports],
     getAuditLog: () => [...auditLog],
     updateConversationMeta: (phone, patch = {}, actor = 'staff') => {
@@ -519,8 +711,14 @@ export function createWhatsAppService(options = {}) {
       if (patch.assignedTo !== undefined) conv.assignedTo = String(patch.assignedTo);
       if (patch.linkedCustomerId !== undefined) conv.linkedCustomerId = String(patch.linkedCustomerId);
       if (patch.status !== undefined) conv.status = String(patch.status);
-      if (patch.optedIn !== undefined) conv.optedIn = Boolean(patch.optedIn);
+      if (patch.optedIn !== undefined) {
+        conv.optedIn = Boolean(patch.optedIn);
+        conv.optedOut = !patch.optedIn;
+        conv.consentUpdatedAt = new Date(nowFn()).toISOString();
+        conv.consentActor = String(actor);
+      }
       logAudit({ action: 'conversation_updated', phone: conv.phone, actor, detail: Object.keys(patch).join(',') });
+      flush();
       return conv;
     },
   };

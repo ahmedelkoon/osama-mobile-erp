@@ -21,7 +21,7 @@ function hashKey(rawKey) {
   return crypto.createHash('sha256').update(String(rawKey || ''), 'utf8').digest('hex');
 }
 
-function toCairoDateKey(isoOrDate = new Date()) {
+export function toCairoDateKey(isoOrDate = new Date()) {
   const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return '';
   return new Intl.DateTimeFormat('en-CA', {
@@ -30,6 +30,18 @@ function toCairoDateKey(isoOrDate = new Date()) {
     month: '2-digit',
     day: '2-digit',
   }).format(d);
+}
+
+function getCairoTimeHM(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const h = parts.find((p) => p.type === 'hour')?.value || '00';
+  const m = parts.find((p) => p.type === 'minute')?.value || '00';
+  return `${h}:${m}`;
 }
 
 function addDays(dateKey, deltaDays) {
@@ -42,6 +54,21 @@ function addDays(dateKey, deltaDays) {
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+/**
+ * Computes whether a morning or evening scheduled report is due in Africa/Cairo timezone.
+ */
+export function getDueScheduledReport(now = new Date(), schedule = { morningTime: '09:00', eveningTime: '23:30' }) {
+  const hm = getCairoTimeHM(now);
+  const todayKey = toCairoDateKey(now);
+  if (hm === schedule.morningTime) {
+    return { reportType: 'morning', dateKey: addDays(todayKey, -1), dedupKey: `morning:${addDays(todayKey, -1)}` };
+  }
+  if (hm === schedule.eveningTime) {
+    return { reportType: 'evening', dateKey: todayKey, dedupKey: `evening:${todayKey}` };
+  }
+  return null;
 }
 
 /**
@@ -58,6 +85,8 @@ export function buildDailyReport(dataset = {}, options = {}) {
     Number(options.largeDiscountThresholdPct) > 0 ? Number(options.largeDiscountThresholdPct) : 15;
   const cashVarianceThreshold =
     Number(options.cashVarianceThreshold) >= 0 ? Number(options.cashVarianceThreshold) : 0;
+  const includeCostsProfit = Boolean(options.includeCostsProfit);
+  const includeCustomerPii = Boolean(options.includeCustomerPii);
 
   const sales = Array.isArray(dataset.sales) ? dataset.sales : [];
   const transactions = Array.isArray(dataset.transactions) ? dataset.transactions : [];
@@ -68,7 +97,6 @@ export function buildDailyReport(dataset = {}, options = {}) {
   const cashCounts = Array.isArray(dataset.cashCounts) ? dataset.cashCounts : [];
   const unansweredWhatsApp = Array.isArray(dataset.unansweredWhatsApp) ? dataset.unansweredWhatsApp : [];
 
-  // Sales on report day
   let salesTotal = 0;
   let salesCount = 0;
   let cashSales = 0;
@@ -116,12 +144,12 @@ export function buildDailyReport(dataset = {}, options = {}) {
           refNo: s.invoiceNo || s.id,
           discount: round2(disc),
           percent: round2((disc / subtotal) * 100),
+          ...(includeCustomerPii && s.customerName ? { customerName: s.customerName } : {}),
         });
       }
     }
   }
 
-  // Transactions on report day (purchases, returns, debts, expenses, voided)
   let purchasesTotal = 0;
   let purchasesCount = 0;
   let salesReturnsTotal = 0;
@@ -163,12 +191,10 @@ export function buildDailyReport(dataset = {}, options = {}) {
     }
   }
 
-  // Customers debt snapshot
   const totalCustomerDebt = customers
     .filter((c) => Number(c.balance) > 0)
     .reduce((sum, c) => sum + (Number(c.balance) || 0), 0);
 
-  // Inventory alerts
   const lowStockItems = products
     .filter((p) => !p.inactive && !p.isService && (Number(p.qty) || 0) <= (Number(p.minQty) || 0))
     .map((p) => ({ sku: p.sku || p.id, name: p.name, qty: Number(p.qty) || 0, minQty: Number(p.minQty) || 0 }));
@@ -176,7 +202,6 @@ export function buildDailyReport(dataset = {}, options = {}) {
     .filter((p) => !p.inactive && (Number(p.retailPrice) || 0) <= 0)
     .map((p) => ({ sku: p.sku || p.id, name: p.name }));
 
-  // Repairs
   const readyRepairs = repairs
     .filter((r) => r.status === 'ready' || r.status === 'جاهز')
     .map((r) => ({ ticketNo: r.ticketNo || r.id, device: r.deviceModel || '' }));
@@ -184,7 +209,6 @@ export function buildDailyReport(dataset = {}, options = {}) {
     .filter((r) => r.overdue === true)
     .map((r) => ({ ticketNo: r.ticketNo || r.id, device: r.deviceModel || '' }));
 
-  // Installments
   const dueInstallments = installments
     .filter((c) => c.status === 'active' && c.nextDueDate === reportDateKey)
     .map((c) => ({ contractNo: c.contractNo || c.id, amount: Number(c.monthlyAmount) || 0 }));
@@ -192,7 +216,6 @@ export function buildDailyReport(dataset = {}, options = {}) {
     .filter((c) => c.status === 'overdue' || (c.status === 'active' && c.nextDueDate < reportDateKey))
     .map((c) => ({ contractNo: c.contractNo || c.id, amount: Number(c.monthlyAmount) || 0 }));
 
-  // Cash variances
   const cashVariances = cashCounts
     .filter((c) => Math.abs((Number(c.actual) || 0) - (Number(c.expected) || 0)) > cashVarianceThreshold)
     .map((c) => ({
@@ -203,7 +226,14 @@ export function buildDailyReport(dataset = {}, options = {}) {
       variance: round2((Number(c.actual) || 0) - (Number(c.expected) || 0)),
     }));
 
-  const includeCostsProfit = Boolean(options.includeCostsProfit);
+  const safeUnanswered = unansweredWhatsApp.map((u) => ({
+    id: u.id,
+    waitMinutes: u.waitMinutes,
+    urgent: Boolean(u.urgent),
+    matchedUrgentKeywords: u.matchedUrgentKeywords || [],
+    ...(includeCustomerPii ? { phone: u.phone, contactName: u.contactName } : { contactName: 'عميل (محمي)' }),
+  }));
+
   const avgInvoice = salesCount > 0 ? round2(salesTotal / salesCount) : 0;
   const avg7DaySales = round2(last7SalesTotal / 7);
 
@@ -270,16 +300,50 @@ export function buildDailyReport(dataset = {}, options = {}) {
       cashVariances,
     },
     whatsapp: {
-      unansweredCount: unansweredWhatsApp.length,
-      unanswered: unansweredWhatsApp,
+      unansweredCount: safeUnanswered.length,
+      unanswered: safeUnanswered,
     },
   };
 }
 
 /**
- * Evaluates instant owner alerts against configurable thresholds.
+ * Filters a full report strictly down to the scopes granted to the calling agent.
  */
-export function evaluateInstantAlerts(report, thresholds = {}) {
+export function filterReportByScopes(fullReport, scopes = []) {
+  const scopeSet = new Set(scopes);
+  const out = {
+    reportType: fullReport.reportType,
+    dateKey: fullReport.dateKey,
+    dataAsOf: fullReport.dataAsOf,
+    timeZone: fullReport.timeZone,
+    grantedScopes: scopes,
+  };
+  if (scopeSet.has('sales')) {
+    out.sales = fullReport.sales;
+    out.comparison = fullReport.comparison;
+  }
+  if (scopeSet.has('purchases')) out.purchases = fullReport.purchases;
+  if (scopeSet.has('returns')) out.returns = fullReport.returns;
+  if (scopeSet.has('treasury')) out.treasury = fullReport.treasury;
+  if (scopeSet.has('debts')) out.debts = fullReport.debts;
+  if (scopeSet.has('inventory')) out.inventory = fullReport.inventory;
+  if (scopeSet.has('repairs')) out.repairs = fullReport.repairs;
+  if (scopeSet.has('installments')) out.installments = fullReport.installments;
+  if (scopeSet.has('whatsapp')) out.whatsapp = fullReport.whatsapp;
+  if (scopeSet.has('sales') || scopeSet.has('treasury')) {
+    out.anomalies = {
+      ...(scopeSet.has('sales') ? { voidedInvoices: fullReport.anomalies.voidedInvoices, largeDiscounts: fullReport.anomalies.largeDiscounts } : {}),
+      ...(scopeSet.has('treasury') ? { cashVariances: fullReport.anomalies.cashVariances } : {}),
+    };
+  }
+  return out;
+}
+
+/**
+ * Evaluates instant owner alerts against configurable thresholds (respecting customer_pii gating).
+ */
+export function evaluateInstantAlerts(report, thresholds = {}, options = {}) {
+  const includeCustomerPii = Boolean(options.includeCustomerPii);
   const alerts = [];
   const maxVariance = Number(thresholds.maxCashVariance ?? 50);
   const maxDiscountPct = Number(thresholds.maxDiscountPct ?? 15);
@@ -287,6 +351,7 @@ export function evaluateInstantAlerts(report, thresholds = {}) {
   for (const v of report?.anomalies?.cashVariances || []) {
     if (Math.abs(v.variance) > maxVariance) {
       alerts.push({
+        dedupKey: `cash_variance:${report.dateKey}:${v.refNo}:${v.variance}`,
         type: 'cash_variance',
         severity: 'high',
         refNo: v.refNo,
@@ -297,6 +362,7 @@ export function evaluateInstantAlerts(report, thresholds = {}) {
   for (const d of report?.anomalies?.largeDiscounts || []) {
     if (d.percent >= maxDiscountPct) {
       alerts.push({
+        dedupKey: `large_discount:${report.dateKey}:${d.refNo}`,
         type: 'large_discount',
         severity: 'medium',
         refNo: d.refNo,
@@ -306,11 +372,13 @@ export function evaluateInstantAlerts(report, thresholds = {}) {
   }
   for (const u of report?.whatsapp?.unanswered || []) {
     if (u.urgent) {
+      const who = includeCustomerPii ? u.contactName || u.phone : 'عميل (محمي)';
       alerts.push({
+        dedupKey: `urgent_whatsapp:${u.id}`,
         type: 'urgent_whatsapp',
         severity: 'high',
         refNo: u.id,
-        message: `رسالة واتساب عاجلة من ${u.contactName || u.phone} (${u.matchedUrgentKeywords?.join('، ') || 'عاجل'})`,
+        message: `رسالة واتساب عاجلة من ${who} (${(u.matchedUrgentKeywords || []).join('، ') || 'عاجل'})`,
       });
     }
   }
@@ -318,28 +386,38 @@ export function evaluateInstantAlerts(report, thresholds = {}) {
 }
 
 /**
- * Personal AI Agent Service:
- * - Independent agent identities with immediately revocable hashed API keys
- * - Read-Only by default with explicit scopes (costs_profit & customer_pii gated)
- * - Approval queue required for ALL proposed writes/messages
- * - Per-agent rate limit & secret-safe audit log
+ * Personal AI Agent Service with persistent storage, strict scopes, rate limiting,
+ * immediate key revocation, and verifiable owner approval records.
  */
 export function createAgentService(options = {}) {
   const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
   const rateLimitPerMinute =
     Number(options.rateLimitPerMinute) > 0 ? Number(options.rateLimitPerMinute) : 60;
+  const store = options.store || null;
 
-  /** @type {Map<string, any>} */
-  const agents = new Map();
-  /** @type {Map<string, string>} keyHash -> agentId */
+  const backing = store
+    ? store.getState().agent
+    : { agents: {}, approvals: {}, auditLog: [] };
+
+  const agents = backing.agents || {};
+  const approvals = backing.approvals || {};
+  const auditLog = backing.auditLog || [];
+
+  // Rebuild keyHash -> agentId index from persisted agents
   const keyIndex = new Map();
-  /** @type {Map<string, any>} */
-  const approvals = new Map();
-  /** @type {Array<any>} */
-  const auditLog = [];
-  /** @type {Map<string, number[]>} */
+  for (const a of Object.values(agents)) {
+    if (a?.active && a?.keyHash) keyIndex.set(a.keyHash, a.id);
+  }
   const requestBuckets = new Map();
   const knownRawSecrets = new Set();
+
+  const flush = () => {
+    if (!store) return;
+    backing.agents = agents;
+    backing.approvals = approvals;
+    backing.auditLog = auditLog;
+    store.save();
+  };
 
   const recordAudit = (entry) => {
     auditLog.push({
@@ -366,11 +444,11 @@ export function createAgentService(options = {}) {
       createdAt: new Date(nowFn()).toISOString(),
       revokedAt: '',
     };
-    agents.set(cleanId, agent);
+    agents[cleanId] = agent;
     keyIndex.set(keyHash, cleanId);
     recordAudit({ agentId: cleanId, action: 'agent_registered', detail: `scopes:${agent.scopes.join(',')}` });
+    flush();
 
-    // Raw key returned ONCE at creation; never stored in plaintext or logged
     return {
       agent: { id: agent.id, name: agent.name, role: agent.role, scopes: agent.scopes, active: agent.active },
       apiKey: rawKey,
@@ -378,12 +456,13 @@ export function createAgentService(options = {}) {
   };
 
   const revokeAgentKey = (agentId, actor = 'owner') => {
-    const agent = agents.get(agentId);
+    const agent = agents[agentId];
     if (!agent) return { ok: false, error: 'الوكيل غير موجود' };
     agent.active = false;
     agent.revokedAt = new Date(nowFn()).toISOString();
     keyIndex.delete(agent.keyHash);
     recordAudit({ agentId, action: 'key_revoked', actor, detail: 'immediate revocation' });
+    flush();
     return { ok: true, agentId, revokedAt: agent.revokedAt };
   };
 
@@ -393,19 +472,21 @@ export function createAgentService(options = {}) {
     const agentId = keyIndex.get(keyHash);
     if (!agentId) {
       recordAudit({ agentId: 'unknown', action: 'auth_failed', detail: 'invalid or revoked key' });
+      flush();
       return { ok: false, status: 401, error: 'مفتاح الوكيل غير صالح أو تم إلغاؤه' };
     }
-    const agent = agents.get(agentId);
+    const agent = agents[agentId];
     if (!agent || !agent.active) {
       recordAudit({ agentId, action: 'auth_revoked', detail: 'agent inactive' });
+      flush();
       return { ok: false, status: 401, error: 'مفتاح الوكيل موقوف فوراً' };
     }
 
-    // Per-agent rate limit
     const nowMs = nowFn();
     const bucket = (requestBuckets.get(agentId) || []).filter((t) => nowMs - t <= 60_000);
     if (bucket.length >= rateLimitPerMinute) {
       recordAudit({ agentId, action: 'rate_limited', detail: 'per-minute limit reached' });
+      flush();
       return { ok: false, status: 429, error: 'تم تجاوز حد الطلبات في الدقيقة' };
     }
     bucket.push(nowMs);
@@ -413,6 +494,7 @@ export function createAgentService(options = {}) {
 
     if (requiredScope && !agent.scopes.includes(requiredScope)) {
       recordAudit({ agentId, action: 'scope_denied', detail: `missing scope: ${requiredScope}` });
+      flush();
       return { ok: false, status: 403, error: `الوكيل لا يملك نطاق الصلاحية المطلوب (${requiredScope})` };
     }
 
@@ -420,16 +502,19 @@ export function createAgentService(options = {}) {
   };
 
   const readDailyReport = (rawKey, dataset, opts = {}) => {
-    const auth = authenticate(rawKey, 'sales');
+    const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
     const includeCostsProfit = auth.agent.scopes.includes('costs_profit');
-    const report = buildDailyReport(dataset, { ...opts, includeCostsProfit });
+    const includeCustomerPii = auth.agent.scopes.includes('customer_pii');
+    const full = buildDailyReport(dataset, { ...opts, includeCostsProfit, includeCustomerPii });
+    const scoped = filterReportByScopes(full, auth.agent.scopes);
     recordAudit({
       agentId: auth.agent.id,
       action: 'read_daily_report',
-      detail: `date:${report.dateKey} type:${report.reportType} costs:${includeCostsProfit}`,
+      detail: `date:${full.dateKey} scopes:${auth.agent.scopes.join(',')} costs:${includeCostsProfit} pii:${includeCustomerPii}`,
     });
-    return { ok: true, report };
+    flush();
+    return { ok: true, report: scoped };
   };
 
   const requestApproval = (rawKey, payload = {}) => {
@@ -444,20 +529,21 @@ export function createAgentService(options = {}) {
       previewText: redactSecrets(String(payload.previewText || ''), Array.from(knownRawSecrets)),
       impactSummary: String(payload.impactSummary || ''),
       payload: payload.payload || {},
-      status: 'pending', // pending | approved | rejected | executed
+      status: 'pending',
       requestedAt: new Date(nowFn()).toISOString(),
       decidedBy: '',
       decidedAt: '',
       decisionNote: '',
       executionResult: '',
     };
-    approvals.set(id, record);
+    approvals[id] = record;
     recordAudit({ agentId: auth.agent.id, action: 'approval_requested', detail: `${id}:${record.actionType}` });
+    flush();
     return { ok: true, approval: record };
   };
 
   const decideApproval = (approvalId, { decision, decidedBy = 'owner', note = '' }, executor) => {
-    const record = approvals.get(approvalId);
+    const record = approvals[approvalId];
     if (!record) return { ok: false, status: 404, error: 'طلب الموافقة غير موجود' };
     if (record.status !== 'pending') {
       return { ok: false, status: 409, error: 'تم البت في هذا الطلب مسبقاً' };
@@ -469,6 +555,7 @@ export function createAgentService(options = {}) {
     if (decision === 'reject') {
       record.status = 'rejected';
       recordAudit({ agentId: record.requestedByAgentId, action: 'approval_rejected', actor: decidedBy, detail: approvalId });
+      flush();
       return { ok: true, approval: record };
     }
 
@@ -485,6 +572,7 @@ export function createAgentService(options = {}) {
         actor: decidedBy,
         detail: `${approvalId}:${record.executionResult || 'recorded'}`,
       });
+      flush();
       return { ok: true, approval: record };
     }
 
@@ -492,18 +580,24 @@ export function createAgentService(options = {}) {
   };
 
   /**
-   * Direct write attempt by an agent is ALWAYS blocked without a recorded approval ID.
+   * Verifies that an explicit owner approval record exists and is in `approved` state.
    */
+  const verifyApprovalRecord = (approvalId) => {
+    const record = approvalId ? approvals[approvalId] : null;
+    return Boolean(record && record.status === 'approved' && record.decidedBy);
+  };
+
   const executeWithApproval = (rawKey, approvalId, executor) => {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
-    const record = approvalId ? approvals.get(approvalId) : null;
+    const record = approvalId ? approvals[approvalId] : null;
     if (!record || record.status !== 'approved' || record.requestedByAgentId !== auth.agent.id) {
       recordAudit({
         agentId: auth.agent.id,
         action: 'write_blocked_no_approval',
         detail: approvalId || 'missing approvalId',
       });
+      flush();
       return {
         ok: false,
         status: 403,
@@ -514,6 +608,7 @@ export function createAgentService(options = {}) {
     record.status = 'executed';
     record.executionResult = res?.ok === false ? String(res.error || 'failed') : 'ok';
     recordAudit({ agentId: auth.agent.id, action: 'write_executed_approved', detail: approvalId });
+    flush();
     return { ok: true, result: res };
   };
 
@@ -524,8 +619,19 @@ export function createAgentService(options = {}) {
     readDailyReport,
     requestApproval,
     decideApproval,
+    verifyApprovalRecord,
     executeWithApproval,
-    getApprovals: () => Array.from(approvals.values()),
+    getAgents: () =>
+      Object.values(agents).map((a) => ({
+        id: a.id,
+        name: a.name,
+        role: a.role,
+        scopes: a.scopes,
+        active: a.active,
+        createdAt: a.createdAt,
+        revokedAt: a.revokedAt,
+      })),
+    getApprovals: () => Object.values(approvals),
     getAuditLog: () => [...auditLog],
   };
 }
