@@ -1,6 +1,6 @@
 import type { ManagedListItem, RepairStatus, ShopSettings } from '../types';
 
-export const APP_VERSION = 'v2.48';
+export const APP_VERSION = 'v2.49-rc1';
 export const APP_BUILD_DATE = '2026-12-30';
 
 export const WALLETS = [

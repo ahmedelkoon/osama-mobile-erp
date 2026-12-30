@@ -305,3 +305,56 @@ test('B4.6: sendMessage runAtomic rejects stale approval with mismatched targetP
   assert.equal(wrongPhone.code, 'APPROVAL_REQUIRED');
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('B5.1: firestore.rules enforces hasValidSaleCreatedAt permission & safe UTC bounds on sales create', () => {
+  const rules = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.match(rules, /function hasValidSaleCreatedAt\(ownerId, data\)/);
+  assert.match(rules, /canEditDateTime/);
+  assert.match(rules, /duration\.value\(365, 'd'\)/);
+  assert.match(rules, /duration\.value\(20, 'm'\)/);
+  assert.match(rules, /hasValidSaleCreatedAt\(request\.resource\.data\.ownerId, request\.resource\.data\)/);
+});
+
+test('B5.2: internalNote is excluded from CSV export and absent from InvoicePrintModal & invoiceExport', () => {
+  const hub = fs.readFileSync(path.join(process.cwd(), 'src/components/UnifiedInvoicesHub.tsx'), 'utf8');
+  const printModal = fs.readFileSync(path.join(process.cwd(), 'src/components/InvoicePrintModal.tsx'), 'utf8');
+  const exportUtil = fs.readFileSync(path.join(process.cwd(), 'src/utils/invoiceExport.ts'), 'utf8');
+  assert.match(hub, /c\.key !== 'internalNote'/);
+  assert.doesNotMatch(printModal, /internalNote/);
+  assert.doesNotMatch(exportUtil, /internalNote/);
+});
+
+test('B5.3: Critical cost/permission UI regressions stay fixed (EnterpriseReportsPanel, RepairsPage, UserPermissionsModal)', () => {
+  const erp = fs.readFileSync(path.join(process.cwd(), 'src/components/EnterpriseReportsPanel.tsx'), 'utf8');
+  const repairs = fs.readFileSync(path.join(process.cwd(), 'src/pages/RepairsPage.tsx'), 'utf8');
+  const perms = fs.readFileSync(path.join(process.cwd(), 'src/components/UserPermissionsModal.tsx'), 'utf8');
+  assert.match(erp, /\{canViewCosts && <td[^>]*>\{formatEGP\(r\.costPrice\)\}<\/td>\}/);
+  assert.match(erp, /\{canViewCosts && <td[^>]*>\{formatEGP\(r\.lockedValue\)\}<\/td>\}/);
+  assert.match(repairs, /\{canViewCosts \? \([\s\S]{0,300}activeTicket\.partsCost[\s\S]{0,300}المدفوع \/ العربون/);
+  assert.match(perms, /const setAllPermissions = \(enable: boolean\) => \{\s*if \(isLocked\) return;/);
+});
+
+test('B5.4: Negative profit renders rose in UnifiedInvoicesHub totals & line details', () => {
+  const hub = fs.readFileSync(path.join(process.cwd(), 'src/components/UnifiedInvoicesHub.tsx'), 'utf8');
+  assert.match(hub, /totals\.saleProfit < 0/);
+  assert.match(hub, /l\.profit !== null && l\.profit < 0/);
+  assert.match(hub, /line\.profit !== null && line\.profit < 0/);
+});
+
+test('B5.5: PosPage confirms before clearing non-empty cart (F10/cancel/clear), includes % | ج.م toggle, and removes dead Sahl states', () => {
+  const pos = fs.readFileSync(path.join(process.cwd(), 'src/pages/PosPage.tsx'), 'utf8');
+  assert.match(pos, /const confirmResetInvoice = /);
+  assert.match(pos, /if \(cart\.length > 0 && !window\.confirm\(msg\)\) return false;/);
+  assert.match(pos, /setDiscountType\('fixed'\)/);
+  assert.match(pos, /setDiscountType\('percent'\)/);
+  assert.doesNotMatch(pos, /\bsahlRef\b|\bsahlExpense\b|\bsahlOrderStatus\b|\bsahlShippingCompany\b|\bsahlDelivered\b/);
+});
+
+test('B5.6: APP_VERSION bumped past v2.48 and ErrorBoundary wraps App root', () => {
+  const fmt = fs.readFileSync(path.join(process.cwd(), 'src/utils/format.ts'), 'utf8');
+  const mainTsx = fs.readFileSync(path.join(process.cwd(), 'src/main.tsx'), 'utf8');
+  const eb = fs.readFileSync(path.join(process.cwd(), 'src/components/ErrorBoundary.tsx'), 'utf8');
+  assert.match(fmt, /APP_VERSION = 'v2\.49-rc1'/);
+  assert.match(mainTsx, /<ErrorBoundary>/);
+  assert.match(eb, /dark:bg-\[#060b16\]/);
+});

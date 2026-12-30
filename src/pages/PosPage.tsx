@@ -346,7 +346,6 @@ export function PosPage({
   // Sahl Video Options: Settings Popup, Barcode Labels Modal, Delivery Status & Quick Shelf Toggle
   const [sahlSettingsOpen, setSahlSettingsOpen] = useState(false);
   const [invoiceBarcodeOpen, setInvoiceBarcodeOpen] = useState(false);
-  const [sahlDelivered, setSahlDelivered] = useState(true);
   const [sahlUiPrefs, setSahlUiPrefs] = useState<SahlPosUiPrefs>(() =>
     loadSahlPosUiPrefs(workspaceOwnerId)
   );
@@ -361,10 +360,6 @@ export function PosPage({
   const [stagedQty, setStagedQty] = useState<number>(1);
   const [stagedPrice, setStagedPrice] = useState<number>(0);
   const classicSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const [sahlRef, setSahlRef] = useState('');
-  const [sahlOrderStatus, setSahlOrderStatus] = useState('جديد');
-  const [sahlShippingCompany, setSahlShippingCompany] = useState('');
-  const [sahlExpense, setSahlExpense] = useState<number>(0);
   const canEditInvoiceDate =
     isOwner ||
     currentAppUser?.role === 'manager' ||
@@ -833,6 +828,12 @@ export function PosPage({
     const prod = products.find((p) => p.id === ci.productId);
     return prod?.minPrice && prod.minPrice > 0 && ci.unitPrice < prod.minPrice;
   });
+
+  const confirmResetInvoice = (msg = 'توجد أصناف في السلة الحالية غير محفوظة. هل تريد مسحها وبدء فاتورة جديدة؟') => {
+    if (cart.length > 0 && !window.confirm(msg)) return false;
+    resetInvoice();
+    return true;
+  };
 
   const resetInvoice = () => {
     setViewedSaleIndex(null);
@@ -1469,8 +1470,9 @@ export function PosPage({
         if (cart.length > 0 && !submitting) handleCheckoutRef.current('completed', { autoPrint: localBehavior.posAutoPrint });
       } else if (e.key === 'F10') {
         e.preventDefault();
-        resetInvoice();
-        pushToast('تم فتح فاتورة بيع جديدة (F10)', 'info');
+        if (confirmResetInvoice('توجد أصناف في السلة الحالية. هل تريد مسحها وفتح فاتورة بيع جديدة (F10)؟')) {
+          pushToast('تم فتح فاتورة بيع جديدة (F10)', 'info');
+        }
       } else if (e.key === 'F11') {
         e.preventDefault();
         if (cart.length > 0) {
@@ -1609,7 +1611,7 @@ export function PosPage({
           </div>
           <button
             type="button"
-            onClick={resetInvoice}
+            onClick={() => confirmResetInvoice('هل تريد مسح السلة الحالية؟')}
             className="px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-500/40 text-amber-700 dark:text-amber-300 font-extrabold hover:bg-amber-500/10"
           >
             إلغاء التعديل
@@ -1858,39 +1860,8 @@ export function PosPage({
           ))}
         </div>
 
-        {/* Sahl Extra Menu Actions (from video f_024.jpg) */}
+        {/* Invoice ordering & full settings */}
         <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
-          <div className="text-[11px] font-extrabold text-slate-500">حالة التسليم والترتيب</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSahlDelivered(true);
-                pushToast('تم تحديد الفاتورة: تم التسليم ✓', 'success');
-              }}
-              className={`py-1.5 rounded-lg text-[11px] font-black border transition ${
-                sahlDelivered
-                  ? 'bg-emerald-600 text-white border-emerald-600'
-                  : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
-              }`}
-            >
-              ✓ تم التسليم
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSahlDelivered(false);
-                pushToast('تم تحديد الفاتورة: لم يتم التسليم', 'warning');
-              }}
-              className={`py-1.5 rounded-lg text-[11px] font-black border transition ${
-                !sahlDelivered
-                  ? 'bg-amber-500 text-slate-950 border-amber-500'
-                  : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
-              }`}
-            >
-              لم يتم التسليم
-            </button>
-          </div>
           <button
             type="button"
             onClick={() => {
@@ -3028,7 +2999,7 @@ export function PosPage({
                     </button>
                     <button
                       type="button"
-                      onClick={resetInvoice}
+                      onClick={() => confirmResetInvoice('هل تريد مسح السلة الحالية؟')}
                       className="py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 font-extrabold text-xs"
                     >
                       إلغاء

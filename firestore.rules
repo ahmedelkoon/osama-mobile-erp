@@ -638,11 +638,33 @@ service cloud.firestore {
         && isValidProduct(request.resource.data);
     }
 
+    function parsedIsoUtcTimestamp(iso) {
+      return timestamp.date(int(iso[0:4]), int(iso[5:7]), int(iso[8:10]))
+        + duration.value(int(iso[11:13]) * 3600 + int(iso[14:16]) * 60 + int(iso[17:19]), 's');
+    }
+
+    function hasValidSaleCreatedAt(ownerId, data) {
+      let isIsoUtc = data.createdAt is string
+        && data.createdAt.size() >= 20
+        && data.createdAt.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z$');
+      let canCustomDate = isWorkspaceManager(ownerId)
+        || (isMemberOf(ownerId) && memberDoc().get('canEditDateTime', false) == true);
+      return isIsoUtc
+        && (
+          canCustomDate
+            ? (parsedIsoUtcTimestamp(data.createdAt) >= request.time - duration.value(365, 'd')
+                && parsedIsoUtcTimestamp(data.createdAt) <= request.time + duration.value(1, 'd'))
+            : (parsedIsoUtcTimestamp(data.createdAt) >= request.time - duration.value(20, 'm')
+                && parsedIsoUtcTimestamp(data.createdAt) <= request.time + duration.value(10, 'm'))
+        );
+    }
+
     match /sales/{saleId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers']);
       allow delete: if isWorkspaceManager(resource.data.ownerId);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['pos', 'sales'])
         && isValidSale(request.resource.data)
+        && hasValidSaleCreatedAt(request.resource.data.ownerId, request.resource.data)
         && request.resource.data.status in ['completed', 'held', 'quote']
         && (request.resource.data.status != 'completed' || passesStaffSaleLimits(request.resource.data));
       allow update: if (

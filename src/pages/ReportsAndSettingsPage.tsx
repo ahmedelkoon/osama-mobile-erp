@@ -56,7 +56,6 @@ import type {
   CustomFieldsConfig,
   ManagedListItem,
   ShopSettings,
-  UiMode,
 } from '../types';
 
 const WHATSAPP_VARS = [
@@ -128,12 +127,8 @@ function hydrateCustomFields(s: ShopSettings): CustomFieldsConfig {
 
 export function ReportsAndSettingsPage({
   mode,
-  uiMode = 'elos',
-  onChangeUiMode,
 }: {
   mode: 'reports' | 'settings';
-  uiMode?: UiMode;
-  onChangeUiMode?: (m: UiMode) => void;
 }) {
   const {
     user,

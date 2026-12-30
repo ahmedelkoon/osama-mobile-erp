@@ -98,12 +98,12 @@ function formatLiveClock(d: Date) {
 
 export function Layout({
   active,
-  openTabs: _openTabs,
+  openTabs,
   voucherDir,
   onNavigate,
   onOpenSalesTab,
   onOpenVoucher,
-  onCloseTab: _onCloseTab,
+  onCloseTab,
   onOpenSearch,
   onOpenBlacklist,
   onLockScreen,
@@ -312,6 +312,44 @@ export function Layout({
           </button>
         </div>
       </header>
+
+      {/* Slim Open-Tabs Bar (desktop lg+, shown only when >1 tab is open) */}
+      {openTabs.length > 1 && (
+        <div className="no-print hidden lg:flex items-center gap-1 px-4 py-1 bg-slate-100/90 dark:bg-[#091122] border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
+          {openTabs.map((tabId) => {
+            const meta = NAV_ITEMS.find((i) => i.id === tabId);
+            if (!meta) return null;
+            const Icon = meta.icon;
+            const isCurrent = active === tabId;
+            return (
+              <div
+                key={tabId}
+                onClick={() => onNavigate(tabId)}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer select-none transition shrink-0 ${
+                  isCurrent
+                    ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700/60 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-white/70 dark:hover:bg-slate-800/60 border border-transparent'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{meta.shortLabel}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tabId);
+                  }}
+                  className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-rose-500 transition"
+                  title={`إغلاق ${meta.shortLabel}`}
+                  aria-label={`إغلاق ${meta.shortLabel}`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* ================= NOTICES & NEW SHOP BANNER ================= */}
       {(authNotice || (isOwner && products.length === 0)) && (
