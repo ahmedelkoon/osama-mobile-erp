@@ -35,8 +35,6 @@ function makeSaleDoc(ownerId, createdAt, overrides = {}) {
     tradeInCredit: 0,
     tradeInDevice: '',
     total: 100,
-    costTotal: 60,
-    profit: 40,
     paidAmount: 100,
     paymentMethod: 'cash',
     walletName: 'خزينة المحل',
@@ -111,10 +109,9 @@ beforeEach(async () => {
       canViewCosts: true,
     });
 
-    // Seed restricted financial & private-note docs
     await db.collection('productFinancials').doc('p1').set({ ownerId: OWNER_ID, costPrice: 60 });
-    await db.collection('saleFinancials').doc('s1').set({ ownerId: OWNER_ID, costTotal: 60, profit: 40 });
-    await db.collection('repairFinancials').doc('r1').set({ ownerId: OWNER_ID, partsCost: 150, netProfit: 200 });
+    await db.collection('saleFinancials').doc('s1').set({ ownerId: OWNER_ID, costTotal: 60, profit: 40, lineCosts: [60] });
+    await db.collection('repairFinancials').doc('r1').set({ ownerId: OWNER_ID, partsCost: 150, lineCosts: [150] });
     await db.collection('salePrivateNotes').doc('s1').set({ ownerId: OWNER_ID, internalNote: 'سري للمدير فقط' });
   });
 });
@@ -123,11 +120,8 @@ after(async () => {
   await testEnv?.cleanup();
 });
 
-test('1. Basic cashier (no canEditDateTime): within [-20m,+10m] ALLOW, outside window DENY', async () => {
-  const ctx = testEnv.authenticatedContext(CASHIER_UID, {
-    firebase: { sign_in_provider: 'password' },
-  });
-  const db = ctx.firestore();
+test('1. Basic cashier (no canEditDateTime): stripped sale within [-20m,+10m] ALLOW, outside window DENY', async () => {
+  const db = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const now = Date.now();
 
   await assertSucceeds(db.collection('sales').doc('s_ok').set(makeSaleDoc(OWNER_ID, new Date(now - 5 * 60_000).toISOString())));
@@ -136,10 +130,7 @@ test('1. Basic cashier (no canEditDateTime): within [-20m,+10m] ALLOW, outside w
 });
 
 test('2. Staff with canEditDateTime=true: within [-365d,+1d] ALLOW, outside range DENY', async () => {
-  const ctx = testEnv.authenticatedContext(DATE_STAFF_UID, {
-    firebase: { sign_in_provider: 'password' },
-  });
-  const db = ctx.firestore();
+  const db = testEnv.authenticatedContext(DATE_STAFF_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const now = Date.now();
 
   await assertSucceeds(db.collection('sales').doc('s_30d').set(makeSaleDoc(OWNER_ID, new Date(now - 30 * 86400_000).toISOString())));
@@ -148,23 +139,20 @@ test('2. Staff with canEditDateTime=true: within [-365d,+1d] ALLOW, outside rang
 });
 
 test('3. Invalid createdAt strings and impossible calendar dates are DENIED even for manager', async () => {
-  const ctx = testEnv.authenticatedContext(MANAGER_UID, {
-    firebase: { sign_in_provider: 'password' },
-  });
-  const db = ctx.firestore();
+  const db = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
 
   for (const badDate of [
     'not-a-date',
     '2026-13-01T10:00:00Z',
     '2026-02-30T10:00:00Z',
-    '2026-12-30T10:00:00', // missing Z
+    '2026-12-30T10:00:00',
     '2026-12-30 10:00:00Z',
   ]) {
     await assertFails(db.collection('sales').doc(`bad_${Math.floor(Math.random() * 1e6)}`).set(makeSaleDoc(OWNER_ID, badDate)));
   }
 });
 
-test('4. Restricted financial & private-note collections block unauthorized cashier and allow authorized roles', async () => {
+test('4. Restricted financial & private-note collections enforce read/write RBAC and schema allowlists', async () => {
   const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const costDb = testEnv.authenticatedContext(COST_STAFF_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
@@ -173,17 +161,24 @@ test('4. Restricted financial & private-note collections block unauthorized cash
     firebase: { sign_in_provider: 'google.com' },
   }).firestore();
 
-  // Unauthorized cashier DENIED on all 4 collections
+  // Unauthorized cashier DENIED read AND write on all 4 collections
   await assertFails(cashierDb.collection('productFinancials').doc('p1').get());
   await assertFails(cashierDb.collection('saleFinancials').doc('s1').get());
   await assertFails(cashierDb.collection('repairFinancials').doc('r1').get());
   await assertFails(cashierDb.collection('salePrivateNotes').doc('s1').get());
+  await assertFails(cashierDb.collection('productFinancials').doc('p2').set({ ownerId: OWNER_ID, costPrice: 10 }));
+  await assertFails(cashierDb.collection('saleFinancials').doc('s2').set({ ownerId: OWNER_ID, costTotal: 10, profit: 5 }));
+  await assertFails(cashierDb.collection('salePrivateNotes').doc('s2').set({ ownerId: OWNER_ID, internalNote: 'no' }));
 
-  // Cost-authorized staff ALLOWED on cost collections, DENIED on salePrivateNotes
+  // Cost-authorized staff ALLOWED on 3 cost collections, DENIED on salePrivateNotes
   await assertSucceeds(costDb.collection('productFinancials').doc('p1').get());
   await assertSucceeds(costDb.collection('saleFinancials').doc('s1').get());
   await assertSucceeds(costDb.collection('repairFinancials').doc('r1').get());
   await assertFails(costDb.collection('salePrivateNotes').doc('s1').get());
+
+  // Schema allowlist rejects extra keys and immutable ownerId mutation
+  await assertFails(mgrDb.collection('productFinancials').doc('p_bad').set({ ownerId: OWNER_ID, costPrice: 50, evil: true }));
+  await assertFails(mgrDb.collection('salePrivateNotes').doc('s1').update({ ownerId: 'other-owner' }));
 
   // Manager & Owner ALLOWED on all 4
   await assertSucceeds(mgrDb.collection('productFinancials').doc('p1').get());
@@ -192,7 +187,7 @@ test('4. Restricted financial & private-note collections block unauthorized cash
   await assertSucceeds(ownerDb.collection('salePrivateNotes').doc('s1').get());
 });
 
-test('5. Sales update evaluates cleanly under 1000-expression limit for manager & cashier transitions', async () => {
+test('5. Sales create & update (stripped doc) work cleanly for manager and cashier with ZERO 1000-expr errors', async () => {
   const nowIso = new Date().toISOString();
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection('sales').doc('s_up').set(makeSaleDoc(OWNER_ID, nowIso));
@@ -200,11 +195,7 @@ test('5. Sales update evaluates cleanly under 1000-expression limit for manager 
   const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
 
-  // Cashier can mark partial_returned with only allowed transition keys
   await assertSucceeds(cashierDb.collection('sales').doc('s_up').update({ status: 'partial_returned' }));
-  // Cashier CANNOT tamper createdAt or total
   await assertFails(cashierDb.collection('sales').doc('s_up').update({ createdAt: '2025-01-01T00:00:00Z' }));
-  // Manager can update status to returned
   await assertSucceeds(mgrDb.collection('sales').doc('s_up').update({ status: 'returned' }));
 });
-

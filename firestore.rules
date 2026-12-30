@@ -166,7 +166,7 @@ service cloud.firestore {
     function isValidProduct(data) {
       return hasRequiredFields(data, [
           'ownerId', 'sku', 'name', 'warehouse', 'category', 'brand', 'imei',
-          'condition', 'qty', 'minQty', 'costPrice', 'retailPrice',
+          'condition', 'qty', 'minQty', 'retailPrice',
           'wholesalePrice', 'showInStore', 'storePrice', 'notes', 'updatedAt'
         ])
         && hasOnlyAllowedFields(data, [
@@ -191,7 +191,7 @@ service cloud.firestore {
         && (!('monthlyTarget' in data) || isNonNegativeNumber(data.monthlyTarget))
         && isNonNegativeNumber(data.qty)
         && isNonNegativeNumber(data.minQty)
-        && isNonNegativeNumber(data.costPrice)
+        && (!('costPrice' in data) || isNonNegativeNumber(data.costPrice))
         && (!('minPrice' in data) || isNonNegativeNumber(data.minPrice))
         && isNonNegativeNumber(data.retailPrice)
         && isNonNegativeNumber(data.wholesalePrice)
@@ -207,65 +207,53 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedAt, 64);
     }
 
-    function expectedSaleTotalRaw(data) {
-      return data.subtotal - data.discount + data.get('taxAmount', 0) + data.deliveryFee + data.get('extraChargesTotal', 0) - data.tradeInCredit;
-    }
-
     function isConsistentSaleTotal(data) {
-      let expected = expectedSaleTotalRaw(data);
+      let expected = data.subtotal - data.discount + data.get('taxAmount', 0) + data.deliveryFee + data.get('extraChargesTotal', 0) - data.tradeInCredit;
       return expected <= 0
         ? data.total <= 0.01
         : (data.total >= expected - 0.01 && data.total <= expected + 0.01);
     }
 
+    // Flattened checks (minimal helper calls) so Firestore Rules stays well below 1000 expressions
+    // across BOTH allowed and denied create/update evaluation branches.
     function isValidSale(data) {
-      return hasRequiredFields(data, [
+      return data.keys().hasAll([
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'subtotal', 'discount', 'deliveryFee',
-          'tradeInCredit', 'tradeInDevice', 'total', 'costTotal', 'profit',
+          'tradeInCredit', 'tradeInDevice', 'total',
           'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'createdAt'
         ])
-        && hasOnlyAllowedFields(data, [
+        && data.keys().hasOnly([
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
           'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total', 'costTotal',
           'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'internalNote', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
-        && isNonEmptyString(data.ownerId, 128)
-        && isNonEmptyString(data.invoiceNo, 64)
-        && isOptionalString(data.customerId, 128)
-        && isNonEmptyString(data.customerName, 160)
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.invoiceNo is string && data.invoiceNo.size() > 0 && data.invoiceNo.size() <= 64
+        && data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 160
         && data.pricingTier in ['retail', 'wholesale']
-        && isNonNegativeNumber(data.itemsCount)
-        && isOptionalString(data.itemsSummary, 1000)
-        && (!('items' in data) || (data.items is list && data.items.size() <= 100))
-        && (!('returnedItems' in data) || (data.returnedItems is map && data.returnedItems.size() <= 100))
-        && isNonNegativeNumber(data.subtotal)
-        && isNonNegativeNumber(data.discount)
-        && data.discount <= data.subtotal
-        && (!('taxAmount' in data) || isNonNegativeNumber(data.taxAmount))
-        && isNonNegativeNumber(data.deliveryFee)
-        && (!('deliveryFeeType' in data) || isOptionalString(data.deliveryFeeType, 80))
-        && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
-        && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
-        && isNonNegativeNumber(data.tradeInCredit)
-        && isOptionalString(data.tradeInDevice, 200)
-        && (data.tradeInCredit == 0 || data.tradeInDevice.trim().size() > 0)
-        && isNonNegativeNumber(data.total)
-        && isConsistentSaleTotal(data)
-        && isNonNegativeNumber(data.costTotal)
-        && data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000
-        && isNonNegativeNumber(data.paidAmount)
-        && isNonEmptyString(data.paymentMethod, 40)
-        && isNonEmptyString(data.walletName, 80)
         && data.status in ['completed', 'held', 'partial_returned', 'returned', 'quote']
-        && isOptionalString(data.note, 500)
-        && (!('internalNote' in data) || isOptionalString(data.internalNote, 500))
-        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
-        && (!('salespersonId' in data) || isOptionalString(data.salespersonId, 128))
-        && (!('salespersonName' in data) || isOptionalString(data.salespersonName, 160))
-        && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
-        && isNonEmptyString(data.createdAt, 64);
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000
+        && data.discount is number && data.discount >= 0 && data.discount <= data.subtotal
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000000000
+        && data.tradeInCredit is number && data.tradeInCredit >= 0 && data.tradeInCredit <= 1000000000
+        && data.tradeInDevice is string && data.tradeInDevice.size() <= 200
+        && (data.tradeInCredit == 0 || data.tradeInDevice.trim().size() > 0)
+        && data.total is number && data.total >= 0 && data.total <= 1000000000
+        && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 1000000000
+        && data.itemsCount is number && data.itemsCount >= 0 && data.itemsCount <= 1000000000
+        && data.createdAt is string && data.createdAt.size() >= 20 && data.createdAt.size() <= 64
+        && data.paymentMethod is string && data.paymentMethod.size() > 0 && data.paymentMethod.size() <= 40
+        && data.walletName is string && data.walletName.size() > 0 && data.walletName.size() <= 80
+        && data.note is string && data.note.size() <= 500
+        && data.itemsSummary is string && data.itemsSummary.size() <= 1000
+        && data.customerId is string && data.customerId.size() <= 128
+        && isConsistentSaleTotal(data)
+        && (!('costTotal' in data) || (data.costTotal is number && data.costTotal >= 0 && data.costTotal <= 1000000000))
+        && (!('profit' in data) || (data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000))
+        && (!('internalNote' in data) || (data.internalNote is string && data.internalNote.size() <= 500))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100));
     }
 
     function isValidSaleStatusTransition() {
@@ -278,7 +266,7 @@ service cloud.firestore {
       return hasRequiredFields(data, [
           'ownerId', 'ticketNo', 'customerName', 'customerPhone', 'deviceBrand',
           'deviceModel', 'imei', 'issue', 'technician', 'status', 'deposit',
-          'estimatedCost', 'partsCost', 'finalCost', 'warrantyDays', 'notes',
+          'estimatedCost', 'finalCost', 'warrantyDays', 'notes',
           'createdAt', 'updatedAt'
         ])
         && hasOnlyAllowedFields(data, [
@@ -300,7 +288,7 @@ service cloud.firestore {
         && isNonNegativeNumber(data.deposit)
         && (!('paidAmount' in data) || isNonNegativeNumber(data.paidAmount))
         && isNonNegativeNumber(data.estimatedCost)
-        && isNonNegativeNumber(data.partsCost)
+        && (!('partsCost' in data) || isNonNegativeNumber(data.partsCost))
         && (!('partsLog' in data) || (data.partsLog is list && data.partsLog.size() <= 50))
         && isNonNegativeNumber(data.finalCost)
         && data.warrantyDays is number && data.warrantyDays >= 0 && data.warrantyDays <= 3650
@@ -649,29 +637,63 @@ service cloud.firestore {
     // Restricted data-level financial & private-note collections (zero access for unauthorized cashiers)
     match /productFinancials/{productId} {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
-      allow create, update: if canViewCostFinancials(request.resource.data.ownerId)
-        && request.resource.data.ownerId is string;
+      allow create: if canViewCostFinancials(request.resource.data.ownerId)
+        && request.resource.data.keys().hasAll(['ownerId', 'costPrice'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'updatedAt'])
+        && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000;
+      allow update: if canViewCostFinancials(resource.data.ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'updatedAt'])
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000;
       allow delete: if isWorkspaceManager(resource.data.ownerId);
     }
 
     match /saleFinancials/{saleId} {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
-      allow create, update: if canViewCostFinancials(request.resource.data.ownerId)
-        && request.resource.data.ownerId is string;
+      allow create: if canViewCostFinancials(request.resource.data.ownerId)
+        && request.resource.data.keys().hasAll(['ownerId', 'costTotal', 'profit'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'lineCosts', 'updatedAt'])
+        && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
+        && request.resource.data.costTotal is number && request.resource.data.costTotal >= 0 && request.resource.data.costTotal <= 1000000000
+        && request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000
+        && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 100));
+      allow update: if canViewCostFinancials(resource.data.ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'lineCosts', 'updatedAt'])
+        && request.resource.data.costTotal is number && request.resource.data.costTotal >= 0 && request.resource.data.costTotal <= 1000000000
+        && request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000
+        && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 100));
       allow delete: if isWorkspaceManager(resource.data.ownerId);
     }
 
     match /repairFinancials/{repairId} {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
-      allow create, update: if canViewCostFinancials(request.resource.data.ownerId)
-        && request.resource.data.ownerId is string;
+      allow create: if canViewCostFinancials(request.resource.data.ownerId)
+        && request.resource.data.keys().hasAll(['ownerId', 'partsCost'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'partsCost', 'lineCosts', 'updatedAt'])
+        && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
+        && request.resource.data.partsCost is number && request.resource.data.partsCost >= 0 && request.resource.data.partsCost <= 1000000000
+        && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 50));
+      allow update: if canViewCostFinancials(resource.data.ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'partsCost', 'lineCosts', 'updatedAt'])
+        && request.resource.data.partsCost is number && request.resource.data.partsCost >= 0 && request.resource.data.partsCost <= 1000000000
+        && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 50));
       allow delete: if isWorkspaceManager(resource.data.ownerId);
     }
 
     match /salePrivateNotes/{saleId} {
       allow get, list: if isWorkspaceManager(resource.data.ownerId);
-      allow create, update: if isWorkspaceManager(request.resource.data.ownerId)
-        && request.resource.data.ownerId is string;
+      allow create: if isWorkspaceManager(request.resource.data.ownerId)
+        && request.resource.data.keys().hasAll(['ownerId', 'internalNote'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'internalNote', 'updatedAt'])
+        && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
+        && request.resource.data.internalNote is string && request.resource.data.internalNote.size() <= 500;
+      allow update: if isWorkspaceManager(resource.data.ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'internalNote', 'updatedAt'])
+        && request.resource.data.internalNote is string && request.resource.data.internalNote.size() <= 500;
       allow delete: if isWorkspaceManager(resource.data.ownerId);
     }
 

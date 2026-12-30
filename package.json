@@ -8,6 +8,8 @@
     "build": "tsc -b && vite build",
     "start": "node server.js",
     "lint:rules": "eslint firestore.rules",
+    "test:rules": "node scripts/run-rules-emulator.mjs",
+    "test:isolation": "node --test tests/financial-isolation.test.mjs",
     "test": "node --test tests/core-phase1.test.mjs",
     "test:whatsapp": "node --test tests/whatsapp-agent.test.mjs",
     "test:audit": "node --test tests/audit-fixes.test.mjs"
