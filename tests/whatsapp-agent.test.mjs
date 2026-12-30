@@ -471,7 +471,15 @@ test('7. Deep backup validation rejects nested bad types, prototype pollution, b
     const saveRes = store.save();
     assert.equal(saveRes.ok, false);
     assert.ok(store.getLastSaveError());
+    assert.equal(store.isDegraded(), true);
+    assert.equal(store.getPublicHealthReason(), 'save_failed');
     assert.equal(fs.readFileSync(stateFile, 'utf8'), originalDisk);
+
+    // Clearing the bad mutation and saving recovers health cleanly
+    delete store.getState().agent.agents.corrupt;
+    assert.equal(store.save().ok, true);
+    assert.equal(store.isDegraded(), false);
+    assert.equal(store.getPublicHealthReason(), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

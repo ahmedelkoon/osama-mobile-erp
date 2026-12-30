@@ -69,7 +69,7 @@ function requireOwnerKey(req, res, next) {
 }
 
 function requireHealthyStore(_req, res, next) {
-  if (persistentStore.isDegraded()) {
+  if (persistentStore.hasLoadError()) {
     return res.status(503).json({
       error: 'ملف حالة واتساب/الوكيل تالف ومعزول — يرجى الاستعادة عبر POST /api/whatsapp-agent/restore',
       code: 'STATE_CORRUPTED',

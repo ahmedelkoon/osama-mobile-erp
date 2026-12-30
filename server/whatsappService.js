@@ -572,7 +572,8 @@ export function createWhatsAppService(options = {}) {
 
     if (reportDedupKey) inFlightReportKeys.add(reportDedupKey);
     if (!preApproved && approvalId) inFlightApprovalIds.add(approvalId);
-    // Reserve rate-limit slot synchronously BEFORE any await so concurrent sends cannot bypass maxPerMinute
+    // Reserve rate-limit slot synchronously BEFORE any await so concurrent sends cannot bypass maxPerMinute.
+    // Policy: failed/rejected attempts after slot reservation stay counted for 60s so retries cannot exceed the cap.
     sendTimestamps.push(nowMs);
     const safeFallbackParams = Array.isArray(templateParams)
       ? templateParams.slice(0, 50).map((p) => clampText(String(p ?? ''), 1000))

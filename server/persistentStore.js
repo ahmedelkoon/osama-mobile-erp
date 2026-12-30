@@ -571,6 +571,7 @@ export function createPersistentStore(filePath = '', options = {}) {
       return { ok: false, error: `فشل حفظ النسخة المستعادة: ${saveRes.error}` };
     }
     loadError = null;
+    lastSaveError = null;
     return { ok: true };
   };
 
@@ -581,8 +582,9 @@ export function createPersistentStore(filePath = '', options = {}) {
     getState: () => state,
     getLoadError: () => loadError,
     getLastSaveError: () => lastSaveError,
-    getPublicHealthReason: () => (loadError ? 'state_corrupted' : null),
-    isDegraded: () => Boolean(loadError),
+    hasLoadError: () => Boolean(loadError),
+    getPublicHealthReason: () => (loadError ? 'state_corrupted' : lastSaveError ? 'save_failed' : null),
+    isDegraded: () => Boolean(loadError || lastSaveError),
     save,
     load,
     exportBackup,
