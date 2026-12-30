@@ -1814,10 +1814,40 @@ test('24. Async cloud mutations await commit and surface SAVE_FAILED; cloud stor
     false
   );
 
-  // Oversized cloud state (> 900KB) is explicitly refused with CLOUD_STATE_TOO_LARGE
+  // Crossing 700KB warning threshold succeeds WITH warning: true in getSizeInfo()
   failCommits = false;
   await cloudStore.load();
-  for (let i = 0; i < 200; i += 1) {
+  for (let i = 0; i < 150; i += 1) {
+    cloudStore.getState().whatsapp.conversations[`20100000${String(i).padStart(4, '0')}`] = {
+      id: `c_${i}`,
+      phone: `20100000${String(i).padStart(4, '0')}`,
+      contactName: 'عميل',
+      status: 'open',
+      assignedTo: '',
+      linkedCustomerId: '',
+      optedIn: false,
+      optedOut: false,
+      needsReply: false,
+      urgent: false,
+      matchedUrgentKeywords: [],
+      messages: [
+        {
+          id: `m_${i}`,
+          direction: 'in',
+          type: 'text',
+          text: 'س'.repeat(2500),
+          status: 'received',
+          at: '2026-12-30T10:00:00Z',
+        },
+      ],
+    };
+  }
+  assert.equal((await cloudStore.save()).ok, true);
+  assert.equal(cloudStore.getSizeInfo().warning, true);
+  assert.equal(cloudStore.getSizeInfo().warnBytes, 700_000);
+
+  // Oversized cloud state (> 900KB) is explicitly refused with CLOUD_STATE_TOO_LARGE
+  for (let i = 150; i < 200; i += 1) {
     cloudStore.getState().whatsapp.conversations[`20100000${String(i).padStart(4, '0')}`] = {
       id: `c_${i}`,
       phone: `20100000${String(i).padStart(4, '0')}`,
@@ -1947,6 +1977,14 @@ test('26. Read-only ERP provider paginates past pageSize (2000) without silently
   assert.equal(ds._meta.truncated, false);
   assert.deepEqual(ds._meta.truncatedCollections, []);
   assert.equal(queries.filter((q) => q.col === 'sales').length, 3);
+
+  // Verify truncation warning appears directly inside generated daily report too
+  const warnedReport = buildDailyReport(
+    { ...ds, _meta: { truncated: true, truncatedCollections: ['sales'] } },
+    { dateKey: '2026-12-30' }
+  );
+  assert.equal(warnedReport.dataWarnings.length, 1);
+  assert.match(warnedReport.dataWarnings[0], /sales/);
 });
 
 

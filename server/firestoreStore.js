@@ -24,6 +24,7 @@ function loadFirebaseConfig() {
   }
 }
 
+export const WARN_CLOUD_STATE_BYTES = 700_000;
 export const MAX_CLOUD_STATE_BYTES = 900_000;
 
 /**
@@ -31,7 +32,7 @@ export const MAX_CLOUD_STATE_BYTES = 900_000;
  * and optimistic concurrency (`updateTime` preconditions).
  * - Implements the same interface as `createPersistentStore` PLUS async `runAtomic(mutator)`.
  * - Reuses `validateBackupSchema` and `stripSecretsDeep` so corrupt state is never saved.
- * - Enforces explicit 900KB document size cap so writes never silently exceed Firestore 1MiB limit.
+ * - Enforces explicit 900KB document size cap with early warning at 700KB so writes never silently exceed Firestore 1MiB limit.
  * - Never leaks secrets or internal paths in `getPublicHealthReason()`.
  */
 export function createFirestoreStore(options = {}) {
@@ -101,6 +102,9 @@ export function createFirestoreStore(options = {}) {
         code: 'CLOUD_STATE_TOO_LARGE',
         error: `حجم الحالة السحابية (${bytes} بايت) تجاوز الحد الآمن (${MAX_CLOUD_STATE_BYTES} بايت) — يلزم أرشفة السجلات القديمة أو تقسيم التخزين.`,
       };
+    }
+    if (bytes >= WARN_CLOUD_STATE_BYTES) {
+      console.warn(`[CLOUD_STATE_SIZE_WARNING] bytes=${bytes} warnAt=${WARN_CLOUD_STATE_BYTES} maxBytes=${MAX_CLOUD_STATE_BYTES}`);
     }
     lastStateBytes = bytes;
     const write = {
@@ -287,8 +291,10 @@ export function createFirestoreStore(options = {}) {
     isDegraded: () => Boolean(loadError || lastSaveError),
     getSizeInfo: () => ({
       bytes: lastStateBytes,
+      warnBytes: WARN_CLOUD_STATE_BYTES,
       maxBytes: MAX_CLOUD_STATE_BYTES,
       pct: Math.round((lastStateBytes / MAX_CLOUD_STATE_BYTES) * 1000) / 10,
+      warning: lastStateBytes >= WARN_CLOUD_STATE_BYTES,
     }),
     load,
     save,

@@ -363,11 +363,19 @@ export function buildDailyReport(dataset = {}, options = {}) {
   const avgInvoice = salesCount > 0 ? round2(salesTotal / salesCount) : 0;
   const avg7DaySales = round2(last7SalesTotal / 7);
 
+  const truncatedCollections = Array.isArray(dataset?._meta?.truncatedCollections)
+    ? dataset._meta.truncatedCollections
+    : [];
+  const dataWarnings = truncatedCollections.map(
+    (col) => `تحذير: تم بلوغ سقف الجلب الخادمي للمجموعة (${col}) — قد يكون التقرير ناقصاً.`
+  );
+
   return {
     reportType,
     dateKey: reportDateKey,
     dataAsOf: new Date(options.now || Date.now()).toISOString(),
     timeZone: 'Africa/Cairo',
+    ...(dataWarnings.length > 0 ? { dataWarnings } : {}),
     sales: {
       total: round2(salesTotal),
       count: salesCount,
@@ -443,6 +451,9 @@ export function filterReportByScopes(fullReport, scopes = []) {
     dataAsOf: fullReport.dataAsOf,
     timeZone: fullReport.timeZone,
     grantedScopes: scopes,
+    ...(Array.isArray(fullReport.dataWarnings) && fullReport.dataWarnings.length > 0
+      ? { dataWarnings: fullReport.dataWarnings }
+      : {}),
   };
   if (scopeSet.has('sales')) {
     out.sales = fullReport.sales;
