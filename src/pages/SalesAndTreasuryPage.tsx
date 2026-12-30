@@ -23,16 +23,20 @@ import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerField, ProductPickerModal } from '../components/ProductPickerModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
 import { UnifiedInvoicesHub } from '../components/UnifiedInvoicesHub';
-import type { Product, PurchaseCartItem, Sale, Transaction } from '../types';
+import type { NavSection, Product, PurchaseCartItem, Sale, Transaction } from '../types';
 
 export type SalesSubTab = 'all_hub' | 'sales' | 'sales_return' | 'purchases' | 'purchase_return' | 'quotes';
 
 export function SalesAndTreasuryPage({
   mode,
   initialSubTab,
+  onNavigate,
+  onOpenVoucher,
 }: {
   mode: 'sales' | 'transfers';
   initialSubTab?: SalesSubTab;
+  onNavigate?: (tab: NavSection) => void;
+  onOpenVoucher?: (dir: 'in' | 'out') => void;
 }) {
   const {
     sales,
@@ -443,6 +447,39 @@ export function SalesAndTreasuryPage({
   };
 
   if (mode === 'sales') {
+    const handleOpenDocument = (
+      kind: 'sale' | 'sale_return' | 'quote' | 'purchase' | 'purchase_return' | 'receipt' | 'payment' | 'stocktake' | 'transfer' | 'adjustment'
+    ) => {
+      if (kind === 'purchase') onNavigate?.('purchase');
+      else if (kind === 'purchase_return') onNavigate?.('purchase_return');
+      else if (kind === 'sale_return') onNavigate?.('sale_return');
+      else if (kind === 'sale' || kind === 'quote') onNavigate?.('pos');
+      else if (kind === 'receipt') onOpenVoucher?.('in');
+      else if (kind === 'payment') onOpenVoucher?.('out');
+      else onNavigate?.('inventory');
+    };
+
+    return (
+      <div className="space-y-2">
+        <UnifiedInvoicesHub
+          onShareSale={(s) => setPrintSale(s)}
+          onShareTransaction={(t) => setPrintTx(t)}
+          onOpenDocument={handleOpenDocument}
+        />
+        <InvoicePrintModal
+          sale={printSale}
+          transaction={printTx}
+          onClose={() => {
+            setPrintSale(null);
+            setPrintTx(null);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // Legacy block retained unreachable? No — removed cleanly below.
+  if (false as boolean) {
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -352,6 +352,18 @@ function AppShell() {
   };
 
   const openSalesTab = (sub: SalesSubTab) => {
+    if (sub === 'purchases') {
+      navigate('purchase');
+      return;
+    }
+    if (sub === 'sales_return') {
+      navigate('sale_return');
+      return;
+    }
+    if (sub === 'purchase_return') {
+      navigate('purchase_return');
+      return;
+    }
     if (!allowedTabs.includes('sales')) {
       window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
       return;
@@ -396,7 +408,14 @@ function AppShell() {
       case 'storefront':
         return <InventoryAndStorePage mode="storefront" />;
       case 'sales':
-        return <SalesAndTreasuryPage mode="sales" initialSubTab={salesSubTab} />;
+        return (
+          <SalesAndTreasuryPage
+            mode="sales"
+            initialSubTab={salesSubTab}
+            onNavigate={navigate}
+            onOpenVoucher={openVoucher}
+          />
+        );
       case 'transfers':
         return <SalesAndTreasuryPage mode="transfers" />;
       case 'sale_return':

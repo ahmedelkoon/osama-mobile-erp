@@ -119,6 +119,7 @@ interface UnifiedRow {
 interface UnifiedInvoicesHubProps {
   onShareSale: (sale: Sale) => void;
   onShareTransaction: (tx: Transaction) => void;
+  onOpenDocument?: (kind: Exclude<UnifiedMovementKind, 'all'>) => void;
 }
 
 type ColGroup = 'basic' | 'party' | 'item' | 'finance' | 'other';
@@ -392,7 +393,11 @@ function formatTimeArabic(iso: string): string {
   }
 }
 
-export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedInvoicesHubProps) {
+export function UnifiedInvoicesHub({
+  onShareSale,
+  onShareTransaction,
+  onOpenDocument,
+}: UnifiedInvoicesHubProps) {
   const {
     sales,
     transactions,
@@ -1625,10 +1630,14 @@ export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedI
                     return (
                       <tr
                         key={row.id}
+                        title="نقر مزدوج لفتح المستند في شاشته"
                         onClick={() => {
                           setSelectedRowId(row.id);
                           setDetailExpanded(true);
                           setOpenRowMenuId(null);
+                        }}
+                        onDoubleClick={() => {
+                          if (onOpenDocument) onOpenDocument(row.kind);
                         }}
                         className={`cursor-pointer transition ${rowBg} ${row.voided ? 'opacity-55 line-through' : ''}`}
                       >
@@ -1722,6 +1731,18 @@ export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedI
                               >
                                 <Eye className="w-3.5 h-3.5 text-sky-500" /> عرض التفاصيل
                               </button>
+                              {onOpenDocument && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenRowMenuId(null);
+                                    onOpenDocument(row.kind);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-500" /> فتح في شاشته
+                                </button>
+                              )}
                               {(row.sale || row.tx) && (
                                 <button
                                   type="button"
@@ -1794,7 +1815,14 @@ export function UnifiedInvoicesHub({ onShareSale, onShareTransaction }: UnifiedI
                   flatItemRows.map(({ rowKey, parent, line }, idx) => {
                     const meta = KIND_META[parent.kind];
                     return (
-                      <tr key={rowKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <tr
+                        key={rowKey}
+                        title="نقر مزدوج لفتح المستند في شاشته"
+                        onDoubleClick={() => {
+                          if (onOpenDocument) onOpenDocument(parent.kind);
+                        }}
+                        className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      >
                         <td className="py-1.5 px-2 font-mono text-slate-400 border-b border-slate-100 dark:border-slate-800/70">{idx + 1}</td>
                         <td className="py-1.5 px-2 font-mono whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{parent.dateStr}</td>
                         <td className="py-1.5 px-2 font-mono whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{parent.timeStr}</td>
