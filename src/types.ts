@@ -1,6 +1,5 @@
 export type WarehouseType = 'devices' | 'accessories' | 'parts' | 'assets';
 export type PricingTier = 'retail' | 'wholesale';
-export type UiMode = 'elos';
 export type RepairStatus =
   | 'received'
   | 'diagnosing'

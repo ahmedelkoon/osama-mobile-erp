@@ -1767,7 +1767,7 @@ export function UnifiedInvoicesHub({
                   )}
                   {show('status') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الحالة</th>}
                   {show('notes') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">ملاحظات</th>}
-                  {show('internalNote') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">ملاحظة داخلية</th>}
+                  {show('internalNote') && <th className="print:hidden py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">ملاحظة داخلية</th>}
                   {show('createdBy') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">المستخدم</th>}
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 text-center w-12">إجراء</th>
                 </tr>
@@ -1908,7 +1908,7 @@ export function UnifiedInvoicesHub({
                         )}
                         {show('notes') && <td className="py-1.5 px-2 max-w-[160px] truncate border-b border-slate-100 dark:border-slate-800/70">{row.notes || '—'}</td>}
                         {show('internalNote') && (
-                          <td className="py-1.5 px-2 max-w-[160px] truncate text-amber-600 dark:text-amber-400 border-b border-slate-100 dark:border-slate-800/70">
+                          <td className="print:hidden py-1.5 px-2 max-w-[160px] truncate text-amber-600 dark:text-amber-400 border-b border-slate-100 dark:border-slate-800/70">
                             {isOwner || currentAppUser?.role === 'manager' ? (row.internalNote || '—') : 'محجوب'}
                           </td>
                         )}
@@ -2185,7 +2185,7 @@ export function UnifiedInvoicesHub({
             <div className="px-3 py-2 text-[11px] text-slate-500 font-bold">
               {selectedRow.summary}
               {(isOwner || currentAppUser?.role === 'manager') && selectedRow.internalNote && (
-                <span className="mr-3 text-amber-600 dark:text-amber-400">
+                <span className="print:hidden mr-3 text-amber-600 dark:text-amber-400">
                   (ملاحظة داخلية لا تُطبع: {selectedRow.internalNote})
                 </span>
               )}

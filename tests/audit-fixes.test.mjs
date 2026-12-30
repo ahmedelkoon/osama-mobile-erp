@@ -312,7 +312,9 @@ test('B5.1: firestore.rules enforces hasValidSaleCreatedAt permission & safe UTC
   assert.match(rules, /canEditDateTime/);
   assert.match(rules, /duration\.value\(365, 'd'\)/);
   assert.match(rules, /duration\.value\(20, 'm'\)/);
-  assert.match(rules, /hasValidSaleCreatedAt\(request\.resource\.data\.ownerId, request\.resource\.data\)/);
+  assert.match(rules, /function hasValidSaleCreatedAt\(/);
+  assert.match(rules, /allow create: if canCreateSale\(request\.resource\.data\);/);
+  assert.match(rules, /allow update: if canUpdateSale\(resource\.data, request\.resource\.data\);/);
 });
 
 test('B5.2: internalNote is excluded from CSV export and absent from InvoicePrintModal & invoiceExport', () => {
@@ -358,3 +360,34 @@ test('B5.6: APP_VERSION bumped past v2.48 and ErrorBoundary wraps App root', () 
   assert.match(mainTsx, /<ErrorBoundary>/);
   assert.match(eb, /dark:bg-\[#060b16\]/);
 });
+
+test('B6.1: firestore.rules uses isActiveWorkspaceMember (never undefined isMemberOf) and locks financial/private-note collections', () => {
+  const rules = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.doesNotMatch(rules, /\bisMemberOf\(/);
+  assert.match(rules, /isActiveWorkspaceMember\(ownerId\) && memberDoc\(\)\.get\('canEditDateTime', false\) == true/);
+  for (const col of ['productFinancials', 'saleFinancials', 'repairFinancials', 'salePrivateNotes']) {
+    assert.match(rules, new RegExp(`match /${col}/`));
+  }
+});
+
+test('B6.2: internalNote is hidden from printed report header, cell, and detail banner', () => {
+  const hub = fs.readFileSync(path.join(process.cwd(), 'src/components/UnifiedInvoicesHub.tsx'), 'utf8');
+  assert.match(hub, /show\('internalNote'\) && <th className="print:hidden /);
+  assert.match(hub, /<td className="print:hidden py-1\.5 px-2 max-w-\[160px\] truncate text-amber-600/);
+  assert.match(hub, /<span className="print:hidden mr-3 text-amber-600/);
+});
+
+test('B6.3: RepairsPage KPI grid balances to 4 cards with المدفوع / العربون for unauthorized staff', () => {
+  const repairs = fs.readFileSync(path.join(process.cwd(), 'src/pages/RepairsPage.tsx'), 'utf8');
+  assert.match(repairs, /canSeeCosts \? 'lg:grid-cols-5' : 'lg:grid-cols-4'/);
+  assert.match(repairs, /const totalPaid = repairs\.reduce/);
+  assert.match(repairs, /المدفوع \/ العربون/);
+});
+
+test('B6.4: Dead classicShelfFilter, classicShelfItems, and UiMode remnants are removed from src/', () => {
+  const pos = fs.readFileSync(path.join(process.cwd(), 'src/pages/PosPage.tsx'), 'utf8');
+  const types = fs.readFileSync(path.join(process.cwd(), 'src/types.ts'), 'utf8');
+  assert.doesNotMatch(pos, /\bclassicShelfFilter\b|\bclassicShelfItems\b/);
+  assert.doesNotMatch(types, /\bUiMode\b/);
+});
+

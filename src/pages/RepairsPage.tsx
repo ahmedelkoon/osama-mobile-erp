@@ -139,32 +139,43 @@ export function RepairsPage() {
   return (
     <div className="space-y-5">
       {/* Shift KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">تذاكر مفتوحة</div>
-          <div className="text-2xl font-black mt-1 text-cyan-500">{openCount}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">جاهز للتسليم</div>
-          <div className="text-2xl font-black mt-1 text-emerald-500">{readyCount}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">إيراد الصيانة</div>
-          <div className="text-xl font-black mt-1">{formatEGP(totalRevenue)}</div>
-        </div>
-        {(isOwner || currentAppUser?.role === 'manager' || currentAppUser?.canViewCosts) && (
-          <>
+      {(() => {
+        const canSeeCosts = Boolean(isOwner || currentAppUser?.role === 'manager' || currentAppUser?.canViewCosts);
+        const totalPaid = repairs.reduce((s, r) => s + Number(r.paidAmount ?? r.deposit ?? 0), 0);
+        return (
+          <div className={`grid grid-cols-2 gap-3 ${canSeeCosts ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
             <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">تكلفة قطع الغيار</div>
-              <div className="text-xl font-black mt-1 text-amber-500">{formatEGP(totalParts)}</div>
+              <div className="text-[11px] font-bold text-slate-500">تذاكر مفتوحة</div>
+              <div className="text-2xl font-black mt-1 text-cyan-500">{openCount}</div>
             </div>
             <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-bold text-slate-500">صافي ربح الصيانة</div>
-              <div className="text-xl font-black mt-1 text-emerald-500">{formatEGP(netProfit)}</div>
+              <div className="text-[11px] font-bold text-slate-500">جاهز للتسليم</div>
+              <div className="text-2xl font-black mt-1 text-emerald-500">{readyCount}</div>
             </div>
-          </>
-        )}
-      </div>
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-bold text-slate-500">إيراد الصيانة</div>
+              <div className="text-xl font-black mt-1">{formatEGP(totalRevenue)}</div>
+            </div>
+            {canSeeCosts ? (
+              <>
+                <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] font-bold text-slate-500">تكلفة قطع الغيار</div>
+                  <div className="text-xl font-black mt-1 text-amber-500">{formatEGP(totalParts)}</div>
+                </div>
+                <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] font-bold text-slate-500">صافي ربح الصيانة</div>
+                  <div className="text-xl font-black mt-1 text-emerald-500">{formatEGP(netProfit)}</div>
+                </div>
+              </>
+            ) : (
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] font-bold text-slate-500">المدفوع / العربون</div>
+                <div className="text-xl font-black mt-1 text-blue-500">{formatEGP(totalPaid)}</div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">

@@ -112,9 +112,6 @@ export function PosPage({
   const [topMoreOpen, setTopMoreOpen] = useState(false);
   const [cartMoreOpen, setCartMoreOpen] = useState(false);
 
-  // Sahl Classic quick shelf filter
-  const [classicShelfFilter, setClassicShelfFilter] = useState<'all' | WarehouseType | 'services'>('all');
-
   // ELOS Modern right-side catalog filters & mobile view tab
   const [elosWarehouse, setElosWarehouse] = useState<'all' | WarehouseType>('devices');
   const [elosCategory, setElosCategory] = useState<string>('all');
@@ -478,19 +475,6 @@ export function PosPage({
     }
     return map;
   }, [cart]);
-
-  // Classic quick items shelf (favorites first, fallback to active stock)
-  const classicShelfItems = useMemo(() => {
-    const activeList = products.filter((p) => {
-      if (p.inactive) return false;
-      if (hideOutOfStock && !p.isService && p.qty <= 0) return false;
-      if (classicShelfFilter === 'services') return Boolean(p.isService);
-      if (classicShelfFilter !== 'all') return p.warehouse === classicShelfFilter;
-      return true;
-    });
-    const quick = activeList.filter((p) => p.isQuickItem);
-    return (quick.length > 0 ? quick : activeList).slice(0, 10);
-  }, [products, hideOutOfStock, classicShelfFilter]);
 
   // ELOS Modern warehouse counts, brands, and filtered cards
   const activeProducts = useMemo(

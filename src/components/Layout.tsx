@@ -313,9 +313,9 @@ export function Layout({
         </div>
       </header>
 
-      {/* Slim Open-Tabs Bar (desktop lg+, shown only when >1 tab is open) */}
+      {/* Slim Open-Tabs Bar (responsive mobile & desktop, shown only when >1 tab is open) */}
       {openTabs.length > 1 && (
-        <div className="no-print hidden lg:flex items-center gap-1 px-4 py-1 bg-slate-100/90 dark:bg-[#091122] border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
+        <div className="no-print flex items-center gap-1 px-2.5 lg:px-4 py-1 bg-slate-100/90 dark:bg-[#091122] border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
           {openTabs.map((tabId) => {
             const meta = NAV_ITEMS.find((i) => i.id === tabId);
             if (!meta) return null;
