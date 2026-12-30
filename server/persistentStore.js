@@ -11,6 +11,7 @@ const DEFAULT_STATE = () => ({
     ownerFallbackReports: [],
     sentReports: {},
     sentAlerts: {},
+    ownerApprovedTemplates: {},
   },
   agent: {
     agents: {},
@@ -45,31 +46,67 @@ function stripSecretsDeep(value) {
   return value;
 }
 
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Strictly validates a backup/state object before accepting it on load or restore.
+ */
+export function validateBackupSchema(obj) {
+  if (!isPlainObject(obj)) return { ok: false, error: 'النسخة الاحتياطية يجب أن تكون كائن JSON' };
+  if (obj.version !== 1) return { ok: false, error: 'إصدار النسخة الاحتياطية غير مدعوم (المطلوب version: 1)' };
+  if (!isPlainObject(obj.whatsapp)) return { ok: false, error: 'قسم whatsapp مفقود أو غير صالح' };
+  if (!isPlainObject(obj.agent)) return { ok: false, error: 'قسم agent مفقود أو غير صالح' };
+  if (!Array.isArray(obj.whatsapp.seenMessageIds)) {
+    return { ok: false, error: 'حقل whatsapp.seenMessageIds يجب أن يكون مصفوفة' };
+  }
+  if (!isPlainObject(obj.whatsapp.conversations)) {
+    return { ok: false, error: 'حقل whatsapp.conversations يجب أن يكون كائناً' };
+  }
+  if (!isPlainObject(obj.agent.agents)) {
+    return { ok: false, error: 'حقل agent.agents يجب أن يكون كائناً' };
+  }
+  if (!isPlainObject(obj.agent.approvals)) {
+    return { ok: false, error: 'حقل agent.approvals يجب أن يكون كائناً' };
+  }
+  const allowedTopKeys = new Set(['version', 'whatsapp', 'agent', 'exportedAt']);
+  for (const k of Object.keys(obj)) {
+    if (!allowedTopKeys.has(k)) {
+      return { ok: false, error: `حقل غير معروف في النسخة الاحتياطية: ${k}` };
+    }
+  }
+  return { ok: true };
+}
+
 /**
  * Atomic JSON-file persistent store for WhatsApp & Agent state.
  * - Survives process restarts (temp file + atomic rename)
- * - Never stores raw tokens/API keys
- * - Provides secret-free backup & restore helpers
+ * - Quarantines corrupt files and enters reachable degraded mode (throwOnCorrupt: false)
+ *   so /api/health reports degraded and /api/whatsapp-agent/restore remains reachable
+ * - Strictly validates backups and clears loadError upon successful restore
  */
-export function createPersistentStore(filePath = '') {
+export function createPersistentStore(filePath = '', options = {}) {
+  const throwOnCorrupt = options.throwOnCorrupt === true;
   const resolvedPath = filePath ? path.resolve(filePath) : '';
   let state = DEFAULT_STATE();
-
   let loadError = null;
 
   const load = () => {
     if (!resolvedPath) return state;
-    if (!fs.existsSync(resolvedPath)) return state;
+    if (!fs.existsSync(resolvedPath)) {
+      loadError = null;
+      return state;
+    }
     const raw = fs.readFileSync(resolvedPath, 'utf8');
     try {
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') {
-        throw new Error('State file root must be a JSON object');
-      }
+      const valid = validateBackupSchema(parsed);
+      if (!valid.ok) throw new Error(valid.error);
       state = {
         version: 1,
-        whatsapp: { ...DEFAULT_STATE().whatsapp, ...(parsed.whatsapp || {}) },
-        agent: { ...DEFAULT_STATE().agent, ...(parsed.agent || {}) },
+        whatsapp: { ...DEFAULT_STATE().whatsapp, ...parsed.whatsapp },
+        agent: { ...DEFAULT_STATE().agent, ...parsed.agent },
       };
       loadError = null;
       return state;
@@ -79,10 +116,11 @@ export function createPersistentStore(filePath = '') {
       try {
         fs.copyFileSync(resolvedPath, quarantinePath);
       } catch {
-        // ignore copy error, still throw loudly below
+        // ignore copy error, still record loadError loudly
       }
       loadError = `State file corrupted (${msg}); quarantined copy saved to ${quarantinePath}`;
-      throw new Error(loadError);
+      if (throwOnCorrupt) throw new Error(loadError);
+      return state;
     }
   };
 
@@ -102,15 +140,15 @@ export function createPersistentStore(filePath = '') {
   });
 
   const restoreBackup = (backupObj) => {
-    if (!backupObj || typeof backupObj !== 'object') {
-      return { ok: false, error: 'ملف النسخة الاحتياطية غير صالح' };
-    }
+    const valid = validateBackupSchema(backupObj);
+    if (!valid.ok) return { ok: false, error: valid.error };
     const clean = stripSecretsDeep(backupObj);
     state = {
       version: 1,
-      whatsapp: { ...DEFAULT_STATE().whatsapp, ...(clean.whatsapp || {}) },
-      agent: { ...DEFAULT_STATE().agent, ...(clean.agent || {}) },
+      whatsapp: { ...DEFAULT_STATE().whatsapp, ...clean.whatsapp },
+      agent: { ...DEFAULT_STATE().agent, ...clean.agent },
     };
+    loadError = null;
     save();
     return { ok: true };
   };
@@ -121,6 +159,7 @@ export function createPersistentStore(filePath = '') {
     filePath: resolvedPath,
     getState: () => state,
     getLoadError: () => loadError,
+    isDegraded: () => Boolean(loadError),
     save,
     load,
     exportBackup,

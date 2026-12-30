@@ -410,21 +410,34 @@ export function createAgentService(options = {}) {
     Number(options.rateLimitPerMinute) > 0 ? Number(options.rateLimitPerMinute) : 60;
   const store = options.store || null;
 
-  const backing = store
+  let backing = store
     ? store.getState().agent
     : { agents: {}, approvals: {}, auditLog: [] };
 
-  const agents = backing.agents || {};
-  const approvals = backing.approvals || {};
-  const auditLog = backing.auditLog || [];
+  let agents = backing.agents || {};
+  let approvals = backing.approvals || {};
+  let auditLog = backing.auditLog || [];
 
   // Rebuild keyHash -> agentId index from persisted agents
-  const keyIndex = new Map();
-  for (const a of Object.values(agents)) {
-    if (a?.active && a?.keyHash) keyIndex.set(a.keyHash, a.id);
-  }
+  let keyIndex = new Map();
+  const rebuildKeyIndex = () => {
+    keyIndex = new Map();
+    for (const a of Object.values(agents)) {
+      if (a?.active && a?.keyHash) keyIndex.set(a.keyHash, a.id);
+    }
+  };
+  rebuildKeyIndex();
   const requestBuckets = new Map();
   const knownRawSecrets = new Set();
+
+  const reload = () => {
+    if (!store) return;
+    backing = store.getState().agent;
+    agents = backing.agents || {};
+    approvals = backing.approvals || {};
+    auditLog = backing.auditLog || [];
+    rebuildKeyIndex();
+  };
 
   const flush = () => {
     if (!store) return;
@@ -535,22 +548,38 @@ export function createAgentService(options = {}) {
   const requestApproval = (rawKey, payload = {}) => {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
+    const actionType = String(payload.actionType || 'unknown').trim();
+    const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
+    const templateKey = String(payload.templateKey || payload.payload?.templateKey || '').trim();
+    const rawContent = String(
+      payload.contentToApprove ??
+        payload.payload?.text ??
+        (Array.isArray(payload.payload?.templateParams) ? payload.payload.templateParams.join('|') : '')
+    ).trim();
+
+    // Strict binding at creation: WhatsApp send approvals MUST include phone + content (+ templateKey for templates)
+    if (['send_template', 'send_text', 'send_whatsapp', 'draft_whatsapp_reply'].includes(actionType)) {
+      if (!targetPhone) {
+        return { ok: false, status: 400, error: 'رقم المستلم (targetPhone) إجباري لطلب موافقة الإرسال.' };
+      }
+      if (actionType === 'send_template' && !templateKey) {
+        return { ok: false, status: 400, error: 'اسم القالب (templateKey) إجباري لطلب موافقة إرسال قالب.' };
+      }
+      if (!rawContent) {
+        return { ok: false, status: 400, error: 'المحتوى المراد اعتماده (contentToApprove) إجباري ولا يقبل فارغاً.' };
+      }
+    }
+
     const id = `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const record = {
       id,
       requestedByAgentId: auth.agent.id,
       requestedByName: auth.agent.name,
-      actionType: String(payload.actionType || 'unknown'),
-      targetPhone: String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, ''),
-      templateKey: String(payload.templateKey || payload.payload?.templateKey || ''),
-      contentHash: hashKey(
-        String(
-          payload.contentToApprove ??
-            payload.payload?.text ??
-            (Array.isArray(payload.payload?.templateParams) ? payload.payload.templateParams.join('|') : '')
-        )
-      ),
-      previewText: redactSecrets(String(payload.previewText || ''), Array.from(knownRawSecrets)),
+      actionType,
+      targetPhone,
+      templateKey,
+      contentHash: rawContent ? hashKey(rawContent) : '',
+      previewText: redactSecrets(String(payload.previewText || rawContent), Array.from(knownRawSecrets)),
       impactSummary: String(payload.impactSummary || ''),
       payload: payload.payload || {},
       status: 'pending',
@@ -606,8 +635,7 @@ export function createAgentService(options = {}) {
   };
 
   /**
-   * Verifies that an explicit, UNUSED owner approval record exists AND matches
-   * the exact target phone, templateKey, and content hash.
+   * STRICT verification: refuses empty targetPhone, empty contentHash, or mismatched templateKey.
    */
   const verifyApprovalRecord = (approvalId, ctx = null) => {
     const record = approvalId ? approvals[approvalId] : null;
@@ -616,13 +644,13 @@ export function createAgentService(options = {}) {
     }
     if (ctx) {
       const reqPhone = String(ctx.phone || '').replace(/\D+/g, '');
-      if (record.targetPhone && reqPhone && record.targetPhone !== reqPhone) return false;
-      const reqTemplate = String(ctx.templateKey || '');
-      if (record.templateKey && record.templateKey !== reqTemplate) return false;
-      if (record.contentHash && ctx.content !== undefined) {
-        const reqHash = hashKey(String(ctx.content));
-        if (record.contentHash !== reqHash) return false;
-      }
+      const reqTemplate = String(ctx.templateKey || '').trim();
+      const reqContent = String(ctx.content ?? '').trim();
+
+      if (!record.targetPhone || !reqPhone || record.targetPhone !== reqPhone) return false;
+      if (record.templateKey !== reqTemplate) return false;
+      if (!record.contentHash || !reqContent) return false;
+      if (record.contentHash !== hashKey(reqContent)) return false;
     }
     return true;
   };
@@ -673,6 +701,7 @@ export function createAgentService(options = {}) {
   };
 
   return {
+    reload,
     registerAgent,
     revokeAgentKey,
     authenticate,

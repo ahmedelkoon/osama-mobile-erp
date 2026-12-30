@@ -13,6 +13,7 @@ import {
 import {
   createAgentService,
   ALL_AGENT_SCOPES,
+  getDueScheduledReport,
 } from './server/agentService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -22,9 +23,10 @@ const app = express();
 const distDir = path.join(__dirname, 'dist');
 
 // Persistent server-side state (single-instance local testing; swap adapter for Firestore/GCS before multi-instance Cloud Run)
+// throwOnCorrupt: false keeps /api/health (degraded) and /api/whatsapp-agent/restore reachable!
 const stateFile =
   process.env.WA_AGENT_STATE_FILE || path.join(__dirname, '.data', 'whatsapp-agent-state.json');
-const persistentStore = createPersistentStore(stateFile);
+const persistentStore = createPersistentStore(stateFile, { throwOnCorrupt: false });
 
 // Server-side-only instances (dryRun=true by default; zero real messages sent in this batch)
 const agentService = createAgentService({
@@ -41,11 +43,11 @@ const whatsappService = createWhatsAppService({
   approvalConsumer: (approvalId, messageId) => agentService.consumeApprovalRecord(approvalId, messageId),
 });
 
+// Fixed-length SHA-256 timing-safe compare so key length is NEVER leaked by early return
 function timingSafeEqualsStr(a, b) {
-  const bufA = Buffer.from(String(a || ''), 'utf8');
-  const bufB = Buffer.from(String(b || ''), 'utf8');
-  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash('sha256').update(String(a || ''), 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(String(b || ''), 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
 function requireOwnerKey(req, res, next) {
@@ -54,8 +56,19 @@ function requireOwnerKey(req, res, next) {
     return res.status(503).json({ error: 'OWNER_ADMIN_KEY is not configured on server' });
   }
   const provided = req.get('X-Owner-Admin-Key') || '';
-  if (!timingSafeEqualsStr(provided, configured)) {
+  if (!provided || !timingSafeEqualsStr(provided, configured)) {
     return res.status(401).json({ error: 'Unauthorized owner action' });
+  }
+  next();
+}
+
+function requireHealthyStore(_req, res, next) {
+  if (persistentStore.isDegraded()) {
+    return res.status(503).json({
+      error: 'ملف حالة واتساب/الوكيل تالف ومعزول — يرجى الاستعادة عبر POST /api/whatsapp-agent/restore',
+      code: 'STATE_CORRUPTED',
+      storeError: persistentStore.getLoadError(),
+    });
   }
   next();
 }
@@ -97,7 +110,7 @@ app.get('/api/whatsapp/webhook', (req, res) => {
   res.status(result.status).type('text/plain').send(result.body);
 });
 
-app.post('/api/whatsapp/webhook', (req, res) => {
+app.post('/api/whatsapp/webhook', requireHealthyStore, (req, res) => {
   const appSecret = process.env.WHATSAPP_APP_SECRET || '';
   if (!appSecret) {
     return res.status(503).json({ error: 'WHATSAPP_APP_SECRET is not configured on server' });
@@ -111,10 +124,26 @@ app.post('/api/whatsapp/webhook', (req, res) => {
 });
 
 app.get('/api/whatsapp/templates', (_req, res) => {
-  res.json({ ok: true, dryRun: whatsappService.dryRun, templates: APPROVED_TEMPLATES });
+  res.json({
+    ok: true,
+    dryRun: whatsappService.dryRun,
+    templates: APPROVED_TEMPLATES,
+    ownerApprovedTemplates: whatsappService.getOwnerApprovedTemplates(),
+  });
 });
 
-app.get('/api/whatsapp/inbox', requireOwnerKey, (req, res) => {
+app.post('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealthyStore, (req, res) => {
+  const result = whatsappService.approveTemplate(req.params.key, 'owner');
+  if (!result.ok) return res.status(400).json(result);
+  res.json(result);
+});
+
+app.delete('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealthyStore, (req, res) => {
+  const result = whatsappService.revokeTemplateApproval(req.params.key, 'owner');
+  res.json(result);
+});
+
+app.get('/api/whatsapp/inbox', requireOwnerKey, requireHealthyStore, (req, res) => {
   const q = String(req.query.q || '');
   const status = String(req.query.status || 'all');
   res.json({
@@ -125,12 +154,12 @@ app.get('/api/whatsapp/inbox', requireOwnerKey, (req, res) => {
   });
 });
 
-app.patch('/api/whatsapp/conversations/:phone', requireOwnerKey, (req, res) => {
+app.patch('/api/whatsapp/conversations/:phone', requireOwnerKey, requireHealthyStore, (req, res) => {
   const conv = whatsappService.updateConversationMeta(req.params.phone, req.body || {}, 'owner');
   res.json({ ok: true, conversation: conv });
 });
 
-app.post('/api/whatsapp/send', requireOwnerKey, async (req, res) => {
+app.post('/api/whatsapp/send', requireOwnerKey, requireHealthyStore, async (req, res) => {
   // Explicit allowlist: callers can NEVER spoof isOwnerReport, simulateFailure, or actor
   const { to, text, templateKey, templateParams, approvalId } = req.body || {};
   const result = await whatsappService.sendMessage({
@@ -146,28 +175,55 @@ app.post('/api/whatsapp/send', requireOwnerKey, async (req, res) => {
   return res.json(result);
 });
 
+// ================= Scheduled Cairo Owner Report Tick (Cloud Scheduler or opt-in local timer) =================
+app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const schedule = {
+    morningTime: process.env.WA_MORNING_REPORT_TIME || '09:00',
+    eveningTime: process.env.WA_EVENING_REPORT_TIME || '23:30',
+  };
+  const nowDate = req.body?.nowIso ? new Date(req.body.nowIso) : new Date();
+  const due = getDueScheduledReport(nowDate, schedule, (k) => whatsappService.hasSentReport(k));
+  if (!due) return res.json({ ok: true, skipped: true, reason: 'no report due' });
+
+  const recipient = process.env.WHATSAPP_RECIPIENT_PHONE || '';
+  if (!recipient) {
+    return res.status(503).json({ ok: false, error: 'WHATSAPP_RECIPIENT_PHONE is not configured' });
+  }
+  const tplKey = due.reportType === 'morning' ? 'owner_morning_report' : 'owner_evening_report';
+  const sendRes = await whatsappService.sendMessage({
+    to: recipient,
+    templateKey: tplKey,
+    templateParams: [due.dateKey, due.reportType],
+    isOwnerReport: true,
+    reportDedupKey: due.dedupKey,
+    actor: 'scheduler',
+  });
+  if (!sendRes.ok) return res.status(sendRes.status || 400).json(sendRes);
+  return res.json({ ok: true, due, sendRes });
+});
+
 // ================= Personal AI Agent (Read-Only by default, strict scopes, approval-gated writes) =================
 app.get('/api/agent/scopes', (_req, res) => {
   res.json({ ok: true, scopes: ALL_AGENT_SCOPES, defaultMode: 'read_only' });
 });
 
-app.post('/api/agent/keys', requireOwnerKey, (req, res) => {
+app.post('/api/agent/keys', requireOwnerKey, requireHealthyStore, (req, res) => {
   const { name, scopes, role } = req.body || {};
   const created = agentService.registerAgent({ name, scopes, role });
   res.status(201).json({ ok: true, ...created });
 });
 
-app.get('/api/agent/keys', requireOwnerKey, (_req, res) => {
+app.get('/api/agent/keys', requireOwnerKey, requireHealthyStore, (_req, res) => {
   res.json({ ok: true, agents: agentService.getAgents() });
 });
 
-app.post('/api/agent/keys/:id/revoke', requireOwnerKey, (req, res) => {
+app.post('/api/agent/keys/:id/revoke', requireOwnerKey, requireHealthyStore, (req, res) => {
   const result = agentService.revokeAgentKey(req.params.id, 'owner');
   if (!result.ok) return res.status(404).json(result);
   res.json(result);
 });
 
-app.post('/api/agent/reports/daily', (req, res) => {
+app.post('/api/agent/reports/daily', requireHealthyStore, (req, res) => {
   const rawKey = req.get('X-Agent-Key') || '';
   const auth = agentService.authenticate(rawKey);
   if (!auth.ok) return res.status(auth.status || 401).json({ error: auth.error });
@@ -193,18 +249,18 @@ app.post('/api/agent/reports/daily', (req, res) => {
   res.json(result);
 });
 
-app.get('/api/agent/approvals', requireOwnerKey, (_req, res) => {
+app.get('/api/agent/approvals', requireOwnerKey, requireHealthyStore, (_req, res) => {
   res.json({ ok: true, approvals: agentService.getApprovals() });
 });
 
-app.post('/api/agent/approvals', (req, res) => {
+app.post('/api/agent/approvals', requireHealthyStore, (req, res) => {
   const rawKey = req.get('X-Agent-Key') || '';
   const result = agentService.requestApproval(rawKey, req.body || {});
   if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
   return res.json(result);
 });
 
-app.post('/api/agent/approvals/:id/decide', requireOwnerKey, (req, res) => {
+app.post('/api/agent/approvals/:id/decide', requireOwnerKey, requireHealthyStore, (req, res) => {
   const result = agentService.decideApproval(req.params.id, {
     decision: req.body?.decision,
     decidedBy: 'owner',
@@ -214,7 +270,7 @@ app.post('/api/agent/approvals/:id/decide', requireOwnerKey, (req, res) => {
   res.json(result);
 });
 
-app.get('/api/agent/audit', requireOwnerKey, (_req, res) => {
+app.get('/api/agent/audit', requireOwnerKey, requireHealthyStore, (_req, res) => {
   res.json({
     ok: true,
     whatsappAudit: whatsappService.getAuditLog(),
@@ -230,7 +286,10 @@ app.get('/api/whatsapp-agent/backup', requireOwnerKey, (_req, res) => {
 app.post('/api/whatsapp-agent/restore', requireOwnerKey, (req, res) => {
   const result = persistentStore.restoreBackup(req.body?.backup || req.body);
   if (!result.ok) return res.status(400).json(result);
-  res.json({ ok: true, restoredAt: new Date().toISOString() });
+  // Immediately reload live memory in both services so no restart is needed
+  agentService.reload();
+  whatsappService.reload();
+  res.json({ ok: true, restoredAt: new Date().toISOString(), degraded: persistentStore.isDegraded() });
 });
 
 app.all('/api/*', (_req, res) => {

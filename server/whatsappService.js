@@ -9,28 +9,28 @@ export const APPROVED_TEMPLATES = Object.freeze({
     name: 'order_confirmed_ar',
     category: 'UTILITY',
     label: 'تأكيد طلب',
-    ownerPreApproved: true,
+    ownerPreApproved: false,
     essentialService: true,
   },
   repair_ready: {
     name: 'repair_ready_ar',
     category: 'UTILITY',
     label: 'صيانة جاهزة',
-    ownerPreApproved: true,
+    ownerPreApproved: false,
     essentialService: true,
   },
   installment_reminder: {
     name: 'installment_reminder_ar',
     category: 'UTILITY',
     label: 'تذكير قسط',
-    ownerPreApproved: true,
+    ownerPreApproved: false,
     essentialService: true,
   },
   payment_confirmed: {
     name: 'payment_confirmed_ar',
     category: 'UTILITY',
     label: 'تأكيد دفع',
-    ownerPreApproved: true,
+    ownerPreApproved: false,
     essentialService: true,
   },
   invoice_followup: {
@@ -44,14 +44,14 @@ export const APPROVED_TEMPLATES = Object.freeze({
     name: 'owner_morning_report_ar',
     category: 'UTILITY',
     label: 'تقرير المالك الصباحي',
-    ownerPreApproved: true,
+    ownerPreApproved: false,
     essentialService: true,
   },
   owner_evening_report: {
     name: 'owner_evening_report_ar',
     category: 'UTILITY',
     label: 'تقرير المالك المسائي',
-    ownerPreApproved: true,
+    ownerPreApproved: false,
     essentialService: true,
   },
 });
@@ -224,7 +224,7 @@ export function createWhatsAppService(options = {}) {
   const store = options.store || null;
 
   const extraSecrets = [accessToken].filter(Boolean);
-  const backing = store
+  let backing = store
     ? store.getState().whatsapp
     : {
         seenMessageIds: [],
@@ -233,15 +233,29 @@ export function createWhatsAppService(options = {}) {
         ownerFallbackReports: [],
         sentReports: {},
         sentAlerts: {},
+        ownerApprovedTemplates: {},
       };
 
-  const seenMessageIds = new Set(backing.seenMessageIds || []);
-  const conversations = backing.conversations || {};
-  const auditLog = backing.auditLog || [];
-  const ownerFallbackReports = backing.ownerFallbackReports || [];
-  const sentReports = backing.sentReports || {};
-  const sentAlerts = backing.sentAlerts || {};
+  let seenMessageIds = new Set(backing.seenMessageIds || []);
+  let conversations = backing.conversations || {};
+  let auditLog = backing.auditLog || [];
+  let ownerFallbackReports = backing.ownerFallbackReports || [];
+  let sentReports = backing.sentReports || {};
+  let sentAlerts = backing.sentAlerts || {};
+  let ownerApprovedTemplates = backing.ownerApprovedTemplates || {};
   const sendTimestamps = [];
+
+  const reload = () => {
+    if (!store) return;
+    backing = store.getState().whatsapp;
+    seenMessageIds = new Set(backing.seenMessageIds || []);
+    conversations = backing.conversations || {};
+    auditLog = backing.auditLog || [];
+    ownerFallbackReports = backing.ownerFallbackReports || [];
+    sentReports = backing.sentReports || {};
+    sentAlerts = backing.sentAlerts || {};
+    ownerApprovedTemplates = backing.ownerApprovedTemplates || {};
+  };
 
   const flush = () => {
     if (!store) return;
@@ -251,6 +265,7 @@ export function createWhatsAppService(options = {}) {
     backing.ownerFallbackReports = ownerFallbackReports;
     backing.sentReports = sentReports;
     backing.sentAlerts = sentAlerts;
+    backing.ownerApprovedTemplates = ownerApprovedTemplates;
     store.save();
   };
 
@@ -483,14 +498,14 @@ export function createWhatsAppService(options = {}) {
       return { ok: false, code: 'UNKNOWN_TEMPLATE', error: 'القالب المطلوب غير معتمد' };
     }
 
-    // Strict consent gate: non-essential/marketing templates require EXPLICIT recorded opt-in
-    if (!isOwnerReport && templateMeta && !templateMeta.essentialService && !conv.optedIn) {
+    // Strict consent gate: ALL non-owner-report templates require EXPLICIT recorded opt-in from customer
+    if (!isOwnerReport && templateMeta && !conv.optedIn) {
       logAudit({ action: 'send_blocked_no_consent', phone, actor, detail: templateKey });
       flush();
       return {
         ok: false,
         code: 'CONSENT_REQUIRED',
-        error: 'لا يمكن إرسال قالب تسويقي أو غير ضروري بدون موافقة صريحة مسجلة من العميل.',
+        error: 'لا يمكن إرسال قالب لعميل بدون موافقة صريحة مسجلة منه أولاً.',
       };
     }
 
@@ -505,8 +520,8 @@ export function createWhatsAppService(options = {}) {
       };
     }
 
-    // Verifiable owner approval record (never trust a caller boolean!)
-    const preApproved = Boolean(templateMeta?.ownerPreApproved);
+    // Verifiable owner approval record OR explicit recorded owner template pre-approval
+    const preApproved = Boolean(templateKey && ownerApprovedTemplates[templateKey]?.approved === true);
     let approvalOk = preApproved;
     const contentToVerify = templateMeta
       ? templateParams.map((p) => String(p)).join('|')
@@ -705,12 +720,37 @@ export function createWhatsAppService(options = {}) {
     });
   };
 
+  const approveTemplate = (templateKey, actor = 'owner') => {
+    if (!APPROVED_TEMPLATES[templateKey]) {
+      return { ok: false, error: 'القالب غير موجود ضمن القائمة المعتمدة' };
+    }
+    ownerApprovedTemplates[templateKey] = {
+      approved: true,
+      approvedBy: String(actor),
+      approvedAt: new Date(nowFn()).toISOString(),
+    };
+    logAudit({ action: 'template_approved', actor, detail: templateKey });
+    flush();
+    return { ok: true, templateKey, approval: ownerApprovedTemplates[templateKey] };
+  };
+
+  const revokeTemplateApproval = (templateKey, actor = 'owner') => {
+    delete ownerApprovedTemplates[templateKey];
+    logAudit({ action: 'template_approval_revoked', actor, detail: templateKey });
+    flush();
+    return { ok: true, templateKey };
+  };
+
   return {
     dryRun,
     APPROVED_TEMPLATES,
+    reload,
     ingestWebhook,
     sendMessage,
     recordConsent,
+    approveTemplate,
+    revokeTemplateApproval,
+    getOwnerApprovedTemplates: () => ({ ...ownerApprovedTemplates }),
     shouldEmitAlert,
     hasSentReport: (dedupKey) => Boolean(sentReports[dedupKey]),
     evaluateLimitedAutomation,
