@@ -96,7 +96,11 @@ function toMinutes(hm) {
  * - Uses catch-up window (`>= scheduledTime` on that day) rather than exact minute equality.
  * - Also catches up a MISSED previous-day evening report after midnight (before morningTime), ONCE.
  */
-export function getDueScheduledReport(
+/**
+ * Returns ALL due scheduled reports in Africa/Cairo timezone so a single evening tick
+ * does NOT silently drop a missed morning report.
+ */
+export function getDueScheduledReports(
   now = new Date(),
   schedule = { morningTime: '09:00', eveningTime: '23:30' },
   alreadySentFn = () => false
@@ -106,25 +110,63 @@ export function getDueScheduledReport(
   const eveningMin = toMinutes(schedule.eveningTime);
   const todayKey = toCairoDateKey(now);
   const yesterdayKey = addDays(todayKey, -1);
+  const due = [];
 
   // 1. After-midnight catch-up for yesterday's missed evening report (before morning report window)
   const prevEveningKey = `evening:${yesterdayKey}`;
   if (curMin < morningMin && !alreadySentFn(prevEveningKey)) {
-    return { reportType: 'evening', dateKey: yesterdayKey, dedupKey: prevEveningKey };
+    due.push({ reportType: 'evening', dateKey: yesterdayKey, dedupKey: prevEveningKey });
+    return due;
   }
 
-  // 2. Same-day evening report once eveningTime has passed
-  const eveningKey = `evening:${todayKey}`;
-  if (curMin >= eveningMin && !alreadySentFn(eveningKey)) {
-    return { reportType: 'evening', dateKey: todayKey, dedupKey: eveningKey };
-  }
-
-  // 3. Same-day morning report (summarizing yesterday) once morningTime has passed
+  // 2. Same-day morning report (summarizing yesterday) once morningTime has passed
   const morningKey = `morning:${yesterdayKey}`;
   if (curMin >= morningMin && !alreadySentFn(morningKey)) {
-    return { reportType: 'morning', dateKey: yesterdayKey, dedupKey: morningKey };
+    due.push({ reportType: 'morning', dateKey: yesterdayKey, dedupKey: morningKey });
   }
-  return null;
+
+  // 3. Same-day evening report once eveningTime has passed
+  const eveningKey = `evening:${todayKey}`;
+  if (curMin >= eveningMin && !alreadySentFn(eveningKey)) {
+    due.push({ reportType: 'evening', dateKey: todayKey, dedupKey: eveningKey });
+  }
+
+  return due;
+}
+
+/**
+ * Formats a concise single-line Arabic report summary from real computed metrics
+ * (bounded to <= 950 chars to stay safely inside Meta template body parameter limits).
+ */
+export function buildScheduledReportSummary(report) {
+  const label = report?.reportType === 'morning' ? 'صباحي' : 'مسائي';
+  const parts = [
+    `تقرير ${label} (${report?.dateKey || ''})`,
+    `مبيعات: ${report?.sales?.total ?? 0} ج.م (${report?.sales?.count ?? 0} فاتورة)`,
+    `مشتريات: ${report?.purchases?.total ?? 0} ج.م`,
+    `مديونيات العملاء: ${report?.debts?.totalOutstandingCustomerDebt ?? 0} ج.م`,
+    `نواقص مخزون: ${report?.inventory?.lowStockCount ?? 0}`,
+    `واتساب بانتظار رد: ${report?.whatsapp?.unansweredCount ?? 0}`,
+  ];
+  if (report?.sales && Object.prototype.hasOwnProperty.call(report.sales, 'profit')) {
+    parts.splice(2, 0, `صافي ربح: ${report.sales.profit} ج.م`);
+  }
+  const text = parts.join(' | ');
+  return text.length > 950 ? `${text.slice(0, 940)}…` : text;
+}
+
+/**
+ * Single-report convenience wrapper preserving evening priority at/after eveningTime.
+ */
+export function getDueScheduledReport(
+  now = new Date(),
+  schedule = { morningTime: '09:00', eveningTime: '23:30' },
+  alreadySentFn = () => false
+) {
+  const list = getDueScheduledReports(now, schedule, alreadySentFn);
+  if (list.length === 0) return null;
+  const evening = list.find((item) => item.reportType === 'evening');
+  return evening || list[0];
 }
 
 /**
@@ -481,19 +523,24 @@ export function createAgentService(options = {}) {
   };
 
   const flush = () => {
-    if (!store) return;
+    if (!store) return { ok: true };
     backing.agents = agents;
     backing.approvals = approvals;
     backing.auditLog = auditLog;
-    store.save();
+    const res = store.save();
+    if (!res.ok) {
+      console.error('[AGENT_STORE_SAVE_FAILED]', res.error);
+    }
+    return res;
   };
 
   const recordAudit = (entry) => {
+    const cleanDetail = redactSecrets(entry.detail || '', Array.from(knownRawSecrets));
     auditLog.push({
       id: `ag_audit_${auditLog.length + 1}`,
       at: new Date(nowFn()).toISOString(),
       ...entry,
-      detail: redactSecrets(entry.detail || '', Array.from(knownRawSecrets)),
+      detail: cleanDetail.length > 2000 ? `${cleanDetail.slice(0, 1990)}…` : cleanDetail,
     });
   };
 
@@ -668,8 +715,8 @@ export function createAgentService(options = {}) {
       targetPhone,
       templateKey: isTemplate ? templateKey : '',
       contentHash: hashKey(canonicalContent),
-      previewText: redactSecrets(String(payload.previewText || previewFallback), Array.from(knownRawSecrets)),
-      impactSummary: String(payload.impactSummary || ''),
+      previewText: redactSecrets(String(payload.previewText || previewFallback), Array.from(knownRawSecrets)).slice(0, 5000),
+      impactSummary: String(payload.impactSummary || '').slice(0, 1000),
       payload: payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload) ? payload.payload : {},
       status: 'pending',
       requestedAt: new Date(nowFn()).toISOString(),
@@ -695,9 +742,14 @@ export function createAgentService(options = {}) {
     if (record.status !== 'pending') {
       return { ok: false, status: 409, error: 'تم البت في هذا الطلب مسبقاً' };
     }
-    record.decidedBy = String(decidedBy);
+    // Validate decision BEFORE mutating any record field so invalid decisions never pollute state
+    if (decision !== 'approve' && decision !== 'reject') {
+      return { ok: false, status: 400, code: 'INVALID_DECISION', error: 'قرار غير صالح' };
+    }
+
+    record.decidedBy = String(decidedBy).slice(0, 120);
     record.decidedAt = new Date(nowFn()).toISOString();
-    record.decisionNote = String(note || '');
+    record.decisionNote = String(note || '').slice(0, 1000);
 
     if (decision === 'reject') {
       record.status = 'rejected';
@@ -706,24 +758,20 @@ export function createAgentService(options = {}) {
       return { ok: true, approval: record };
     }
 
-    if (decision === 'approve') {
-      record.status = 'approved';
-      if (typeof executor === 'function') {
-        const res = executor(record);
-        record.status = res?.ok === false ? 'approved' : 'executed';
-        record.executionResult = res?.ok === false ? String(res.error || 'failed') : 'ok';
-      }
-      recordAudit({
-        agentId: record.requestedByAgentId,
-        action: 'approval_approved',
-        actor: decidedBy,
-        detail: `${approvalId}:${record.executionResult || 'recorded'}`,
-      });
-      flush();
-      return { ok: true, approval: record };
+    record.status = 'approved';
+    if (typeof executor === 'function') {
+      const res = executor(record);
+      record.status = res?.ok === false ? 'approved' : 'executed';
+      record.executionResult = (res?.ok === false ? String(res.error || 'failed') : 'ok').slice(0, 500);
     }
-
-    return { ok: false, status: 400, error: 'قرار غير صالح' };
+    recordAudit({
+      agentId: record.requestedByAgentId,
+      action: 'approval_approved',
+      actor: decidedBy,
+      detail: `${approvalId}:${record.executionResult || 'recorded'}`,
+    });
+    flush();
+    return { ok: true, approval: record };
   };
 
   /**

@@ -13,7 +13,9 @@ import {
 import {
   createAgentService,
   ALL_AGENT_SCOPES,
-  getDueScheduledReport,
+  buildDailyReport,
+  buildScheduledReportSummary,
+  getDueScheduledReports,
 } from './server/agentService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -211,24 +213,55 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
         error: 'صيغة الوقت (nowIso) غير صالحة.',
       });
     }
-    const due = getDueScheduledReport(nowDate, schedule, (k) => whatsappService.hasSentReport(k));
-    if (!due) return res.json({ ok: true, skipped: true, reason: 'no report due' });
+    const dueList = getDueScheduledReports(nowDate, schedule, (k) => whatsappService.hasSentReport(k));
+    if (dueList.length === 0) return res.json({ ok: true, skipped: true, reason: 'no report due' });
 
     const recipient = process.env.WHATSAPP_RECIPIENT_PHONE || '';
     if (!recipient) {
       return res.status(503).json({ ok: false, error: 'WHATSAPP_RECIPIENT_PHONE is not configured' });
     }
-    const tplKey = due.reportType === 'morning' ? 'owner_morning_report' : 'owner_evening_report';
-    const sendRes = await whatsappService.sendMessage({
-      to: recipient,
-      templateKey: tplKey,
-      templateParams: [due.dateKey, due.reportType],
-      isOwnerReport: true,
-      reportDedupKey: due.dedupKey,
-      actor: 'scheduler',
-    });
-    if (!sendRes.ok) return res.status(sendRes.status || 400).json(sendRes);
-    return res.json({ ok: true, due, sendRes });
+
+    // Never send placeholder [dateKey, reportType] strings — require real ERP data provider (or explicit test dataset mode)
+    const allowTestDataset = process.env.ALLOW_TEST_DATASET === 'true';
+    if (!allowTestDataset) {
+      return res.status(503).json({
+        ok: false,
+        code: 'ERP_DATA_PROVIDER_NOT_CONFIGURED',
+        error: 'مصدر بيانات ERP الخادمي (Firestore Admin Read-Only) غير مفعّل بعد — لا يُرسل تقرير بقيم نائبة أو فارغة.',
+        pendingReports: dueList,
+      });
+    }
+
+    const dataset = req.body?.dataset && typeof req.body.dataset === 'object' ? req.body.dataset : {};
+    const results = [];
+    for (const due of dueList) {
+      const report = buildDailyReport(
+        {
+          ...dataset,
+          unansweredWhatsApp: whatsappService.getUnansweredConversations(),
+        },
+        {
+          dateKey: due.dateKey,
+          reportType: due.reportType,
+          includeCostsProfit: true,
+        }
+      );
+      const summary = buildScheduledReportSummary(report);
+      const tplKey = due.reportType === 'morning' ? 'owner_morning_report' : 'owner_evening_report';
+      const sendRes = await whatsappService.sendMessage({
+        to: recipient,
+        templateKey: tplKey,
+        templateParams: [due.dateKey, summary],
+        isOwnerReport: true,
+        reportDedupKey: due.dedupKey,
+        actor: 'scheduler',
+      });
+      results.push({ due, summary, sendRes });
+      if (!sendRes.ok && sendRes.code !== 'ALREADY_SENT') {
+        return res.status(sendRes.status || 400).json({ ok: false, due, summary, sendRes, results });
+      }
+    }
+    return res.json({ ok: true, count: results.length, results });
   } catch (err) {
     console.error('[REPORT_TICK_ERROR]', err instanceof Error ? err.message : 'unknown');
     return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر تنفيذ فحص التقرير المجدول حالياً.' });

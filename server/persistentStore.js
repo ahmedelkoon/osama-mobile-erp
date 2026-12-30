@@ -38,6 +38,20 @@ const VALID_CONV_STATUSES = new Set(['open', 'pending', 'handoff', 'closed']);
 const VALID_MSG_DIRECTIONS = new Set(['in', 'out']);
 const VALID_AGENT_ROLES = new Set(['read_only', 'propose_only']);
 const VALID_APPROVAL_STATUSES = new Set(['pending', 'approved', 'rejected', 'executed']);
+const VALID_AGENT_SCOPES = new Set([
+  'sales',
+  'purchases',
+  'returns',
+  'treasury',
+  'debts',
+  'inventory',
+  'repairs',
+  'installments',
+  'whatsapp',
+  'activity_log',
+  'costs_profit',
+  'customer_pii',
+]);
 const VALID_APPROVAL_ACTION_TYPES = new Set([
   'send_template',
   'send_text',
@@ -367,8 +381,12 @@ export function validateBackupSchema(obj) {
     if (!isBoundedString(ag.id, 128, false)) return fail(`معرف وكيل غير صالح: ${ak}`);
     if (!isBoundedString(ag.name, 200, false)) return fail(`اسم وكيل غير صالح: ${ak}`);
     if (!VALID_AGENT_ROLES.has(ag.role)) return fail(`دور وكيل غير صالح: ${ak}`);
-    if (!Array.isArray(ag.scopes) || ag.scopes.length > 50 || ag.scopes.some((s) => !isBoundedString(s, 64, false))) {
-      return fail(`نطاقات وكيل غير صالحة: ${ak}`);
+    if (
+      !Array.isArray(ag.scopes) ||
+      ag.scopes.length > 50 ||
+      ag.scopes.some((s) => !isBoundedString(s, 64, false) || !VALID_AGENT_SCOPES.has(s))
+    ) {
+      return fail(`نطاقات وكيل غير صالحة أو غير مسموح بها: ${ak}`);
     }
     if (typeof ag.keyHash !== 'string' || !HEX_64_RE.test(ag.keyHash)) {
       return fail(`بصمة مفتاح وكيل غير صالحة: ${ak}`);

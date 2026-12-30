@@ -17,6 +17,8 @@ import {
   buildDailyReport,
   evaluateInstantAlerts,
   getDueScheduledReport,
+  getDueScheduledReports,
+  buildScheduledReportSummary,
   ALLOWED_APPROVAL_ACTION_TYPES,
   canonicalizeApprovalContent,
 } from '../server/agentService.js';
@@ -856,4 +858,255 @@ test('11. Live HTTP server hardening: templates auth, no path leak in degraded h
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('12. Concurrent rate limit is enforced atomically (limit 2/min allows ONLY 2 of 6 concurrent sends)', async () => {
+  let metaCalls = 0;
+  const wa = createWhatsAppService({
+    dryRun: false,
+    rateLimitPerMinute: 2,
+    phoneNumberId: '123456',
+    accessToken: 'EAA_RATE_LIMIT_TEST_TOKEN_987654',
+    fetchImpl: async () => {
+      metaCalls += 1;
+      await new Promise((r) => setTimeout(r, 40));
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: `wamid.RL.${metaCalls}` }] }) };
+    },
+  });
+  wa.approveTemplate('owner_evening_report', 'ahmed');
+
+  const results = await Promise.all(
+    Array.from({ length: 6 }, (_, idx) =>
+      wa.sendMessage({
+        to: `20108013005${idx}`,
+        templateKey: 'owner_evening_report',
+        templateParams: ['2026-12-30', `report-${idx}`],
+        isOwnerReport: true,
+      })
+    )
+  );
+  assert.equal(metaCalls, 2);
+  assert.equal(results.filter((r) => r.ok).length, 2);
+  assert.equal(results.filter((r) => r.code === 'RATE_LIMITED').length, 4);
+});
+
+test('13. Oversized 6000-char inbound message is truncated cleanly and NEVER poisons persistent store saves', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-long-msg-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  try {
+    const store = createPersistentStore(stateFile, { throwOnCorrupt: false });
+    const wa = createWhatsAppService({ store, dryRun: true });
+    const longBody = 'أ'.repeat(6000);
+    const longName = 'ن'.repeat(350);
+
+    const summary = wa.ingestWebhook(
+      makeInboundWebhook({
+        id: 'wamid.LONG.1',
+        from: '201055512345',
+        name: longName,
+        text: longBody,
+        timestampSec: Math.floor(Date.now() / 1000),
+      })
+    );
+    assert.equal(summary.ingestedMessages, 1);
+    assert.equal(store.getLastSaveError(), null);
+    assert.equal(fs.existsSync(stateFile), true);
+
+    const conv = wa.getConversations()[0];
+    assert.ok(conv.contactName.length <= 200);
+    assert.ok(conv.messages[0].text.length <= 5000);
+    assert.match(conv.messages[0].text, /مقتطع/);
+
+    // Subsequent writes still persist cleanly across restarts
+    wa.recordConsent('201055512345', true, 'ahmed');
+    assert.equal(store.getLastSaveError(), null);
+    const restarted = createPersistentStore(stateFile, { throwOnCorrupt: false });
+    assert.equal(restarted.isDegraded(), false);
+    assert.equal(restarted.getState().whatsapp.conversations['201055512345'].optedIn, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('14. Evening first tick captures BOTH missed morning report and evening report; scheduled-tick rejects placeholder sends without ERP provider and sends real numbers in test dataset mode', async () => {
+  // 2026-12-30T21:45:00Z === 2026-12-30 23:45 Cairo time (past both morning 09:00 and evening 23:30)
+  const lateEvening = new Date('2026-12-30T21:45:00Z');
+  const schedule = { morningTime: '09:00', eveningTime: '23:30' };
+
+  const dueList = getDueScheduledReports(lateEvening, schedule, () => false);
+  assert.deepEqual(dueList, [
+    { reportType: 'morning', dateKey: '2026-12-29', dedupKey: 'morning:2026-12-29' },
+    { reportType: 'evening', dateKey: '2026-12-30', dedupKey: 'evening:2026-12-30' },
+  ]);
+
+  // Summary contains real computed metrics (not placeholders)
+  const sampleReport = buildDailyReport(
+    {
+      sales: [{ invoiceNo: 'INV-9', createdAt: '2026-12-30T10:00:00Z', status: 'completed', total: 1250, profit: 350 }],
+      purchases: [],
+      transactions: [{ refNo: 'P-1', type: 'purchase', direction: 'out', amount: 100, invoiceTotal: 400, createdAt: '2026-12-30T11:00:00Z' }],
+      customers: [{ id: 'c1', balance: 600 }],
+    },
+    { dateKey: '2026-12-30', reportType: 'evening', includeCostsProfit: true }
+  );
+  const summary = buildScheduledReportSummary(sampleReport);
+  assert.match(summary, /1250/);
+  assert.match(summary, /350/);
+  assert.match(summary, /400/);
+  assert.match(summary, /600/);
+
+  // Real HTTP test with ALLOW_TEST_CLOCK=true & ALLOW_TEST_DATASET=false -> refuses placeholder send (503)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-sched-no-erp-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const ownerKey = 'owner_sched_test_key_12345';
+  const port = 38700 + Math.floor(Math.random() * 200);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      WA_AGENT_STATE_FILE: stateFile,
+      OWNER_ADMIN_KEY: ownerKey,
+      WHATSAPP_DRY_RUN: 'true',
+      WHATSAPP_RECIPIENT_PHONE: '201080130059',
+      ALLOW_TEST_CLOCK: 'true',
+      ALLOW_TEST_DATASET: 'false',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    await waitForServer(baseUrl);
+    const res = await fetch(`${baseUrl}/api/reports/scheduled-tick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Owner-Admin-Key': ownerKey },
+      body: JSON.stringify({ nowIso: '2026-12-30T21:45:00Z' }),
+    });
+    assert.equal(res.status, 503);
+    const json = await res.json();
+    assert.equal(json.code, 'ERP_DATA_PROVIDER_NOT_CONFIGURED');
+    assert.equal(json.pendingReports.length, 2);
+  } finally {
+    child.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Real HTTP test with ALLOW_TEST_CLOCK=true & ALLOW_TEST_DATASET=true -> sends BOTH with real numbers
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-sched-real-'));
+  const stateFile2 = path.join(tmpDir2, 'state.json');
+  const port2 = 38900 + Math.floor(Math.random() * 200);
+  const baseUrl2 = `http://127.0.0.1:${port2}`;
+  const child2 = spawn(process.execPath, ['server.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port2),
+      WA_AGENT_STATE_FILE: stateFile2,
+      OWNER_ADMIN_KEY: ownerKey,
+      WHATSAPP_DRY_RUN: 'true',
+      WHATSAPP_RECIPIENT_PHONE: '201080130059',
+      ALLOW_TEST_CLOCK: 'true',
+      ALLOW_TEST_DATASET: 'true',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    await waitForServer(baseUrl2);
+    await fetch(`${baseUrl2}/api/whatsapp/templates/owner_morning_report/approve`, {
+      method: 'POST',
+      headers: { 'X-Owner-Admin-Key': ownerKey },
+    });
+    await fetch(`${baseUrl2}/api/whatsapp/templates/owner_evening_report/approve`, {
+      method: 'POST',
+      headers: { 'X-Owner-Admin-Key': ownerKey },
+    });
+    const res = await fetch(`${baseUrl2}/api/reports/scheduled-tick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Owner-Admin-Key': ownerKey },
+      body: JSON.stringify({
+        nowIso: '2026-12-30T21:45:00Z',
+        dataset: {
+          sales: [
+            { invoiceNo: 'INV-Y1', createdAt: '2026-12-29T10:00:00Z', status: 'completed', total: 500, profit: 150 },
+            { invoiceNo: 'INV-T1', createdAt: '2026-12-30T10:00:00Z', status: 'completed', total: 1250, profit: 350 },
+          ],
+          customers: [{ id: 'c1', balance: 700 }],
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.count, 2);
+    assert.equal(json.results[0].due.dedupKey, 'morning:2026-12-29');
+    assert.match(json.results[0].summary, /500/);
+    assert.equal(json.results[1].due.dedupKey, 'evening:2026-12-30');
+    assert.match(json.results[1].summary, /1250/);
+
+    // Repeat tick skips both
+    const repeat = await fetch(`${baseUrl2}/api/reports/scheduled-tick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Owner-Admin-Key': ownerKey },
+      body: JSON.stringify({ nowIso: '2026-12-30T21:45:00Z' }),
+    });
+    assert.equal((await repeat.json()).skipped, true);
+  } finally {
+    child2.kill('SIGTERM');
+    fs.rmSync(tmpDir2, { recursive: true, force: true });
+  }
+});
+
+test('15. Invalid decideApproval does NOT pollute pending approval metadata', () => {
+  const ag = createAgentService();
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['sales'] });
+  const req = ag.requestApproval(apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'SKU-5:10->20',
+  });
+  assert.equal(req.ok, true);
+
+  const bad = ag.decideApproval(req.approval.id, {
+    decision: 'maybe',
+    decidedBy: 'spoofed_owner',
+    note: 'bad note',
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, 'INVALID_DECISION');
+
+  const stored = ag.getApprovals().find((a) => a.id === req.approval.id);
+  assert.equal(stored.status, 'pending');
+  assert.equal(stored.decidedBy, '');
+  assert.equal(stored.decidedAt, '');
+  assert.equal(stored.decisionNote, '');
+});
+
+test('16. Backup validator rejects unknown agent scopes outside ALL_AGENT_SCOPES allowlist', () => {
+  const badScopeBackup = {
+    version: 1,
+    whatsapp: {
+      seenMessageIds: [],
+      conversations: {},
+      auditLog: [],
+      ownerFallbackReports: [],
+      sentReports: {},
+      sentAlerts: {},
+      ownerApprovedTemplates: {},
+    },
+    agent: {
+      agents: {
+        a1: {
+          id: 'a1',
+          name: 'وكيل',
+          role: 'read_only',
+          scopes: ['sales', 'root_admin'],
+          keyHash: 'b'.repeat(64),
+          active: true,
+          createdAt: '2026-12-30T00:00:00Z',
+        },
+      },
+      approvals: {},
+      auditLog: [],
+    },
+  };
+  assert.equal(validateBackupSchema(badScopeBackup).ok, false);
+});
+
 

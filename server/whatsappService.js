@@ -118,6 +118,16 @@ export function isWithin24HourWindow(lastInboundIso, nowMs = Date.now()) {
   return diff >= 0 && diff <= WINDOW_24H_MS;
 }
 
+export const MAX_MESSAGE_TEXT_LEN = 5000;
+const TRUNCATION_SUFFIX = '… [مقتطع]';
+
+function clampText(value, maxLen = MAX_MESSAGE_TEXT_LEN) {
+  const str = String(value ?? '');
+  if (str.length <= maxLen) return str;
+  if (maxLen <= TRUNCATION_SUFFIX.length) return str.slice(0, maxLen);
+  return str.slice(0, maxLen - TRUNCATION_SUFFIX.length) + TRUNCATION_SUFFIX;
+}
+
 /**
  * Parses a Meta WhatsApp Business Platform webhook payload into normalized messages & statuses.
  */
@@ -134,20 +144,23 @@ export function normalizeWebhookPayload(payload) {
       const contactNameByWa = new Map();
       for (const c of contacts) {
         if (c?.wa_id) {
-          contactNameByWa.set(String(c.wa_id), String(c?.profile?.name || c.wa_id));
+          contactNameByWa.set(
+            String(c.wa_id).slice(0, 40),
+            clampText(c?.profile?.name || c.wa_id, 200)
+          );
         }
       }
 
       if (Array.isArray(value.messages)) {
         for (const msg of value.messages) {
-          const from = String(msg?.from || '').trim();
-          const id = String(msg?.id || '').trim();
+          const from = String(msg?.from || '').trim().slice(0, 40);
+          const id = String(msg?.id || '').trim().slice(0, 256);
           if (!id || !from) continue;
           const tsSec = Number(msg?.timestamp);
           const timestampIso = Number.isFinite(tsSec)
             ? new Date(tsSec * 1000).toISOString()
             : new Date().toISOString();
-          const text =
+          const rawText =
             msg?.type === 'text'
               ? String(msg?.text?.body || '')
               : msg?.type === 'button'
@@ -162,9 +175,9 @@ export function normalizeWebhookPayload(payload) {
           messages.push({
             id,
             from,
-            contactName: contactNameByWa.get(from) || from,
-            type: String(msg?.type || 'unknown'),
-            text,
+            contactName: clampText(contactNameByWa.get(from) || from, 200),
+            type: String(msg?.type || 'unknown').slice(0, 40),
+            text: clampText(rawText, MAX_MESSAGE_TEXT_LEN),
             timestampIso,
           });
         }
@@ -172,18 +185,18 @@ export function normalizeWebhookPayload(payload) {
 
       if (Array.isArray(value.statuses)) {
         for (const st of value.statuses) {
-          const id = String(st?.id || '').trim();
-          const status = String(st?.status || '').trim();
+          const id = String(st?.id || '').trim().slice(0, 256);
+          const status = String(st?.status || '').trim().slice(0, 40);
           if (!id || !status) continue;
           const tsSec = Number(st?.timestamp);
           statuses.push({
             messageId: id,
             status,
-            recipientId: String(st?.recipient_id || ''),
+            recipientId: String(st?.recipient_id || '').slice(0, 40),
             timestampIso: Number.isFinite(tsSec)
               ? new Date(tsSec * 1000).toISOString()
               : new Date().toISOString(),
-            errorTitle: st?.errors?.[0]?.title ? String(st.errors[0].title) : '',
+            errorTitle: st?.errors?.[0]?.title ? clampText(st.errors[0].title, 300) : '',
           });
         }
       }
@@ -260,7 +273,7 @@ export function createWhatsAppService(options = {}) {
   };
 
   const flush = () => {
-    if (!store) return;
+    if (!store) return { ok: true };
     backing.seenMessageIds = Array.from(seenMessageIds);
     backing.conversations = conversations;
     backing.auditLog = auditLog;
@@ -268,17 +281,21 @@ export function createWhatsAppService(options = {}) {
     backing.sentReports = sentReports;
     backing.sentAlerts = sentAlerts;
     backing.ownerApprovedTemplates = ownerApprovedTemplates;
-    store.save();
+    const res = store.save();
+    if (!res.ok) {
+      console.error('[WA_STORE_SAVE_FAILED]', res.error);
+    }
+    return res;
   };
 
   const getOrCreateConv = (phone, contactName = '') => {
-    const key = normalizePhoneDigits(phone);
+    const key = normalizePhoneDigits(phone).slice(0, 40);
     let conv = conversations[key];
     if (!conv) {
       conv = {
         id: `conv_${key}`,
         phone: key,
-        contactName: contactName || key,
+        contactName: clampText(contactName || key, 200),
         status: 'open', // open | pending | handoff | closed
         assignedTo: '',
         linkedCustomerId: '',
@@ -296,17 +313,18 @@ export function createWhatsAppService(options = {}) {
       };
       conversations[key] = conv;
     } else if (contactName && conv.contactName === conv.phone) {
-      conv.contactName = contactName;
+      conv.contactName = clampText(contactName, 200);
     }
     return conv;
   };
 
   const logAudit = (entry) => {
+    const cleanDetail = redactSecrets(entry.detail || '', extraSecrets);
     auditLog.push({
       id: `wa_audit_${auditLog.length + 1}`,
       at: new Date(nowFn()).toISOString(),
       ...entry,
-      detail: redactSecrets(entry.detail || '', extraSecrets),
+      detail: clampText(cleanDetail, 2000),
     });
   };
 
@@ -554,6 +572,11 @@ export function createWhatsAppService(options = {}) {
 
     if (reportDedupKey) inFlightReportKeys.add(reportDedupKey);
     if (!preApproved && approvalId) inFlightApprovalIds.add(approvalId);
+    // Reserve rate-limit slot synchronously BEFORE any await so concurrent sends cannot bypass maxPerMinute
+    sendTimestamps.push(nowMs);
+    const safeFallbackParams = Array.isArray(templateParams)
+      ? templateParams.slice(0, 50).map((p) => clampText(String(p ?? ''), 1000))
+      : [];
     try {
       if (simulateFailure) {
         const failId = `wa_fail_${nowMs}`;
@@ -561,8 +584,8 @@ export function createWhatsAppService(options = {}) {
           ownerFallbackReports.push({
             id: failId,
             at: new Date(nowMs).toISOString(),
-            templateKey,
-            params: templateParams,
+            templateKey: String(templateKey || '').slice(0, 128),
+            params: safeFallbackParams,
             reason: 'simulated_send_failure',
           });
         }
@@ -623,9 +646,9 @@ export function createWhatsAppService(options = {}) {
               ownerFallbackReports.push({
                 id: `wa_fail_${nowMs}`,
                 at: new Date(nowMs).toISOString(),
-                templateKey,
-                params: templateParams,
-                reason: `${errCode}: ${errMsg}`,
+                templateKey: String(templateKey || '').slice(0, 128),
+                params: safeFallbackParams,
+                reason: clampText(`${errCode}: ${errMsg}`, 500),
               });
             }
             logAudit({ action: 'send_failed_meta', phone, actor, detail: `${errCode}: ${errMsg}` });
@@ -644,9 +667,9 @@ export function createWhatsAppService(options = {}) {
             ownerFallbackReports.push({
               id: `wa_fail_${nowMs}`,
               at: new Date(nowMs).toISOString(),
-              templateKey,
-              params: templateParams,
-              reason: `NETWORK_ERROR: ${errMsg}`,
+              templateKey: String(templateKey || '').slice(0, 128),
+              params: safeFallbackParams,
+              reason: clampText(`NETWORK_ERROR: ${errMsg}`, 500),
             });
           }
           logAudit({ action: 'send_failed_network', phone, actor, detail: errMsg });
@@ -658,7 +681,6 @@ export function createWhatsAppService(options = {}) {
       const msgId = dryRun
         ? `wamid.dryrun.${nowMs}.${Math.random().toString(36).slice(2, 8)}`
         : remoteMessageId;
-      sendTimestamps.push(nowMs);
       conv.lastOutboundAt = new Date(nowMs).toISOString();
       conv.needsReply = false;
       conv.messages.push({
@@ -666,7 +688,10 @@ export function createWhatsAppService(options = {}) {
         direction: 'out',
         type: templateMeta ? 'template' : 'text',
         templateName: templateMeta?.name || '',
-        text: templateMeta ? `[TEMPLATE:${templateMeta.name}] ${templateParams.join(' | ')}` : String(text),
+        text: clampText(
+          templateMeta ? `[TEMPLATE:${templateMeta.name}] ${templateParams.join(' | ')}` : String(text),
+          MAX_MESSAGE_TEXT_LEN
+        ),
         status: dryRun ? 'simulated' : 'sent',
         dryRun,
         at: conv.lastOutboundAt,
