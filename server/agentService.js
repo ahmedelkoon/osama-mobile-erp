@@ -176,6 +176,9 @@ export function buildScheduledReportSummary(report) {
   if (report?.sales && Object.prototype.hasOwnProperty.call(report.sales, 'profit')) {
     parts.splice(2, 0, `صافي ربح: ${report.sales.profit} ج.م`);
   }
+  if (Array.isArray(report?.dataWarnings) && report.dataWarnings.length > 0) {
+    parts.push(`⚠️ تحذير نقص بيانات: ${report.dataWarnings.join('؛ ')}`);
+  }
   const text = parts.join(' | ');
   return text.length > 950 ? `${text.slice(0, 940)}…` : text;
 }
@@ -984,7 +987,20 @@ export function createAgentService(options = {}) {
     const res = typeof executor === 'function' ? executor(record) : { ok: true };
     record.executionResult = (res?.ok === false ? String(res.error || 'failed') : 'ok').slice(0, 500);
     recordAudit({ agentId: auth.agent.id, action: 'write_executed_approved', detail: approvalId });
-    flush();
+    const finalSave = flush();
+    if (!finalSave || finalSave.ok !== true) {
+      console.error('[AGENT_FINAL_SAVE_FAILED]', finalSave?.error || 'unknown');
+      return {
+        ok: false,
+        status: 503,
+        code: 'EXECUTED_SAVE_FAILED',
+        executed: true,
+        persisted: false,
+        retryable: false,
+        result: res,
+        error: 'تم تنفيذ الإجراء بالفعل، لكن فشل حفظ نتيجته وتدقيقه — لا تُعد التنفيذ؛ استهلاك الموافقة محفوظ مسبقاً.',
+      };
+    }
     return { ok: true, result: res };
   };
 
@@ -1063,7 +1079,7 @@ export function createAgentService(options = {}) {
 
     const execOut = typeof executor === 'function' ? await executor(reservedRecord) : { ok: true };
     const resultStr = (execOut?.ok === false ? String(execOut.error || 'failed') : 'ok').slice(0, 500);
-    await store.runAtomic((working) => {
+    const finalRes = await store.runAtomic((working) => {
       const ag = working.agent;
       if (ag.approvals?.[approvalId]) {
         ag.approvals[approvalId].executionResult = resultStr;
@@ -1078,6 +1094,19 @@ export function createAgentService(options = {}) {
       });
       return { ok: true };
     });
+    if (!finalRes || finalRes.ok !== true) {
+      console.error('[AGENT_FINAL_SAVE_FAILED]', finalRes?.error || 'unknown');
+      return {
+        ok: false,
+        status: 503,
+        code: 'EXECUTED_SAVE_FAILED',
+        executed: true,
+        persisted: false,
+        retryable: false,
+        result: execOut,
+        error: 'تم تنفيذ الإجراء بالفعل، لكن فشل حفظ نتيجته وتدقيقه — لا تُعد التنفيذ؛ استهلاك الموافقة محفوظ مسبقاً.',
+      };
+    }
     reload();
     return { ok: true, result: execOut };
   };

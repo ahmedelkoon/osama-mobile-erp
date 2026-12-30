@@ -1987,6 +1987,239 @@ test('26. Read-only ERP provider paginates past pageSize (2000) without silently
   assert.match(warnedReport.dataWarnings[0], /sales/);
 });
 
+test('27. Multi-instance revocation: instance A revokes consent/template -> stale instance B is BLOCKED inside runAtomic (0 Meta sends)', async () => {
+  let remoteDoc = null;
+  let ver = 0;
+  const mockFetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'GET' && !url.includes(':commit')) {
+      if (!remoteDoc) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => remoteDoc };
+    }
+    if (method === 'POST' && url.includes(':commit')) {
+      const { writes } = JSON.parse(init.body);
+      const w = writes[0];
+      if (w.currentDocument?.updateTime && (!remoteDoc || remoteDoc.updateTime !== w.currentDocument.updateTime)) {
+        return { ok: false, status: 409, json: async () => ({}) };
+      }
+      ver += 1;
+      const ut = `2026-12-30T17:00:${String(ver).padStart(2, '0')}.000Z`;
+      remoteDoc = { name: w.update.name, updateTime: ut, fields: w.update.fields };
+      return { ok: true, status: 200, json: async () => ({ writeResults: [{ updateTime: ut }] }) };
+    }
+    return { ok: false, status: 400, json: async () => ({}) };
+  };
+
+  const storeA = createFirestoreStore({ projectId: 'p', databaseId: 'd', tokenProvider: async () => 't', fetchImpl: mockFetch });
+  const storeB = createFirestoreStore({ projectId: 'p', databaseId: 'd', tokenProvider: async () => 't', fetchImpl: mockFetch });
+  await storeA.load();
+  const waA = createWhatsAppService({ store: storeA, dryRun: false, phoneNumberId: '1', accessToken: 'EAA_REV_TEST_1', fetchImpl: async () => { throw new Error('Should NEVER call Meta!'); } });
+
+  // Seed consent + template approval, load into stale instance B
+  assert.equal((await waA.approveTemplateAsync('repair_ready', 'owner')).ok, true);
+  assert.equal((await waA.updateConversationMetaAsync('201055512345', { optedIn: true, consentProof: 'test' }, 'owner')).ok, true);
+  await storeB.load();
+  const waB = createWhatsAppService({ store: storeB, dryRun: false, phoneNumberId: '1', accessToken: 'EAA_REV_TEST_2', fetchImpl: async () => { throw new Error('Should NEVER call Meta!'); } });
+  waB.reload();
+
+  // Case 1: Instance A revokes customer consent -> stale instance B MUST be blocked!
+  assert.equal((await waA.updateConversationMetaAsync('201055512345', { optedIn: false }, 'owner')).ok, true);
+  const blockedConsent = await waB.sendMessage({
+    to: '201055512345',
+    templateKey: 'repair_ready',
+    templateParams: ['R-1', 'iPhone'],
+  });
+  assert.equal(blockedConsent.ok, false);
+  assert.equal(blockedConsent.code, 'OPTED_OUT');
+
+  // Restore consent, revoke template approval on instance A -> stale instance B MUST be blocked!
+  assert.equal((await waA.updateConversationMetaAsync('201055512345', { optedIn: true, consentProof: 're-opted' }, 'owner')).ok, true);
+  assert.equal((await waA.revokeTemplateApprovalAsync('repair_ready', 'owner')).ok, true);
+  const blockedTpl = await waB.sendMessage({
+    to: '201055512345',
+    templateKey: 'repair_ready',
+    templateParams: ['R-1', 'iPhone'],
+  });
+  assert.equal(blockedTpl.ok, false);
+  assert.equal(blockedTpl.code, 'APPROVAL_REQUIRED');
+});
+
+test('28. Final commit failure AFTER dispatch/execution returns explicit degraded failure (never ok:true) and prevents replay', async () => {
+  let remoteDoc = null;
+  let ver = 0;
+  let commitCount = 0;
+  let failOnCommitNum = -1;
+
+  const mockFetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'GET' && !url.includes(':commit')) {
+      if (!remoteDoc) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => remoteDoc };
+    }
+    if (method === 'POST' && url.includes(':commit')) {
+      commitCount += 1;
+      if (commitCount === failOnCommitNum) {
+        return { ok: false, status: 503, json: async () => ({ error: { message: 'final commit failed' } }) };
+      }
+      const { writes } = JSON.parse(init.body);
+      const w = writes[0];
+      ver += 1;
+      const ut = `2026-12-30T17:10:${String(ver).padStart(2, '0')}.000Z`;
+      remoteDoc = { name: w.update.name, updateTime: ut, fields: w.update.fields };
+      return { ok: true, status: 200, json: async () => ({ writeResults: [{ updateTime: ut }] }) };
+    }
+    return { ok: false, status: 400, json: async () => ({}) };
+  };
+
+  // Part A: WhatsApp send final commit fails
+  const storeWA = createFirestoreStore({ projectId: 'p', databaseId: 'd', tokenProvider: async () => 't', fetchImpl: mockFetch });
+  await storeWA.load();
+  let metaCalls = 0;
+  const wa = createWhatsAppService({
+    store: storeWA,
+    dryRun: false,
+    phoneNumberId: '1',
+    accessToken: 'EAA_FINAL_FAIL_TEST',
+    fetchImpl: async () => {
+      metaCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.FINALFAIL.1' }] }) };
+    },
+  });
+  await wa.approveTemplateAsync('owner_evening_report', 'owner'); // commit #1
+  failOnCommitNum = commitCount + 2; // let reservation (#2) succeed, fail final commit (#3)
+
+  const sendRes = await wa.sendMessage({
+    to: '201080130059',
+    templateKey: 'owner_evening_report',
+    templateParams: ['2026-12-30', 'summary'],
+    isOwnerReport: true,
+    reportDedupKey: 'evening:2026-12-30',
+  });
+  assert.equal(sendRes.ok, false);
+  assert.equal(sendRes.code, 'DISPATCHED_SAVE_FAILED');
+  assert.equal(sendRes.dispatched, true);
+  assert.equal(sendRes.persisted, false);
+  assert.equal(sendRes.retryable, false);
+  assert.equal(metaCalls, 1);
+
+  // Even after recovery, reservation prevents duplicate send!
+  failOnCommitNum = -1;
+  await storeWA.save();
+  const retry = await wa.sendMessage({
+    to: '201080130059',
+    templateKey: 'owner_evening_report',
+    templateParams: ['2026-12-30', 'summary'],
+    isOwnerReport: true,
+    reportDedupKey: 'evening:2026-12-30',
+  });
+  assert.equal(retry.ok, false);
+  assert.equal(retry.code, 'ALREADY_SENT');
+  assert.equal(metaCalls, 1);
+
+  // Part B: executeWithApprovalAsync final commit fails
+  const ag = createAgentService({ store: storeWA });
+  const reg = await ag.registerAgentAsync({ name: 'وكيل', scopes: ['sales'] });
+  const apr = await ag.requestApprovalAsync(reg.apiKey, { actionType: 'update_price', contentToApprove: 'P1:10->12' });
+  await ag.decideApprovalAsync(apr.approval.id, { decision: 'approve', decidedBy: 'owner' });
+
+  let execCount = 0;
+  failOnCommitNum = commitCount + 2; // let pre-exec reservation succeed, fail final audit commit
+  const execRes = await ag.executeWithApprovalAsync(
+    reg.apiKey,
+    apr.approval.id,
+    () => {
+      execCount += 1;
+      return { ok: true };
+    },
+    { actionType: 'update_price', content: 'P1:10->12' }
+  );
+  assert.equal(execRes.ok, false);
+  assert.equal(execRes.code, 'EXECUTED_SAVE_FAILED');
+  assert.equal(execRes.executed, true);
+  assert.equal(execRes.persisted, false);
+  assert.equal(execRes.retryable, false);
+  assert.equal(execCount, 1);
+
+  // Replay stays blocked after recovery!
+  failOnCommitNum = -1;
+  await storeWA.save();
+  const execRetry = await ag.executeWithApprovalAsync(
+    reg.apiKey,
+    apr.approval.id,
+    () => {
+      execCount += 1;
+      return { ok: true };
+    },
+    { actionType: 'update_price', content: 'P1:10->12' }
+  );
+  assert.equal(execRetry.ok, false);
+  assert.equal(execRetry.code, 'APPROVAL_REQUIRED');
+  assert.equal(execCount, 1);
+});
+
+test('29. buildScheduledReportSummary includes explicit truncation warning directly in WhatsApp message text', () => {
+  const report = buildDailyReport(
+    {
+      sales: [{ invoiceNo: 'INV-1', createdAt: '2026-12-30T10:00:00Z', status: 'completed', total: 500 }],
+      _meta: { truncated: true, truncatedCollections: ['sales', 'customers'] },
+    },
+    { dateKey: '2026-12-30', reportType: 'evening' }
+  );
+  const summary = buildScheduledReportSummary(report);
+  assert.match(summary, /تحذير نقص بيانات/);
+  assert.match(summary, /sales/);
+  assert.ok(summary.length <= 950);
+});
+
+test('30. Fresh cloud store instance computes state byte size on load() and shows warning:true above 700KB before any write', async () => {
+  let remoteDoc = null;
+  const mockFetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'GET' && !url.includes(':commit')) {
+      if (!remoteDoc) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => remoteDoc };
+    }
+    if (method === 'POST' && url.includes(':commit')) {
+      const { writes } = JSON.parse(init.body);
+      const w = writes[0];
+      remoteDoc = { name: w.update.name, updateTime: '2026-12-30T17:20:00.000Z', fields: w.update.fields };
+      return { ok: true, status: 200, json: async () => ({ writeResults: [{ updateTime: remoteDoc.updateTime }] }) };
+    }
+    return { ok: false, status: 400, json: async () => ({}) };
+  };
+
+  const writer = createFirestoreStore({ projectId: 'p', databaseId: 'd', tokenProvider: async () => 't', fetchImpl: mockFetch });
+  await writer.load();
+  for (let i = 0; i < 150; i += 1) {
+    writer.getState().whatsapp.conversations[`20100000${String(i).padStart(4, '0')}`] = {
+      id: `c_${i}`,
+      phone: `20100000${String(i).padStart(4, '0')}`,
+      contactName: 'عميل',
+      status: 'open',
+      assignedTo: '',
+      linkedCustomerId: '',
+      optedIn: false,
+      optedOut: false,
+      needsReply: false,
+      urgent: false,
+      matchedUrgentKeywords: [],
+      messages: [
+        { id: `m_${i}`, direction: 'in', type: 'text', text: 'س'.repeat(2500), status: 'received', at: '2026-12-30T10:00:00Z' },
+      ],
+    };
+  }
+  assert.equal((await writer.save()).ok, true);
+  assert.equal(writer.getSizeInfo().warning, true);
+
+  // Brand-new reader instance (zero writes!) MUST immediately show bytes >= 700KB & warning:true
+  const reader = createFirestoreStore({ projectId: 'p', databaseId: 'd', tokenProvider: async () => 't', fetchImpl: mockFetch });
+  await reader.load();
+  const info = reader.getSizeInfo();
+  assert.ok(info.bytes >= 700_000, `Expected >= 700000 bytes on load, got ${info.bytes}`);
+  assert.equal(info.warning, true);
+});
+
+
 
 
 

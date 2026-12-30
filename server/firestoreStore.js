@@ -66,12 +66,14 @@ export function createFirestoreStore(options = {}) {
 
   const parseRawDoc = (doc) => {
     if (!doc || !doc.fields?.stateJson) {
-      return { state: DEFAULT_STATE(), updateTime: doc?.updateTime || null };
+      return { state: DEFAULT_STATE(), updateTime: doc?.updateTime || null, bytes: 0 };
     }
     const rawJson = decodeFirestoreValue(doc.fields.stateJson);
+    const rawStr = typeof rawJson === 'string' ? rawJson : JSON.stringify(rawJson);
     const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
     const valid = validateBackupSchema(parsed);
     if (!valid.ok) throw new Error(valid.error);
+    const bytes = Buffer.byteLength(rawStr, 'utf8');
     return {
       state: {
         version: 1,
@@ -79,6 +81,7 @@ export function createFirestoreStore(options = {}) {
         agent: { ...DEFAULT_STATE().agent, ...parsed.agent },
       },
       updateTime: doc.updateTime || null,
+      bytes,
     };
   };
 
@@ -133,14 +136,14 @@ export function createFirestoreStore(options = {}) {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (resp.status === 404) {
-      return { exists: false, state: DEFAULT_STATE(), updateTime: null };
+      return { exists: false, state: DEFAULT_STATE(), updateTime: null, bytes: 0 };
     }
     if (!resp.ok) {
       throw new Error(`Cloud store read failed (HTTP ${resp.status})`);
     }
     const doc = await resp.json();
     const parsed = parseRawDoc(doc);
-    return { exists: true, state: parsed.state, updateTime: parsed.updateTime };
+    return { exists: true, state: parsed.state, updateTime: parsed.updateTime, bytes: parsed.bytes };
   };
 
   const load = async () => {
@@ -149,6 +152,10 @@ export function createFirestoreStore(options = {}) {
       const remote = await readRemote(token);
       state = remote.state;
       lastUpdateTime = remote.updateTime;
+      lastStateBytes = Number(remote.bytes) || 0;
+      if (lastStateBytes >= WARN_CLOUD_STATE_BYTES) {
+        console.warn(`[CLOUD_STATE_SIZE_WARNING] bytes=${lastStateBytes} warnAt=${WARN_CLOUD_STATE_BYTES} maxBytes=${MAX_CLOUD_STATE_BYTES}`);
+      }
       loadError = null;
       return state;
     } catch (err) {

@@ -620,7 +620,8 @@ export function createWhatsAppService(options = {}) {
     };
 
     try {
-      // Write-ahead atomic reservation BEFORE calling Meta so crashes/restarts/multi-instance races NEVER duplicate sends
+      // Write-ahead atomic reservation BEFORE calling Meta so crashes/restarts/multi-instance races NEVER duplicate sends.
+      // Re-verify ALL dynamic policy gates (consent, STOP, 24h window, template approval, owner approval) from FRESH remote state!
       if (store && typeof store.runAtomic === 'function') {
         const atomicRes = await store.runAtomic((working) => {
           const wa = working.whatsapp;
@@ -631,14 +632,27 @@ export function createWhatsAppService(options = {}) {
           if (reportDedupKey && wa.sentReports?.[reportDedupKey]) {
             return { abort: true, ok: false, code: 'ALREADY_SENT', error: 'تم إرسال هذا التقرير مسبقاً أو يجري إرساله الآن.' };
           }
-          if (!preApproved && approvalId) {
-            const apr = ag.approvals?.[approvalId];
-            if (!apr || apr.status !== 'approved' || apr.consumedAt) {
-              return { abort: true, ok: false, code: 'APPROVAL_REQUIRED', error: 'تم استهلاك هذه الموافقة مسبقاً.' };
+          const remoteConv = wa.conversations?.[phone] || null;
+          if (!isOwnerReport && remoteConv?.optedOut) {
+            return { abort: true, ok: false, code: 'OPTED_OUT', error: 'العميل أوقف استقبال رسائل واتساب (STOP / Opt-out).' };
+          }
+          if (!isOwnerReport && templateMeta && !remoteConv?.optedIn) {
+            return { abort: true, ok: false, code: 'CONSENT_REQUIRED', error: 'تم سحب موافقة العميل أو لم تُسجّل بعد.' };
+          }
+          if (!templateMeta && !isWithin24HourWindow(remoteConv?.lastInboundAt, nowMs)) {
+            return { abort: true, ok: false, code: 'OUTSIDE_24H_WINDOW', error: 'خارج نافذة 24 ساعة: يجب استخدام قالب معتمد من Meta.' };
+          }
+          const remotePreApproved = Boolean(templateKey && wa.ownerApprovedTemplates?.[templateKey]?.approved === true);
+          let usedRemoteApproval = false;
+          if (!remotePreApproved) {
+            const apr = approvalId ? ag.approvals?.[approvalId] : null;
+            if (!apr || apr.status !== 'approved' || !apr.decidedBy || apr.consumedAt) {
+              return { abort: true, ok: false, code: 'APPROVAL_REQUIRED', error: 'تم سحب اعتماد القالب أو استهلاك الموافقة مسبقاً.' };
             }
             apr.status = 'executed';
             apr.consumedAt = new Date(nowMs).toISOString();
             apr.executionResult = 'reserved';
+            usedRemoteApproval = true;
           }
           if (wa.sendTimestamps.length >= maxPerMinute) {
             return { abort: true, ok: false, code: 'RATE_LIMITED', error: 'تم تجاوز الحد الأقصى للإرسال في الدقيقة' };
@@ -653,20 +667,28 @@ export function createWhatsAppService(options = {}) {
               status: 'reserved',
             };
           }
-          return { ok: true };
+          return { ok: true, usedRemoteApproval };
         });
         if (!atomicRes.ok) {
           sendTimestamps = prevTimestamps;
+          const status =
+            atomicRes.code === 'ALREADY_SENT' || atomicRes.code === 'APPROVAL_REQUIRED'
+              ? 409
+              : atomicRes.code === 'RATE_LIMITED'
+              ? 429
+              : atomicRes.code === 'OPTED_OUT' || atomicRes.code === 'CONSENT_REQUIRED' || atomicRes.code === 'OUTSIDE_24H_WINDOW'
+              ? 403
+              : 503;
           return {
             ok: false,
-            status: atomicRes.code === 'ALREADY_SENT' || atomicRes.code === 'APPROVAL_REQUIRED' ? 409 : atomicRes.code === 'RATE_LIMITED' ? 429 : 503,
+            status,
             code: atomicRes.code || 'SAVE_FAILED',
             retryable: Boolean(atomicRes.retryable),
             error: atomicRes.error || 'تعذر حجز الإرسال ذرياً على التخزين السحابي.',
           };
         }
         reload();
-        reservedApproval = Boolean(!preApproved && approvalId);
+        reservedApproval = Boolean(atomicRes.usedRemoteApproval);
       } else {
         if (reportDedupKey) {
           sentReports[reportDedupKey] = {
@@ -858,7 +880,7 @@ export function createWhatsAppService(options = {}) {
       };
 
       if (store && typeof store.runAtomic === 'function') {
-        await store.runAtomic((working) => {
+        const finalRes = await store.runAtomic((working) => {
           const wa = working.whatsapp;
           const ag = working.agent;
           if (!wa.conversations[phone]) {
@@ -904,6 +926,20 @@ export function createWhatsAppService(options = {}) {
           });
           return { ok: true };
         });
+        if (!finalRes || finalRes.ok !== true) {
+          console.error('[WA_FINAL_SAVE_FAILED]', finalRes?.error || 'unknown');
+          return {
+            ok: false,
+            status: 503,
+            code: 'DISPATCHED_SAVE_FAILED',
+            dispatched: true,
+            persisted: false,
+            retryable: false,
+            id: msgId,
+            dryRun,
+            error: 'تم إرسال الرسالة بالفعل، لكن فشل حفظ النتيجة النهائية والتدقيق — لا تُعد الإرسال؛ الحجز المسبق يمنع التكرار.',
+          };
+        }
         reload();
       } else {
         conv.lastOutboundAt = outAt;
@@ -926,7 +962,21 @@ export function createWhatsAppService(options = {}) {
           messageId: msgId,
           detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
         });
-        flush();
+        const finalSave = flush();
+        if (!finalSave || finalSave.ok !== true) {
+          console.error('[WA_FINAL_SAVE_FAILED]', finalSave?.error || 'unknown');
+          return {
+            ok: false,
+            status: 503,
+            code: 'DISPATCHED_SAVE_FAILED',
+            dispatched: true,
+            persisted: false,
+            retryable: false,
+            id: msgId,
+            dryRun,
+            error: 'تم إرسال الرسالة بالفعل، لكن فشل حفظ النتيجة النهائية والتدقيق — لا تُعد الإرسال؛ الحجز المسبق يمنع التكرار.',
+          };
+        }
       }
 
       return { ok: true, id: msgId, dryRun, status: dryRun ? 'simulated' : 'sent', mode: templateMeta ? 'template' : 'free_text' };
