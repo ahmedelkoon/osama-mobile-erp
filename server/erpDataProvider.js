@@ -316,10 +316,20 @@ export function createFirestoreErpDataProvider(options = {}) {
     };
   };
 
+  const READABLE_ENTITY_COLLECTIONS = new Set(['products', 'customers', 'repairs', 'appUsers', 'sales', 'transactions']);
+  const getEntity = async (collectionName, docId) => {
+    if (!READABLE_ENTITY_COLLECTIONS.has(String(collectionName || ''))) return null;
+    const cleanId = String(docId || '').trim();
+    if (!cleanId || !isConfigured()) return null;
+    return getDocument(collectionName, cleanId);
+  };
+
   return {
     isConfigured,
+    getOwnerId: () => ownerId,
     getProjectInfo: () => ({ projectId, databaseId, hasOwnerId: Boolean(ownerId) }),
     fetchDataset,
     getAppUserRole,
+    getEntity,
   };
 }

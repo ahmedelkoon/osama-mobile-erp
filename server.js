@@ -57,6 +57,10 @@ const erpDataProvider = createFirestoreErpDataProvider();
 const agentService = createAgentService({
   store: persistentStore,
   rateLimitPerMinute: Number(process.env.AGENT_RATE_LIMIT_PER_MIN) || 60,
+  workspaceOwnerId: erpDataProvider.getOwnerId(),
+  referenceResolver: erpDataProvider.isConfigured()
+    ? (collection, id) => erpDataProvider.getEntity(collection, id)
+    : null,
 });
 const whatsappService = createWhatsAppService({
   store: persistentStore,

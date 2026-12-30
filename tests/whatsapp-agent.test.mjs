@@ -288,7 +288,6 @@ test('4. Strict approval binding rejects missing phone/template/content at creat
     targetPhone: '201055512345',
     templateKey: 'invoice_followup',
     contentToApprove: 'INV-1',
-    previewText: 'متابعة فاتورة INV-1',
   });
   assert.equal(req.ok, true);
   ag.decideApproval(req.approval.id, { decision: 'approve', decidedBy: 'ahmed' });

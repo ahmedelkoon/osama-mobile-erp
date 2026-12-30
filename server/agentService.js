@@ -652,6 +652,8 @@ export function createAgentService(options = {}) {
   const rateLimitPerMinute =
     Number(options.rateLimitPerMinute) > 0 ? Number(options.rateLimitPerMinute) : 60;
   const store = options.store || null;
+  const referenceResolver = typeof options.referenceResolver === 'function' ? options.referenceResolver : null;
+  const workspaceOwnerId = String(options.workspaceOwnerId || '').trim();
 
   let backing = store
     ? store.getState().agent
@@ -1002,6 +1004,30 @@ export function createAgentService(options = {}) {
       };
     }
 
+    // Reject free-form display objects (payload.impact is never accepted verbatim from agent!)
+    if (payload.impact !== undefined) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED',
+        error: 'كائن العرض الحر (impact) غير مسموح به — يُولّد ملخص الأثر خادمياً من البيانات الموثقة فقط.',
+      };
+    }
+    if (actionType !== 'update_price' && (payload.beforeValues !== undefined || payload.afterValues !== undefined)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED',
+        error: 'حقول العرض الحرة (beforeValues/afterValues) غير مسموح بها لهذا النوع من العمليات.',
+      };
+    }
+
+    // Helper: generate server-canonical previewText and impactSummary for any actionType
+    let serverPreview = '';
+    let serverImpact = '';
+    let canonicalBefore = null;
+    let canonicalAfter = null;
+
     // Deep nested validation per action type (reject extra fields & costPrice anywhere nested!)
     if (actionType === 'update_price') {
       if ('costPrice' in actionPayload || 'cost' in actionPayload) {
@@ -1011,6 +1037,9 @@ export function createAgentService(options = {}) {
         if (!Array.isArray(actionPayload.items) || actionPayload.items.length === 0 || actionPayload.items.length > 100) {
           return { ok: false, status: 400, code: 'INVALID_PRICE_ITEMS', error: 'قائمة الأصناف لتعديل السعر غير صالحة.' };
         }
+        const batchBefore = {};
+        const batchAfter = {};
+        const summaryParts = [];
         for (const it of actionPayload.items) {
           if (!it || typeof it !== 'object' || Array.isArray(it)) {
             return { ok: false, status: 400, code: 'INVALID_PRICE_ITEMS', error: 'عنصر تعديل السعر غير صالح.' };
@@ -1022,19 +1051,96 @@ export function createAgentService(options = {}) {
           if (extraItemKeys.length > 0) {
             return { ok: false, status: 400, code: 'EXTRA_FIELDS_NOT_ALLOWED', error: `حقول زائدة غير مسموحة داخل عنصر السعر: ${extraItemKeys.join(', ')}` };
           }
+          const itemKey = String(it.productId || it.sku || '').trim();
+          if (!itemKey) {
+            return { ok: false, status: 400, code: 'INVALID_PRICE_ITEMS', error: 'كل عنصر في تعديل السعر يتطلب productId أو sku.' };
+          }
           if (!Number.isFinite(Number(it.newPrice)) || Number(it.newPrice) <= 0) {
             return { ok: false, status: 400, code: 'INVALID_SELLING_PRICE', error: 'سعر البيع الجديد يجب أن يكون أكبر من صفر.' };
           }
+          if (it.oldPrice !== undefined && (!Number.isFinite(Number(it.oldPrice)) || Number(it.oldPrice) < 0)) {
+            return { ok: false, status: 400, code: 'INVALID_SELLING_PRICE', error: 'السعر السابق في عنصر التعديل غير صالح.' };
+          }
+          if (it.oldPrice !== undefined) batchBefore[itemKey] = Number(it.oldPrice);
+          batchAfter[itemKey] = Number(it.newPrice);
+          summaryParts.push(`${itemKey}:${it.oldPrice !== undefined ? Number(it.oldPrice) : '?'}→${Number(it.newPrice)}`);
         }
-      } else if (actionPayload.newPrice !== undefined && (!Number.isFinite(Number(actionPayload.newPrice)) || Number(actionPayload.newPrice) <= 0)) {
-        return { ok: false, status: 400, code: 'INVALID_SELLING_PRICE', error: 'سعر البيع الجديد يجب أن يكون أكبر من صفر.' };
-      }
-      // Display vs payload consistency check (prevents misleading owner!)
-      if (payload.beforeValues?.retailPrice !== undefined && actionPayload.oldPrice !== undefined && Number(payload.beforeValues.retailPrice) !== Number(actionPayload.oldPrice)) {
-        return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'السعر المعروض قبل التعديل لا يطابق قيمة payload.oldPrice.' };
-      }
-      if (payload.afterValues?.retailPrice !== undefined && actionPayload.newPrice !== undefined && Number(payload.afterValues.retailPrice) !== Number(actionPayload.newPrice)) {
-        return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'السعر المعروض بعد التعديل لا يطابق قيمة payload.newPrice.' };
+        // Validate optional beforeValues / afterValues strictly match batch items (zero extra keys!)
+        if (payload.beforeValues !== undefined && payload.beforeValues !== null) {
+          if (typeof payload.beforeValues !== 'object' || Array.isArray(payload.beforeValues)) {
+            return { ok: false, status: 400, code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED', error: 'قيمة beforeValues غير صالحة.' };
+          }
+          const allowedBKeys = new Set(Object.keys(batchBefore));
+          const extraB = findUnknownKeys(payload.beforeValues, allowedBKeys);
+          if (extraB.length > 0) {
+            return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: `مفاتيح غير مطابقة في beforeValues: ${extraB.join(', ')}` };
+          }
+          for (const [k, v] of Object.entries(batchBefore)) {
+            if (payload.beforeValues[k] !== undefined && Number(payload.beforeValues[k]) !== v) {
+              return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: `قيمة beforeValues.${k} لا تطابق payload.` };
+            }
+          }
+        }
+        if (payload.afterValues !== undefined && payload.afterValues !== null) {
+          if (typeof payload.afterValues !== 'object' || Array.isArray(payload.afterValues)) {
+            return { ok: false, status: 400, code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED', error: 'قيمة afterValues غير صالحة.' };
+          }
+          const allowedAKeys = new Set(Object.keys(batchAfter));
+          const extraA = findUnknownKeys(payload.afterValues, allowedAKeys);
+          if (extraA.length > 0) {
+            return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: `مفاتيح غير مطابقة في afterValues: ${extraA.join(', ')}` };
+          }
+          for (const [k, v] of Object.entries(batchAfter)) {
+            if (payload.afterValues[k] !== undefined && Number(payload.afterValues[k]) !== v) {
+              return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: `قيمة afterValues.${k} لا تطابق payload.` };
+            }
+          }
+        }
+        canonicalBefore = Object.keys(batchBefore).length > 0 ? batchBefore : null;
+        canonicalAfter = batchAfter;
+        serverPreview = `تعديل سعر البيع (${actionPayload.items.length} صنف): ${summaryParts.slice(0, 5).join('، ')}`;
+        serverImpact = `تعديل سعر بيع ${actionPayload.items.length} صنف (دون تغيير التكلفة)`;
+      } else {
+        if (actionPayload.newPrice !== undefined && (!Number.isFinite(Number(actionPayload.newPrice)) || Number(actionPayload.newPrice) <= 0)) {
+          return { ok: false, status: 400, code: 'INVALID_SELLING_PRICE', error: 'سعر البيع الجديد يجب أن يكون أكبر من صفر.' };
+        }
+        // Validate strict beforeValues/afterValues single-item keys (ONLY retailPrice allowed!)
+        if (payload.beforeValues !== undefined && payload.beforeValues !== null) {
+          if (typeof payload.beforeValues !== 'object' || Array.isArray(payload.beforeValues)) {
+            return { ok: false, status: 400, code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED', error: 'قيمة beforeValues غير صالحة.' };
+          }
+          const extraB = findUnknownKeys(payload.beforeValues, new Set(['retailPrice']));
+          if (extraB.length > 0) {
+            return { ok: false, status: 400, code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED', error: `حقول عرض حرة غير مسموحة في beforeValues: ${extraB.join(', ')}` };
+          }
+          if (actionPayload.oldPrice !== undefined && payload.beforeValues.retailPrice !== undefined && Number(payload.beforeValues.retailPrice) !== Number(actionPayload.oldPrice)) {
+            return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'السعر المعروض قبل التعديل لا يطابق قيمة payload.oldPrice.' };
+          }
+        }
+        if (payload.afterValues !== undefined && payload.afterValues !== null) {
+          if (typeof payload.afterValues !== 'object' || Array.isArray(payload.afterValues)) {
+            return { ok: false, status: 400, code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED', error: 'قيمة afterValues غير صالحة.' };
+          }
+          const extraA = findUnknownKeys(payload.afterValues, new Set(['retailPrice']));
+          if (extraA.length > 0) {
+            return { ok: false, status: 400, code: 'FREE_DISPLAY_OBJECT_NOT_ALLOWED', error: `حقول عرض حرة غير مسموحة في afterValues: ${extraA.join(', ')}` };
+          }
+          if (actionPayload.newPrice !== undefined && payload.afterValues.retailPrice !== undefined && Number(payload.afterValues.retailPrice) !== Number(actionPayload.newPrice)) {
+            return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'السعر المعروض بعد التعديل لا يطابق قيمة payload.newPrice.' };
+          }
+        }
+        const pid = String(actionPayload.productId || actionPayload.sku || payload.targetId || '').trim();
+        const oldVal = actionPayload.oldPrice !== undefined ? Number(actionPayload.oldPrice) : payload.beforeValues?.retailPrice !== undefined ? Number(payload.beforeValues.retailPrice) : undefined;
+        const newVal = actionPayload.newPrice !== undefined ? Number(actionPayload.newPrice) : payload.afterValues?.retailPrice !== undefined ? Number(payload.afterValues.retailPrice) : undefined;
+        if (oldVal !== undefined) canonicalBefore = { retailPrice: oldVal };
+        if (newVal !== undefined) canonicalAfter = { retailPrice: newVal };
+        if (pid || newVal !== undefined) {
+          serverPreview = `تعديل سعر البيع (${pid || 'صنف'}): ${oldVal !== undefined ? oldVal : '?'} → ${newVal !== undefined ? newVal : '?'}`;
+          serverImpact =
+            oldVal !== undefined && newVal !== undefined
+              ? `فرق سعر البيع: ${round2(newVal - oldVal)} ج.م (دون تغيير التكلفة)`
+              : 'تعديل سعر البيع فقط (دون تغيير التكلفة)';
+        }
       }
     }
 
@@ -1058,9 +1164,13 @@ export function createAgentService(options = {}) {
         }
         calcTotal += qty * unitPrice;
       }
+      calcTotal = round2(calcTotal);
       if (actionPayload.expectedTotal !== undefined && Math.abs(Number(actionPayload.expectedTotal) - calcTotal) > 0.05) {
         return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'الإجمالي المتوقع في مسودة الشراء لا يطابق مجموع البنود.' };
       }
+      const supLabel = String(actionPayload.supplierName || actionPayload.supplierId || 'مورد').trim();
+      serverPreview = `مسودة شراء (${supLabel}) — ${actionPayload.items.length} بند بإجمالي ${calcTotal} ج.م`;
+      serverImpact = `مسودة معزولة بإجمالي ${calcTotal} ج.م — لا أثر على المخزون أو المورد أو الخزينة قبل الاعتماد`;
     }
 
     if (actionType === 'update_conversation_meta') {
@@ -1070,7 +1180,15 @@ export function createAgentService(options = {}) {
       if (actionPayload.needsReply !== undefined && typeof actionPayload.needsReply !== 'boolean') {
         return { ok: false, status: 400, code: 'INVALID_PAYLOAD', error: 'قيمة needsReply يجب أن تكون منطقية.' };
       }
+      serverPreview = `تحديث بيانات محادثة (${String(actionPayload.phone || payload.targetPhone || '')}): حالة=${actionPayload.status || '-'}`;
+      serverImpact = 'تحديث بيانات متابعة غير مالية فقط (لا تجاوز للموافقة/الإيقاف)';
     }
+
+    if (actionType === 'create_internal_task') {
+      serverPreview = `مهمة داخلية: ${String(actionPayload.title || payload.contentToApprove || '').trim()}`;
+      serverImpact = 'مهمة متابعة داخلية — لا أثر مالي أو مخزني';
+    }
+
     const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
     const templateKey = typeof (payload.templateKey ?? payload.payload?.templateKey) === 'string'
       ? String(payload.templateKey ?? payload.payload?.templateKey)
@@ -1086,7 +1204,6 @@ export function createAgentService(options = {}) {
       } else if (Array.isArray(payload.payload?.templateParams)) {
         paramsArr = payload.payload.templateParams.map((p) => String(p));
       } else if (payload.contentToApprove !== undefined) {
-        // Explicit single-parameter fallback ONLY when caller passes a single string/array
         paramsArr = Array.isArray(payload.contentToApprove)
           ? payload.contentToApprove.map((p) => String(p))
           : [String(payload.contentToApprove)];
@@ -1102,6 +1219,8 @@ export function createAgentService(options = {}) {
       }
       canonicalContent = canonicalizeApprovalContent({ isTemplate: true, templateParams: paramsArr });
       previewFallback = paramsArr.join(' | ');
+      serverPreview = `إرسال قالب ${templateKey} إلى ${targetPhone}: ${previewFallback}`;
+      serverImpact = `إرسال رسالة قالب واتساب معتمد إلى ${targetPhone}`;
     } else if (SEND_ACTION_SET.has(actionType)) {
       const textContent = String(payload.contentToApprove ?? payload.payload?.text ?? '');
       if (!targetPhone) {
@@ -1112,8 +1231,9 @@ export function createAgentService(options = {}) {
       }
       canonicalContent = canonicalizeApprovalContent({ isTemplate: false, text: textContent });
       previewFallback = textContent;
+      serverPreview = textContent;
+      serverImpact = `إرسال رسالة نصية واتساب إلى ${targetPhone}`;
     } else {
-      // Non-send proposed actions (update_price, create_draft_purchase) still require non-empty content
       const textContent =
         payload.contentToApprove !== undefined
           ? String(payload.contentToApprove)
@@ -1125,6 +1245,27 @@ export function createAgentService(options = {}) {
       }
       canonicalContent = canonicalizeApprovalContent({ isTemplate: false, text: textContent });
       previewFallback = textContent;
+      if (!serverPreview) serverPreview = textContent;
+    }
+
+    // Strict server-side display consistency: if caller supplies previewText or impactSummary, reject any mismatch!
+    const finalPreview = redactSecrets(String(serverPreview || previewFallback), Array.from(knownRawSecrets)).slice(0, 5000);
+    const finalImpact = String(serverImpact || '').slice(0, 1000);
+    if (payload.previewText !== undefined && String(payload.previewText).trim() !== '' && String(payload.previewText).trim() !== finalPreview.trim()) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'DISPLAY_PAYLOAD_MISMATCH',
+        error: 'نص المعاينة (previewText) لا يطابق النص المولّد خادمياً من البيانات الموثقة.',
+      };
+    }
+    if (payload.impactSummary !== undefined && String(payload.impactSummary).trim() !== '' && String(payload.impactSummary).trim() !== finalImpact.trim()) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'DISPLAY_PAYLOAD_MISMATCH',
+        error: 'ملخص الأثر (impactSummary) لا يطابق الملخص المولّد خادمياً من البيانات الموثقة.',
+      };
     }
 
     // Compute bounded expiry time
@@ -1150,16 +1291,6 @@ export function createAgentService(options = {}) {
       return { ok: false, status: 400, code: 'INVALID_EXPIRES_AT', error: 'الحد الأقصى لصلاحية الطلب 72 ساعة.' };
     }
 
-    const beforeValues = payload.beforeValues && typeof payload.beforeValues === 'object' && !Array.isArray(payload.beforeValues)
-      ? payload.beforeValues
-      : null;
-    const afterValues = payload.afterValues && typeof payload.afterValues === 'object' && !Array.isArray(payload.afterValues)
-      ? payload.afterValues
-      : null;
-    const impact = payload.impact && typeof payload.impact === 'object' && !Array.isArray(payload.impact)
-      ? payload.impact
-      : undefined;
-
     const id = `apr_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
     const record = {
       id,
@@ -1172,11 +1303,10 @@ export function createAgentService(options = {}) {
       templateKey: isTemplate ? templateKey : '',
       contentHash: hashKey(canonicalContent),
       proposalFingerprint: '',
-      previewText: redactSecrets(String(payload.previewText || previewFallback), Array.from(knownRawSecrets)).slice(0, 5000),
-      impactSummary: String(payload.impactSummary || '').slice(0, 1000),
-      ...(impact ? { impact } : {}),
-      beforeValues,
-      afterValues,
+      previewText: finalPreview,
+      impactSummary: finalImpact,
+      beforeValues: canonicalBefore,
+      afterValues: canonicalAfter,
       reason: redactSecrets(String(payload.reason || ''), Array.from(knownRawSecrets)).slice(0, 1000),
       dataSource: String(payload.dataSource || 'server_erp_readonly').slice(0, 200),
       expiresAt: new Date(expMs).toISOString(),
@@ -1364,9 +1494,17 @@ export function createAgentService(options = {}) {
    * Consumes an approval record immediately upon successful execution so it can NEVER be replayed.
    */
   const consumeApprovalRecord = (approvalId, messageId = '') => {
+    if (isAsyncStore) return false;
     const record = approvalId ? approvals[approvalId] : null;
     if (!record || record.status !== 'approved' || record.consumedAt) return false;
     if (!ALLOWED_ACTION_SET.has(record.actionType)) return false;
+    const prevSnap = {
+      status: record.status,
+      consumedAt: record.consumedAt,
+      consumedMessageId: record.consumedMessageId,
+      executionResult: record.executionResult,
+    };
+    const prevAuditLen = auditLog.length;
     record.status = 'executed';
     record.consumedAt = new Date(nowFn()).toISOString();
     record.consumedMessageId = String(messageId || '');
@@ -1376,7 +1514,12 @@ export function createAgentService(options = {}) {
       action: 'approval_consumed',
       detail: `${approvalId}:${messageId || 'executed'}`,
     });
-    flush();
+    const saveRes = flush();
+    if (!saveRes?.ok) {
+      Object.assign(record, prevSnap);
+      auditLog.splice(prevAuditLen);
+      return false;
+    }
     return true;
   };
 
@@ -1627,8 +1770,15 @@ export function createAgentService(options = {}) {
    * Releases an approval reservation ONLY when an external dispatch was unambiguously rejected (e.g. 401/429).
    */
   const releaseApprovalReservation = (approvalId, reason = '') => {
+    if (isAsyncStore) return false;
     const record = approvalId ? approvals[approvalId] : null;
     if (!record || !record.consumedAt || record.consumedMessageId) return false;
+    const prevSnap = {
+      status: record.status,
+      consumedAt: record.consumedAt,
+      executionResult: record.executionResult,
+    };
+    const prevAuditLen = auditLog.length;
     record.status = 'approved';
     record.consumedAt = '';
     record.executionResult = String(reason || '').slice(0, 500);
@@ -1637,7 +1787,12 @@ export function createAgentService(options = {}) {
       action: 'approval_reservation_released',
       detail: `${approvalId}:${String(reason || 'rejected').slice(0, 120)}`,
     });
-    flush();
+    const saveRes = flush();
+    if (!saveRes?.ok) {
+      Object.assign(record, prevSnap);
+      auditLog.splice(prevAuditLen);
+      return false;
+    }
     return true;
   };
 
@@ -1728,24 +1883,147 @@ export function createAgentService(options = {}) {
     return { ok: true, agentId, revokedAt };
   };
 
+  const verifyEntityDoc = (doc, label, expectedCollection) => {
+    if (!doc || typeof doc !== 'object') {
+      return { ok: false, status: 404, code: 'REFERENCE_NOT_FOUND', error: `الكيان المرجعي غير موجود (${label}).` };
+    }
+    if (workspaceOwnerId && doc.ownerId && String(doc.ownerId) !== workspaceOwnerId) {
+      return { ok: false, status: 403, code: 'WORKSPACE_MISMATCH', error: `الكيان المرجعي (${label}) لا يخص مساحة عمل هذا المحل.` };
+    }
+    if (doc.deleted === true || doc.active === false || doc.inactive === true) {
+      return { ok: false, status: 409, code: 'REFERENCE_INACTIVE', error: `الكيان المرجعي غير نشط أو محذوف (${label}).` };
+    }
+    if (expectedCollection === 'suppliers' && doc.kind && doc.kind !== 'supplier') {
+      return { ok: false, status: 400, code: 'INVALID_REFERENCE_KIND', error: `الحساب (${label}) ليس مورداً.` };
+    }
+    return { ok: true, doc };
+  };
+
+  const verifyReferences = async (actionType, actionPayload = {}) => {
+    if (!referenceResolver) return { ok: true };
+    const safeResolve = async (collection, id) => {
+      try {
+        return await referenceResolver(collection, String(id).trim());
+      } catch {
+        return { __lookupError: true };
+      }
+    };
+    const checkOne = async (collection, id, label, expectedKind = collection) => {
+      if (!id) return { ok: true, doc: null };
+      const doc = await safeResolve(collection, id);
+      if (doc?.__lookupError) {
+        return { ok: false, status: 503, code: 'REFERENCE_LOOKUP_FAILED', error: `تعذر التحقق المرجعي الحي من (${label}).` };
+      }
+      return verifyEntityDoc(doc, label, expectedKind);
+    };
+
+    if (actionType === 'update_price') {
+      const items = Array.isArray(actionPayload.items)
+        ? actionPayload.items
+        : actionPayload.productId
+        ? [{ productId: actionPayload.productId, oldPrice: actionPayload.oldPrice }]
+        : [];
+      for (const it of items) {
+        if (!it?.productId) continue;
+        const r = await checkOne('products', it.productId, `product:${it.productId}`);
+        if (!r.ok) return r;
+        const livePrice = Number(r.doc.retailPrice ?? r.doc.salePrice ?? r.doc.price);
+        if (it.oldPrice !== undefined && Number.isFinite(livePrice) && Math.abs(livePrice - Number(it.oldPrice)) > 0.001) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'STALE_REFERENCE_DATA',
+            error: `تغيّر سعر الصنف (${it.productId}) في النظام بعد الاقتراح (الحالي ${livePrice} بدلاً من ${it.oldPrice}).`,
+          };
+        }
+      }
+    } else if (actionType === 'create_draft_purchase') {
+      if (actionPayload.supplierId) {
+        const sr = await checkOne('customers', actionPayload.supplierId, `supplier:${actionPayload.supplierId}`, 'suppliers');
+        if (!sr.ok) return sr;
+      }
+      for (const it of actionPayload.items || []) {
+        if (it?.productId) {
+          const pr = await checkOne('products', it.productId, `product:${it.productId}`);
+          if (!pr.ok) return pr;
+        }
+      }
+    } else if (actionType === 'create_internal_task') {
+      if (actionPayload.customerId) {
+        const cr = await checkOne('customers', actionPayload.customerId, `customer:${actionPayload.customerId}`);
+        if (!cr.ok) return cr;
+      }
+      if (actionPayload.assignedTo) {
+        const ar = await checkOne('appUsers', actionPayload.assignedTo, `user:${actionPayload.assignedTo}`);
+        if (!ar.ok) return ar;
+      }
+      if (actionPayload.repairTicketId) {
+        const rr = await checkOne('repairs', actionPayload.repairTicketId, `repair:${actionPayload.repairTicketId}`);
+        if (!rr.ok) return rr;
+      }
+    } else if (actionType === 'update_conversation_meta') {
+      if (actionPayload.assignedTo) {
+        const ar = await checkOne('appUsers', actionPayload.assignedTo, `user:${actionPayload.assignedTo}`);
+        if (!ar.ok) return ar;
+      }
+      if (actionPayload.linkedCustomerId) {
+        const cr = await checkOne('customers', actionPayload.linkedCustomerId, `customer:${actionPayload.linkedCustomerId}`);
+        if (!cr.ok) return cr;
+      }
+    }
+    return { ok: true };
+  };
+
   const requestApprovalAsync = async (rawKey, payload = {}) => {
-    if (!isAsyncStore) return requestApproval(rawKey, payload);
-    const auth = await authenticateAsync(rawKey);
+    if (!isAsyncStore && !referenceResolver) return requestApproval(rawKey, payload);
+    const auth = isAsyncStore ? await authenticateAsync(rawKey) : authenticate(rawKey);
     if (!auth.ok) return auth;
     const built = buildProposalFromValidated(auth, payload);
     if (!built.ok) {
-      await store.runAtomic((working) => {
-        working.agent.auditLog = working.agent.auditLog || [];
-        working.agent.auditLog.push({
-          id: `ag_audit_${working.agent.auditLog.length + 1}`,
-          at: new Date(nowFn()).toISOString(),
+      if (isAsyncStore) {
+        await store.runAtomic((working) => {
+          working.agent.auditLog = working.agent.auditLog || [];
+          working.agent.auditLog.push({
+            id: `ag_audit_${working.agent.auditLog.length + 1}`,
+            at: new Date(nowFn()).toISOString(),
+            agentId: auth.agent.id,
+            action: built.banned ? 'approval_rejected_banned_type' : 'approval_rejected_invalid_type',
+            detail: `${built.code || 'ERROR'}:${built.rawAction || ''}`,
+          });
+          return { ok: true };
+        });
+      } else {
+        recordAudit({
           agentId: auth.agent.id,
           action: built.banned ? 'approval_rejected_banned_type' : 'approval_rejected_invalid_type',
           detail: `${built.code || 'ERROR'}:${built.rawAction || ''}`,
         });
-        return { ok: true };
-      });
+        flush();
+      }
       return { ok: false, status: built.status, code: built.code, error: built.error };
+    }
+    const refCheck = await verifyReferences(built.approval.actionType, built.approval.payload);
+    if (!refCheck.ok) {
+      if (isAsyncStore) {
+        await store.runAtomic((working) => {
+          working.agent.auditLog = working.agent.auditLog || [];
+          working.agent.auditLog.push({
+            id: `ag_audit_${working.agent.auditLog.length + 1}`,
+            at: new Date(nowFn()).toISOString(),
+            agentId: auth.agent.id,
+            action: 'approval_rejected_reference',
+            detail: `${refCheck.code}:${built.approval.actionType}`,
+          });
+          return { ok: true };
+        });
+      } else {
+        recordAudit({ agentId: auth.agent.id, action: 'approval_rejected_reference', detail: `${refCheck.code}:${built.approval.actionType}` });
+        flush();
+      }
+      return refCheck;
+    }
+    if (!isAsyncStore) {
+      return requestApproval(rawKey, payload);
     }
     const rec = built.approval;
     const commitRes = await store.runAtomic((working) => {
@@ -1827,8 +2105,8 @@ export function createAgentService(options = {}) {
 
   /**
    * Owner-approved atomic Phase 1 executor for ALL 7 allowed action types.
-   * Re-checks status, expiry, full proposalFingerprint, and idempotencyKey fresh from store
-   * BEFORE executing any write or outbound send.
+   * Re-checks status, expiry, full proposalFingerprint, agent status, live references, and idempotencyKey
+   * fresh from store BEFORE executing any write or outbound send.
    */
   const executeApprovedByOwnerAsync = async (approvalId, { actor = 'owner', executor }) => {
     const reserve = async (working) => {
@@ -1853,6 +2131,30 @@ export function createAgentService(options = {}) {
       const reqAgent = ag.agents?.[rec.requestedByAgentId];
       if (!reqAgent || !reqAgent.active) {
         return { abort: true, ok: false, status: 403, code: 'AGENT_KEY_REVOKED', error: 'مرفوض: مفتاح الوكيل الطالب موقوف أو مُلغى — يُمنع تنفيذ الطلبات المعلقة.' };
+      }
+      // Re-verify live references right before execution so changed/deleted entities are NEVER executed on!
+      const refRecheck = await verifyReferences(rec.actionType, rec.payload);
+      if (!refRecheck.ok) {
+        rec.status = 'failed';
+        rec.executionResult = `${refRecheck.code}:${refRecheck.error}`.slice(0, 500);
+        ag.auditLog = ag.auditLog || [];
+        ag.auditLog.push({
+          id: `ag_audit_${ag.auditLog.length + 1}`,
+          at: new Date(nowFn()).toISOString(),
+          agentId: rec.requestedByAgentId,
+          actor: String(actor).slice(0, 120),
+          action: 'phase1_blocked_stale_reference',
+          detail: `${approvalId}:${refRecheck.code}`,
+        });
+        ag.notifications = ag.notifications || [];
+        pushNotification(ag.notifications, {
+          type: 'execution_failed',
+          severity: 'error',
+          title: `أُوقف تنفيذ ${rec.actionType} لتغير البيانات`,
+          message: refRecheck.error,
+          approvalId,
+        });
+        return { abort: false, ok: false, status: refRecheck.status, code: refRecheck.code, error: refRecheck.error };
       }
       ag.idempotencyKeys = ag.idempotencyKeys || {};
       if (rec.idempotencyKey && ag.idempotencyKeys[rec.idempotencyKey]) {

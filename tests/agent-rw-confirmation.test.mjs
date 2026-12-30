@@ -241,12 +241,12 @@ test('4 & 5. Approved update_price runs ONCE across retries, restarts, and concu
     targetId: 'prod-55',
     beforeValues: { retailPrice: 500 },
     afterValues: { retailPrice: 550 },
-    impactSummary: 'زيادة 50 ج.م على صنف واحد',
     idempotencyKey: 'idem-price-55',
     contentToApprove: 'prod-55:500->550',
     payload: { productId: 'prod-55', oldPrice: 500, newPrice: 550 },
   });
   assert.equal(prop.ok, true);
+  assert.match(prop.approval.impactSummary, /50/);
   await agA.decideApprovalAsync(prop.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
 
   // Concurrent execution from two instances -> ONLY ONE succeeds!
@@ -565,8 +565,6 @@ test('12. Missing proposalFingerprint AND tampered previewText/impactSummary are
   // Case A: legacy record with missing fingerprint
   const pLegacy = ag.requestApproval(apiKey, {
     actionType: 'create_internal_task',
-    previewText: 'مهمة أصلية',
-    impactSummary: 'لا أثر مالي',
     contentToApprove: 'مهمة أصلية',
     payload: { title: 'مهمة أصلية' },
   });
@@ -593,8 +591,6 @@ test('12. Missing proposalFingerprint AND tampered previewText/impactSummary are
   // Case B: tampered previewText after approval
   const pPrev = ag.requestApproval(apiKey, {
     actionType: 'update_price',
-    previewText: 'رفع السعر 10 ج.م فقط',
-    impactSummary: 'زيادة بسيطة',
     contentToApprove: 'p1:100->110',
     payload: { productId: 'p1', oldPrice: 100, newPrice: 110 },
   });
@@ -612,8 +608,6 @@ test('12. Missing proposalFingerprint AND tampered previewText/impactSummary are
   // Case C: tampered impactSummary after approval
   const pImp = ag.requestApproval(apiKey, {
     actionType: 'update_price',
-    previewText: 'رفع السعر 10 ج.م',
-    impactSummary: 'أثر +10 ج.م',
     contentToApprove: 'p2:100->110',
     payload: { productId: 'p2', oldPrice: 100, newPrice: 110 },
   });
@@ -887,4 +881,213 @@ test('17. Deep nested validation rejects extra item keys, nested costPrice, disp
   assert.equal(badNeeds.ok, false);
   assert.equal(badNeeds.code, 'INVALID_PAYLOAD');
 });
+
+test('18. Free display objects, misleading previewText/impactSummary, and mismatched batch display are rejected', () => {
+  const store = createPersistentStore(makeTempStorePath('display-lock'));
+  const ag = createAgentService({ store });
+  const { apiKey } = ag.registerAgent({ name: 'disp', role: 'propose_only', scopes: ['inventory', 'purchases'] });
+
+  // Free impact object rejected on ANY action
+  const freeImpact = ag.requestApproval(apiKey, {
+    actionType: 'update_price',
+    impact: { note: 'fake harmless change' },
+    contentToApprove: 'p1:100->500',
+    payload: { productId: 'p1', oldPrice: 100, newPrice: 500 },
+  });
+  assert.equal(freeImpact.ok, false);
+  assert.equal(freeImpact.code, 'FREE_DISPLAY_OBJECT_NOT_ALLOWED');
+
+  // beforeValues / afterValues rejected on non-price actions
+  const freePoBefore = ag.requestApproval(apiKey, {
+    actionType: 'create_draft_purchase',
+    beforeValues: { balance: 0 },
+    contentToApprove: 'PO',
+    payload: { items: [{ name: 'A', qty: 2, unitPrice: 50 }] },
+  });
+  assert.equal(freePoBefore.ok, false);
+  assert.equal(freePoBefore.code, 'FREE_DISPLAY_OBJECT_NOT_ALLOWED');
+
+  // Extra key inside beforeValues on update_price
+  const extraBefore = ag.requestApproval(apiKey, {
+    actionType: 'update_price',
+    beforeValues: { retailPrice: 100, fakeLabel: 'cheap' },
+    contentToApprove: 'p1:100->150',
+    payload: { productId: 'p1', oldPrice: 100, newPrice: 150 },
+  });
+  assert.equal(extraBefore.ok, false);
+  assert.equal(extraBefore.code, 'FREE_DISPLAY_OBJECT_NOT_ALLOWED');
+
+  // Misleading previewText rejected
+  const misleadingPreview = ag.requestApproval(apiKey, {
+    actionType: 'update_price',
+    previewText: 'رفع بسيط 1 ج.م فقط',
+    contentToApprove: 'p1:100->999',
+    payload: { productId: 'p1', oldPrice: 100, newPrice: 999 },
+  });
+  assert.equal(misleadingPreview.ok, false);
+  assert.equal(misleadingPreview.code, 'DISPLAY_PAYLOAD_MISMATCH');
+
+  // Misleading impactSummary rejected on draft PO
+  const misleadingImpact = ag.requestApproval(apiKey, {
+    actionType: 'create_draft_purchase',
+    impactSummary: 'إجمالي 10 ج.م فقط',
+    contentToApprove: 'PO',
+    payload: { items: [{ name: 'A', qty: 10, unitPrice: 100 }] },
+  });
+  assert.equal(misleadingImpact.ok, false);
+  assert.equal(misleadingImpact.code, 'DISPLAY_PAYLOAD_MISMATCH');
+
+  // Batch update_price with mismatched afterValues rejected
+  const batchMismatch = ag.requestApproval(apiKey, {
+    actionType: 'update_price',
+    afterValues: { p1: 105 },
+    contentToApprove: 'batch',
+    payload: { items: [{ productId: 'p1', oldPrice: 100, newPrice: 200 }] },
+  });
+  assert.equal(batchMismatch.ok, false);
+  assert.equal(batchMismatch.code, 'DISPLAY_PAYLOAD_MISMATCH');
+});
+
+test('19 & 20. Referential validation rejects missing/inactive/wrong-workspace entities and stops stale post-approval execution', async () => {
+  const shared = makeMockAsyncStore();
+  const db = {
+    products: {
+      p1: { ownerId: 'owner-1', retailPrice: 100, active: true },
+      p_inactive: { ownerId: 'owner-1', retailPrice: 50, active: false },
+      p_other: { ownerId: 'owner-2', retailPrice: 70, active: true },
+    },
+    customers: {
+      sup1: { ownerId: 'owner-1', kind: 'supplier', active: true },
+      cust1: { ownerId: 'owner-1', kind: 'customer', active: true },
+    },
+    appUsers: {
+      u1: { ownerId: 'owner-1', active: true },
+    },
+    repairs: {
+      r1: { ownerId: 'owner-1', active: true },
+    },
+  };
+  const referenceResolver = async (col, id) => db[col]?.[id] || null;
+  const ag = createAgentService({ store: shared, workspaceOwnerId: 'owner-1', referenceResolver });
+  const reg = await ag.registerAgentAsync({ name: 'ref-bot', role: 'propose_only', scopes: ['inventory', 'purchases'] });
+
+  // Nonexistent product
+  const missProd = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'missing',
+    payload: { productId: 'does_not_exist', oldPrice: 10, newPrice: 20 },
+  });
+  assert.equal(missProd.ok, false);
+  assert.equal(missProd.code, 'REFERENCE_NOT_FOUND');
+
+  // Inactive product
+  const inactProd = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'inactive',
+    payload: { productId: 'p_inactive', oldPrice: 50, newPrice: 60 },
+  });
+  assert.equal(inactProd.ok, false);
+  assert.equal(inactProd.code, 'REFERENCE_INACTIVE');
+
+  // Wrong workspace product
+  const otherWs = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'other-ws',
+    payload: { productId: 'p_other', oldPrice: 70, newPrice: 80 },
+  });
+  assert.equal(otherWs.ok, false);
+  assert.equal(otherWs.code, 'WORKSPACE_MISMATCH');
+
+  // Non-supplier account used as supplierId
+  const badSup = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'create_draft_purchase',
+    contentToApprove: 'PO',
+    payload: { supplierId: 'cust1', items: [{ productId: 'p1', name: 'Item', qty: 1, unitPrice: 10 }] },
+  });
+  assert.equal(badSup.ok, false);
+  assert.equal(badSup.code, 'INVALID_REFERENCE_KIND');
+
+  // Valid proposal -> approve -> mutate live price BEFORE execution -> blocked with STALE_REFERENCE_DATA!
+  const valid = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'p1:100->120',
+    payload: { productId: 'p1', oldPrice: 100, newPrice: 120 },
+  });
+  assert.equal(valid.ok, true);
+  await ag.decideApprovalAsync(valid.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+
+  db.products.p1.retailPrice = 115; // price drifted after owner approval!
+  let ran = false;
+  const staleExec = await ag.executeApprovedByOwnerAsync(valid.approval.id, {
+    actor: 'ahmed',
+    executor: async () => {
+      ran = true;
+      return { ok: true };
+    },
+  });
+  assert.equal(staleExec.ok, false);
+  assert.equal(staleExec.code, 'STALE_REFERENCE_DATA');
+  assert.equal(ran, false);
+  assert.equal(shared.getState().agent.approvals[valid.approval.id].status, 'failed');
+});
+
+test('21. Legacy consumeApprovalRecord & releaseApprovalReservation fail closed on save failure and async stores', async () => {
+  // Async store refusal
+  const shared = makeMockAsyncStore();
+  const agAsync = createAgentService({ store: shared });
+  const regA = await agAsync.registerAgentAsync({ name: 'a', role: 'propose_only', scopes: ['whatsapp'] });
+  const aprA = await agAsync.requestApprovalAsync(regA.apiKey, {
+    actionType: 'send_text',
+    targetPhone: '201055556666',
+    contentToApprove: 'hi',
+    payload: { to: '201055556666', text: 'hi' },
+  });
+  await agAsync.decideApprovalAsync(aprA.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+  assert.equal(agAsync.consumeApprovalRecord(aprA.approval.id, 'm1'), false);
+  assert.equal(agAsync.releaseApprovalReservation(aprA.approval.id, 'retry'), false);
+
+  // Sync file store failure rollback
+  const store = createPersistentStore(makeTempStorePath('legacy-save-fail'));
+  const origSave = store.save.bind(store);
+  let failSave = false;
+  store.save = () => (failSave ? { ok: false, error: 'Disk full' } : origSave());
+
+  const agSync = createAgentService({ store });
+  const regS = agSync.registerAgent({ name: 's', role: 'propose_only', scopes: ['whatsapp'] });
+  const aprS = agSync.requestApproval(regS.apiKey, {
+    actionType: 'send_text',
+    targetPhone: '201055556666',
+    contentToApprove: 'hello',
+    payload: { to: '201055556666', text: 'hello' },
+  });
+  agSync.decideApproval(aprS.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+
+  failSave = true;
+  assert.equal(agSync.consumeApprovalRecord(aprS.approval.id, 'msg-1'), false);
+  const recAfterFail = store.getState().agent.approvals[aprS.approval.id];
+  assert.equal(recAfterFail.status, 'approved');
+  assert.equal(recAfterFail.consumedAt, '');
+
+  // After recovery, consume succeeds
+  failSave = false;
+  assert.equal(agSync.consumeApprovalRecord(aprS.approval.id, 'msg-1'), true);
+  assert.equal(store.getState().agent.approvals[aprS.approval.id].status, 'executed');
+
+  // Also test releaseApprovalReservation rollback when consumedMessageId is empty
+  const aprR = agSync.requestApproval(regS.apiKey, {
+    actionType: 'send_text',
+    targetPhone: '201055556666',
+    contentToApprove: 'hello2',
+    payload: { to: '201055556666', text: 'hello2' },
+  });
+  agSync.decideApproval(aprR.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+  assert.equal(agSync.consumeApprovalRecord(aprR.approval.id, ''), true);
+  failSave = true;
+  assert.equal(agSync.releaseApprovalReservation(aprR.approval.id, '429'), false);
+  assert.equal(store.getState().agent.approvals[aprR.approval.id].status, 'executed');
+  failSave = false;
+  assert.equal(agSync.releaseApprovalReservation(aprR.approval.id, '429'), true);
+  assert.equal(store.getState().agent.approvals[aprR.approval.id].status, 'approved');
+});
+
 
