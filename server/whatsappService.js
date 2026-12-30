@@ -234,6 +234,7 @@ export function createWhatsAppService(options = {}) {
   const accessToken = options.accessToken || '';
   const approvalVerifier = typeof options.approvalVerifier === 'function' ? options.approvalVerifier : null;
   const approvalConsumer = typeof options.approvalConsumer === 'function' ? options.approvalConsumer : null;
+  const approvalReleaser = typeof options.approvalReleaser === 'function' ? options.approvalReleaser : null;
   const store = options.store || null;
 
   const extraSecrets = [accessToken].filter(Boolean);
@@ -247,6 +248,7 @@ export function createWhatsAppService(options = {}) {
         sentReports: {},
         sentAlerts: {},
         ownerApprovedTemplates: {},
+        sendTimestamps: [],
       };
 
   let seenMessageIds = new Set(backing.seenMessageIds || []);
@@ -256,7 +258,7 @@ export function createWhatsAppService(options = {}) {
   let sentReports = backing.sentReports || {};
   let sentAlerts = backing.sentAlerts || {};
   let ownerApprovedTemplates = backing.ownerApprovedTemplates || {};
-  const sendTimestamps = [];
+  let sendTimestamps = Array.isArray(backing.sendTimestamps) ? [...backing.sendTimestamps] : [];
   const inFlightReportKeys = new Set();
   const inFlightApprovalIds = new Set();
 
@@ -270,6 +272,7 @@ export function createWhatsAppService(options = {}) {
     sentReports = backing.sentReports || {};
     sentAlerts = backing.sentAlerts || {};
     ownerApprovedTemplates = backing.ownerApprovedTemplates || {};
+    sendTimestamps = Array.isArray(backing.sendTimestamps) ? [...backing.sendTimestamps] : [];
   };
 
   const flush = () => {
@@ -281,7 +284,13 @@ export function createWhatsAppService(options = {}) {
     backing.sentReports = sentReports;
     backing.sentAlerts = sentAlerts;
     backing.ownerApprovedTemplates = ownerApprovedTemplates;
+    backing.sendTimestamps = sendTimestamps;
     const res = store.save();
+    if (res && typeof res.then === 'function') {
+      // Async cloud store save; log rejection cleanly without crashing
+      res.catch((err) => console.error('[WA_STORE_SAVE_FAILED]', err instanceof Error ? err.message : 'unknown'));
+      return { ok: true, pending: res };
+    }
     if (!res.ok) {
       console.error('[WA_STORE_SAVE_FAILED]', res.error);
     }
@@ -484,6 +493,16 @@ export function createWhatsAppService(options = {}) {
     reportDedupKey = '',
     simulateFailure = false,
   }) => {
+    if (store && typeof store.isDegraded === 'function' && store.isDegraded()) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'STORE_DEGRADED',
+        retryable: true,
+        error: 'تم إيقاف الإرسال مؤقتاً بسبب تدهور أو فشل حفظ الحالة — أعد المحاولة بعد التعافي.',
+      };
+    }
+
     const phone = normalizePhoneDigits(to);
     if (!phone) return { ok: false, error: 'رقم المستلم غير صالح' };
 
@@ -574,12 +593,100 @@ export function createWhatsAppService(options = {}) {
     if (!preApproved && approvalId) inFlightApprovalIds.add(approvalId);
     // Reserve rate-limit slot synchronously BEFORE any await so concurrent sends cannot bypass maxPerMinute.
     // Policy: failed/rejected attempts after slot reservation stay counted for 60s so retries cannot exceed the cap.
+    const prevTimestamps = [...sendTimestamps];
     sendTimestamps.push(nowMs);
     const safeFallbackParams = Array.isArray(templateParams)
       ? templateParams.slice(0, 50).map((p) => clampText(String(p ?? ''), 1000))
       : [];
+    const hadPriorReport = Boolean(reportDedupKey && sentReports[reportDedupKey]);
+    let reservedApproval = false;
+
+    const releaseReportReservation = () => {
+      if (reportDedupKey && !hadPriorReport && sentReports[reportDedupKey]?.status === 'reserved') {
+        delete sentReports[reportDedupKey];
+      }
+    };
+
     try {
+      // Write-ahead atomic reservation BEFORE calling Meta so crashes/restarts/multi-instance races NEVER duplicate sends
+      if (store && typeof store.runAtomic === 'function') {
+        const atomicRes = await store.runAtomic((working) => {
+          const wa = working.whatsapp;
+          const ag = working.agent;
+          wa.sendTimestamps = (Array.isArray(wa.sendTimestamps) ? wa.sendTimestamps : []).filter(
+            (t) => nowMs - t <= 60_000
+          );
+          if (reportDedupKey && wa.sentReports?.[reportDedupKey]) {
+            return { abort: true, ok: false, code: 'ALREADY_SENT', error: 'تم إرسال هذا التقرير مسبقاً أو يجري إرساله الآن.' };
+          }
+          if (!preApproved && approvalId) {
+            const apr = ag.approvals?.[approvalId];
+            if (!apr || apr.status !== 'approved' || apr.consumedAt) {
+              return { abort: true, ok: false, code: 'APPROVAL_REQUIRED', error: 'تم استهلاك هذه الموافقة مسبقاً.' };
+            }
+            apr.status = 'executed';
+            apr.consumedAt = new Date(nowMs).toISOString();
+            apr.executionResult = 'reserved';
+          }
+          if (wa.sendTimestamps.length >= maxPerMinute) {
+            return { abort: true, ok: false, code: 'RATE_LIMITED', error: 'تم تجاوز الحد الأقصى للإرسال في الدقيقة' };
+          }
+          wa.sendTimestamps.push(nowMs);
+          if (reportDedupKey) {
+            wa.sentReports = wa.sentReports || {};
+            wa.sentReports[reportDedupKey] = {
+              at: new Date(nowMs).toISOString(),
+              messageId: '',
+              dryRun,
+              status: 'reserved',
+            };
+          }
+          return { ok: true };
+        });
+        if (!atomicRes.ok) {
+          sendTimestamps = prevTimestamps;
+          return {
+            ok: false,
+            status: atomicRes.code === 'ALREADY_SENT' || atomicRes.code === 'APPROVAL_REQUIRED' ? 409 : atomicRes.code === 'RATE_LIMITED' ? 429 : 503,
+            code: atomicRes.code || 'SAVE_FAILED',
+            retryable: Boolean(atomicRes.retryable),
+            error: atomicRes.error || 'تعذر حجز الإرسال ذرياً على التخزين السحابي.',
+          };
+        }
+        reload();
+        reservedApproval = Boolean(!preApproved && approvalId);
+      } else {
+        if (reportDedupKey) {
+          sentReports[reportDedupKey] = {
+            at: new Date(nowMs).toISOString(),
+            messageId: '',
+            dryRun,
+            status: 'reserved',
+          };
+        }
+        if (!preApproved && approvalId && approvalConsumer) {
+          reservedApproval = Boolean(approvalConsumer(approvalId, ''));
+        }
+        const preFlush = flush();
+        if (preFlush && preFlush.ok === false) {
+          sendTimestamps = prevTimestamps;
+          releaseReportReservation();
+          if (reservedApproval && approvalReleaser) {
+            approvalReleaser(approvalId, 'pre_send_save_failed');
+          }
+          return {
+            ok: false,
+            status: 503,
+            code: 'SAVE_FAILED',
+            retryable: true,
+            error: 'فشل حفظ الحجز قبل الإرسال — لم تُرسل الرسالة لمنع التكرار.',
+          };
+        }
+      }
+
       if (simulateFailure) {
+        releaseReportReservation();
+        if (reservedApproval && approvalReleaser) approvalReleaser(approvalId, 'simulated_send_failure');
         const failId = `wa_fail_${nowMs}`;
         if (isOwnerReport) {
           ownerFallbackReports.push({
@@ -599,6 +706,8 @@ export function createWhatsAppService(options = {}) {
       let remoteMessageId = '';
       if (!dryRun) {
         if (!phoneNumberId || !accessToken) {
+          releaseReportReservation();
+          if (reservedApproval && approvalReleaser) approvalReleaser(approvalId, 'missing_meta_config');
           logAudit({ action: 'send_failed_missing_config', phone, actor, detail: 'missing meta creds' });
           flush();
           return {
@@ -643,6 +752,11 @@ export function createWhatsAppService(options = {}) {
           if (!resp.ok) {
             const errCode = resp.status === 401 ? 'TOKEN_EXPIRED' : resp.status === 429 ? 'META_RATE_LIMIT' : 'META_HTTP_ERROR';
             const errMsg = redactSecrets(data?.error?.message || `HTTP ${resp.status}`, extraSecrets);
+            // Unambiguous HTTP rejection from Meta -> safe to release reservation for retry
+            if (resp.status >= 400 && resp.status < 500) {
+              releaseReportReservation();
+              if (reservedApproval && approvalReleaser) approvalReleaser(approvalId, errCode);
+            }
             if (isOwnerReport) {
               ownerFallbackReports.push({
                 id: `wa_fail_${nowMs}`,
@@ -658,11 +772,13 @@ export function createWhatsAppService(options = {}) {
           }
           remoteMessageId = String(data?.messages?.[0]?.id || '').trim();
           if (!remoteMessageId) {
+            // Ambiguous outcome (HTTP 200 without message ID) -> keep reservation locked (fail closed!)
             logAudit({ action: 'send_failed_no_meta_id', phone, actor, detail: 'missing messages[0].id' });
             flush();
             return { ok: false, code: 'NO_META_MESSAGE_ID', error: 'لم تُعد Meta معرف رسالة صالحاً (wamid)؛ لم تُعلّم الرسالة كمرسلة.' };
           }
         } catch (err) {
+          // Ambiguous network error -> keep reservation locked so retries never duplicate-send
           const errMsg = redactSecrets(err instanceof Error ? err.message : 'network error', extraSecrets);
           if (isOwnerReport) {
             ownerFallbackReports.push({
@@ -682,9 +798,8 @@ export function createWhatsAppService(options = {}) {
       const msgId = dryRun
         ? `wamid.dryrun.${nowMs}.${Math.random().toString(36).slice(2, 8)}`
         : remoteMessageId;
-      conv.lastOutboundAt = new Date(nowMs).toISOString();
-      conv.needsReply = false;
-      conv.messages.push({
+      const outAt = new Date(nowMs).toISOString();
+      const outMsg = {
         id: msgId,
         direction: 'out',
         type: templateMeta ? 'template' : 'text',
@@ -695,24 +810,80 @@ export function createWhatsAppService(options = {}) {
         ),
         status: dryRun ? 'simulated' : 'sent',
         dryRun,
-        at: conv.lastOutboundAt,
-      });
+        at: outAt,
+      };
 
-      if (reportDedupKey) {
-        sentReports[reportDedupKey] = { at: conv.lastOutboundAt, messageId: msgId, dryRun };
+      if (store && typeof store.runAtomic === 'function') {
+        await store.runAtomic((working) => {
+          const wa = working.whatsapp;
+          const ag = working.agent;
+          if (!wa.conversations[phone]) {
+            wa.conversations[phone] = {
+              id: `conv_${phone}`,
+              phone,
+              contactName: phone,
+              status: 'open',
+              assignedTo: '',
+              linkedCustomerId: '',
+              optedIn: false,
+              optedOut: false,
+              consentUpdatedAt: '',
+              consentActor: '',
+              lastInboundAt: '',
+              lastOutboundAt: '',
+              needsReply: false,
+              urgent: false,
+              matchedUrgentKeywords: [],
+              messages: [],
+            };
+          }
+          wa.conversations[phone].lastOutboundAt = outAt;
+          wa.conversations[phone].needsReply = false;
+          wa.conversations[phone].messages.push(outMsg);
+          if (reportDedupKey) {
+            wa.sentReports = wa.sentReports || {};
+            wa.sentReports[reportDedupKey] = { at: outAt, messageId: msgId, dryRun, status: 'sent' };
+          }
+          if (!preApproved && approvalId && ag.approvals?.[approvalId]) {
+            ag.approvals[approvalId].consumedMessageId = msgId;
+            ag.approvals[approvalId].executionResult = 'ok';
+          }
+          wa.auditLog = wa.auditLog || [];
+          wa.auditLog.push({
+            id: `wa_audit_${wa.auditLog.length + 1}`,
+            at: outAt,
+            action: dryRun ? 'send_simulated' : 'send_dispatched',
+            phone,
+            actor,
+            messageId: msgId,
+            detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
+          });
+          return { ok: true };
+        });
+        reload();
+      } else {
+        conv.lastOutboundAt = outAt;
+        conv.needsReply = false;
+        conv.messages.push(outMsg);
+        if (reportDedupKey) {
+          sentReports[reportDedupKey] = { at: outAt, messageId: msgId, dryRun, status: 'sent' };
+        }
+        if (!preApproved && approvalId && approvalVerifier) {
+          // Record final message ID on already-consumed approval
+          if (store?.getState()?.agent?.approvals?.[approvalId]) {
+            store.getState().agent.approvals[approvalId].consumedMessageId = msgId;
+            store.getState().agent.approvals[approvalId].executionResult = 'ok';
+          }
+        }
+        logAudit({
+          action: dryRun ? 'send_simulated' : 'send_dispatched',
+          phone,
+          actor,
+          messageId: msgId,
+          detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
+        });
+        flush();
       }
-      if (!preApproved && approvalId && approvalConsumer) {
-        approvalConsumer(approvalId, msgId);
-      }
-
-      logAudit({
-        action: dryRun ? 'send_simulated' : 'send_dispatched',
-        phone,
-        actor,
-        messageId: msgId,
-        detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
-      });
-      flush();
 
       return { ok: true, id: msgId, dryRun, status: dryRun ? 'simulated' : 'sent', mode: templateMeta ? 'template' : 'free_text' };
     } finally {

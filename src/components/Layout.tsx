@@ -11,6 +11,7 @@ import {
   LayoutTemplate,
   Lock,
   LogOut,
+  MessageSquare,
   Moon,
   Package,
   Plus,
@@ -72,6 +73,7 @@ const NAV_ITEMS: {
   { id: 'storefront', label: 'ستور المحل أونلاين', shortLabel: 'الستور', classicLabel: 'المتجر', icon: Store, accent: 'text-teal-600 bg-teal-500/15' },
   { id: 'staff', label: 'الموظفين والعمولات', shortLabel: 'الموظفين', classicLabel: 'الموظفين', icon: UserCog, accent: 'text-purple-600 bg-purple-500/15' },
   { id: 'reports', label: 'التقارير والتحليلات', shortLabel: 'التقارير', classicLabel: 'تقارير', icon: BarChart3, accent: 'text-cyan-600 bg-cyan-500/15' },
+  { id: 'whatsapp_inbox', label: 'صندوق وارد واتساب', shortLabel: 'واتساب', classicLabel: 'واتساب', icon: MessageSquare, accent: 'text-emerald-600 bg-emerald-500/15' },
   { id: 'settings', label: 'الإعدادات والسياسات', shortLabel: 'الإدارة', classicLabel: 'إعدادات', icon: Settings, accent: 'text-slate-500 bg-slate-500/15' },
 ];
 

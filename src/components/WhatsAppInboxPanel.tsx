@@ -7,6 +7,7 @@ import {
   UserCheck,
   CheckCircle2,
   XCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 
@@ -37,6 +38,10 @@ export interface InboxConversationItem {
 interface WhatsAppInboxPanelProps {
   conversations: InboxConversationItem[];
   dryRun?: boolean;
+  loading?: boolean;
+  savingPhone?: string;
+  errorMessage?: string | null;
+  onRefresh?: () => void;
   onUpdateConversation?: (phone: string, patch: Partial<InboxConversationItem>) => void;
 }
 
@@ -47,11 +52,14 @@ interface WhatsAppInboxPanelProps {
 export function WhatsAppInboxPanel({
   conversations,
   dryRun = true,
+  loading = false,
+  savingPhone = '',
+  errorMessage = null,
+  onRefresh,
   onUpdateConversation,
 }: WhatsAppInboxPanelProps) {
   const { isOwner, currentAppUser, customers, staff } = useStore();
-  const canAccessInbox =
-    isOwner || currentAppUser?.role === 'manager';
+  const canAccessInbox = isOwner || currentAppUser?.role === 'manager';
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'pending' | 'handoff' | 'closed'>('all');
@@ -116,13 +124,34 @@ export function WhatsAppInboxPanel({
             <option value="handoff">محوّلة لموظف</option>
             <option value="closed">مغلقة</option>
           </select>
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold inline-flex items-center gap-1 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50"
+              title="تحديث المحادثات"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>تحديث</span>
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 min-h-[340px]">
+      {errorMessage && (
+        <div className="px-4 py-2.5 bg-rose-500/10 border-b border-rose-500/30 text-rose-500 font-bold flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 min-h-[360px]">
         {/* Conversations list */}
-        <div className="border-l border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[420px] overflow-y-auto">
-          {filtered.length === 0 ? (
+        <div className="border-l border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[460px] overflow-y-auto">
+          {loading && conversations.length === 0 ? (
+            <div className="p-6 text-center text-slate-400 font-bold">جاري تحميل المحادثات...</div>
+          ) : filtered.length === 0 ? (
             <div className="p-6 text-center text-slate-400 font-bold">لا توجد محادثات مطابقة حالياً</div>
           ) : (
             filtered.map((c) => {
@@ -170,6 +199,24 @@ export function WhatsAppInboxPanel({
                 </div>
 
                 <select
+                  disabled={savingPhone === selected.phone}
+                  value={selected.status}
+                  onChange={(e) =>
+                    onUpdateConversation?.(selected.phone, {
+                      status: e.target.value as InboxConversationItem['status'],
+                    })
+                  }
+                  className="h-7 px-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-[11px]"
+                  title="حالة المحادثة"
+                >
+                  <option value="open">مفتوحة</option>
+                  <option value="pending">قيد الانتظار</option>
+                  <option value="handoff">محوّلة لموظف</option>
+                  <option value="closed">مغلقة</option>
+                </select>
+
+                <select
+                  disabled={savingPhone === selected.phone}
                   value={selected.assignedTo}
                   onChange={(e) => onUpdateConversation?.(selected.phone, { assignedTo: e.target.value })}
                   className="h-7 px-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-[11px]"
@@ -184,6 +231,7 @@ export function WhatsAppInboxPanel({
                 </select>
 
                 <select
+                  disabled={savingPhone === selected.phone}
                   value={selected.linkedCustomerId}
                   onChange={(e) => onUpdateConversation?.(selected.phone, { linkedCustomerId: e.target.value })}
                   className="h-7 px-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-[11px]"
@@ -199,8 +247,9 @@ export function WhatsAppInboxPanel({
 
                 <button
                   type="button"
+                  disabled={savingPhone === selected.phone}
                   onClick={() => onUpdateConversation?.(selected.phone, { optedIn: !selected.optedIn })}
-                  className={`h-7 px-2 rounded-lg font-bold text-[10px] inline-flex items-center gap-1 border ${
+                  className={`h-7 px-2 rounded-lg font-bold text-[10px] inline-flex items-center gap-1 border disabled:opacity-50 ${
                     selected.optedIn
                       ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
                       : 'bg-slate-200/70 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'
@@ -211,7 +260,7 @@ export function WhatsAppInboxPanel({
                 </button>
               </div>
 
-              <div className="flex-1 p-3 space-y-2 max-h-[300px] overflow-y-auto">
+              <div className="flex-1 p-3 space-y-2 max-h-[320px] overflow-y-auto">
                 {selected.messages.map((m) => (
                   <div
                     key={m.id}
@@ -232,7 +281,7 @@ export function WhatsAppInboxPanel({
 
               <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 text-[10px] text-slate-400 flex items-center gap-1.5">
                 <UserCheck className="w-3.5 h-3.5 text-sky-500" />
-                <span>أي إرسال لعميل خارج نافذة 24 ساعة يتطلب قالباً معتمداً من Meta، والرسائل غير الأساسية تتطلب موافقة صريحة مسجلة.</span>
+                <span>أي إرسال لعميل خارج نافذة 24 ساعة يتطلب قالباً معتمداً من Meta، وكل تعديل يُسجّل في سجل التدقيق باسم المستخدم.</span>
               </div>
             </>
           )}

@@ -1,0 +1,286 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function loadFirebaseConfig() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, '..', 'firebase-applet-config.json'), 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Decodes a Firestore REST typed Value object into plain JS.
+ */
+export function decodeFirestoreValue(value) {
+  if (!value || typeof value !== 'object') return null;
+  if ('nullValue' in value) return null;
+  if ('booleanValue' in value) return Boolean(value.booleanValue);
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('doubleValue' in value) return Number(value.doubleValue);
+  if ('timestampValue' in value) return String(value.timestampValue);
+  if ('stringValue' in value) return String(value.stringValue);
+  if ('arrayValue' in value) {
+    const items = Array.isArray(value.arrayValue?.values) ? value.arrayValue.values : [];
+    return items.map(decodeFirestoreValue);
+  }
+  if ('mapValue' in value) {
+    const fields = value.mapValue?.fields || {};
+    const out = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * Encodes a plain JS value into a Firestore REST typed Value object.
+ */
+export function encodeFirestoreValue(value) {
+  if (value === null || value === undefined) return { nullValue: null };
+  if (typeof value === 'boolean') return { booleanValue: value };
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return { nullValue: null };
+    return Number.isInteger(value) ? { integerValue: String(value) } : { doubleValue: value };
+  }
+  if (typeof value === 'string') return { stringValue: value };
+  if (Array.isArray(value)) {
+    return { arrayValue: { values: value.map(encodeFirestoreValue) } };
+  }
+  if (typeof value === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue;
+      fields[k] = encodeFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { nullValue: null };
+}
+
+export function decodeFirestoreDoc(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const out = {};
+  if (doc.name) {
+    const parts = String(doc.name).split('/');
+    out.id = parts[parts.length - 1];
+  }
+  const fields = doc.fields || {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+/**
+ * Creates a Google OAuth2 access token provider using:
+ * 1) Service account JSON file (GOOGLE_APPLICATION_CREDENTIALS) via RS256 JWT (no external deps)
+ * 2) GCP Cloud Run Metadata Server (default ADC on Cloud Run)
+ */
+export function createGoogleAccessTokenProvider({
+  scope = 'https://www.googleapis.com/auth/datastore',
+  credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS || '',
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  let cachedToken = '';
+  let expiresAtMs = 0;
+
+  return async function getAccessToken() {
+    if (cachedToken && Date.now() < expiresAtMs - 60_000) {
+      return cachedToken;
+    }
+
+    if (credentialsPath && fs.existsSync(credentialsPath)) {
+      const sa = JSON.parse(fs.readFileSync(credentialsPath, 'utf8'));
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const claim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope,
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          exp: nowSec + 3600,
+          iat: nowSec,
+        })
+      ).toString('base64url');
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${header}.${claim}`);
+      const sig = signer.sign(sa.private_key, 'base64url');
+      const jwt = `${header}.${claim}.${sig}`;
+
+      const resp = await fetchImpl(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: jwt,
+        }).toString(),
+      });
+      if (!resp.ok) {
+        throw new Error(`OAuth token exchange failed (HTTP ${resp.status})`);
+      }
+      const data = await resp.json();
+      cachedToken = String(data.access_token || '');
+      expiresAtMs = Date.now() + Number(data.expires_in || 3600) * 1000;
+      if (!cachedToken) throw new Error('Empty OAuth access token');
+      return cachedToken;
+    }
+
+    // Cloud Run / GCE Metadata server ADC
+    const metaResp = await fetchImpl(
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+      { headers: { 'Metadata-Flavor': 'Google' } }
+    );
+    if (!metaResp.ok) {
+      throw new Error('Server Firestore credentials are not configured');
+    }
+    const meta = await metaResp.json();
+    cachedToken = String(meta.access_token || '');
+    expiresAtMs = Date.now() + Number(meta.expires_in || 300) * 1000;
+    if (!cachedToken) throw new Error('Empty metadata access token');
+    return cachedToken;
+  };
+}
+
+/**
+ * Strictly READ-ONLY Firestore REST ERP Data Provider.
+ * - Exposes ONLY query/get methods — ZERO write/patch/delete/commit capability.
+ * - Workspace ownerId is ALWAYS server-configured (callers can NEVER override ownerId).
+ */
+export function createFirestoreErpDataProvider(options = {}) {
+  const cfg = loadFirebaseConfig();
+  const projectId = String(options.projectId || process.env.FIRESTORE_PROJECT_ID || cfg.projectId || '').trim();
+  const databaseId = String(
+    options.databaseId || process.env.FIRESTORE_DATABASE_ID || cfg.firestoreDatabaseId || '(default)'
+  ).trim();
+  const ownerId = String(options.ownerId || process.env.ERP_WORKSPACE_OWNER_ID || '').trim();
+  const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch;
+  const tokenProvider =
+    typeof options.tokenProvider === 'function'
+      ? options.tokenProvider
+      : createGoogleAccessTokenProvider({
+          scope: 'https://www.googleapis.com/auth/datastore',
+          fetchImpl,
+        });
+
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents`;
+
+  const isConfigured = () => Boolean(projectId && databaseId && ownerId);
+
+  const queryByOwner = async (collectionId, maxDocs = 5000) => {
+    const token = await tokenProvider();
+    const resp = await fetchImpl(`${baseUrl}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'ownerId' },
+              op: 'EQUAL',
+              value: { stringValue: ownerId },
+            },
+          },
+          limit: maxDocs,
+        },
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Read-only Firestore query failed on ${collectionId} (HTTP ${resp.status})`);
+    }
+    const rows = await resp.json();
+    if (!Array.isArray(rows)) return [];
+    const docs = [];
+    for (const row of rows) {
+      if (row && row.document) docs.push(decodeFirestoreDoc(row.document));
+    }
+    return docs;
+  };
+
+  const getDocument = async (collectionId, docId) => {
+    const token = await tokenProvider();
+    const resp = await fetchImpl(
+      `${baseUrl}/${encodeURIComponent(collectionId)}/${encodeURIComponent(String(docId))}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (resp.status === 404) return null;
+    if (!resp.ok) {
+      throw new Error(`Read-only Firestore get failed on ${collectionId} (HTTP ${resp.status})`);
+    }
+    return decodeFirestoreDoc(await resp.json());
+  };
+
+  /**
+   * Fetches the full read-only ERP dataset for the configured workspace ownerId.
+   * Never mutates any ERP document.
+   */
+  const fetchDataset = async () => {
+    if (!isConfigured()) {
+      throw new Error('ERP_DATA_PROVIDER_NOT_CONFIGURED');
+    }
+    const [sales, transactions, customers, products, repairs, installments, settingsDoc] =
+      await Promise.all([
+        queryByOwner('sales'),
+        queryByOwner('transactions'),
+        queryByOwner('customers'),
+        queryByOwner('products'),
+        queryByOwner('repairs'),
+        queryByOwner('installments'),
+        getDocument('settings', ownerId),
+      ]);
+
+    return {
+      sales,
+      transactions,
+      customers,
+      products,
+      repairs,
+      installments,
+      settings: settingsDoc || {},
+    };
+  };
+
+  /**
+   * Looks up an app user's verified role server-side (read-only) for API RBAC.
+   */
+  const getAppUserRole = async (uid) => {
+    const cleanUid = String(uid || '').trim();
+    if (!cleanUid || !isConfigured()) return null;
+    if (cleanUid === ownerId) {
+      return { uid: cleanUid, ownerId, role: 'owner', active: true };
+    }
+    const userDoc = await getDocument('appUsers', cleanUid);
+    if (!userDoc || userDoc.ownerId !== ownerId) return null;
+    return {
+      uid: cleanUid,
+      ownerId,
+      role: String(userDoc.role || 'viewer'),
+      active: userDoc.active !== false,
+      displayName: String(userDoc.displayName || userDoc.username || cleanUid),
+    };
+  };
+
+  return {
+    isConfigured,
+    getProjectInfo: () => ({ projectId, databaseId, hasOwnerId: Boolean(ownerId) }),
+    fetchDataset,
+    getAppUserRole,
+  };
+}

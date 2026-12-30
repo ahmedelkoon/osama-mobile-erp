@@ -16,6 +16,7 @@ import { CustomersAndStaffPage } from './pages/CustomersAndStaffPage';
 import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
 import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
 import { TradePosPage } from './pages/TradePosPage';
+import { WhatsAppInboxPage } from './pages/WhatsAppInboxPage';
 import type { NavSection, UiMode } from './types';
 
 function isPublicStoreRoute(): boolean {
@@ -438,6 +439,8 @@ function AppShell() {
         return <CustomersAndStaffPage mode="staff" />;
       case 'reports':
         return <ReportsAndSettingsPage mode="reports" uiMode={uiMode} onChangeUiMode={changeUiMode} />;
+      case 'whatsapp_inbox':
+        return <WhatsAppInboxPage />;
       case 'settings':
         return <ReportsAndSettingsPage mode="settings" uiMode={uiMode} onChangeUiMode={changeUiMode} />;
     }

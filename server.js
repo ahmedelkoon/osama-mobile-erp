@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createPersistentStore } from './server/persistentStore.js';
+import { createFirestoreStore } from './server/firestoreStore.js';
+import { createFirestoreErpDataProvider } from './server/erpDataProvider.js';
 import {
   createWhatsAppService,
   handleWebhookVerify,
@@ -13,6 +16,7 @@ import {
 import {
   createAgentService,
   ALL_AGENT_SCOPES,
+  DEFAULT_CATCHUP_MAX_DAYS,
   buildDailyReport,
   buildScheduledReportSummary,
   getDueScheduledReports,
@@ -23,18 +27,30 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const distDir = path.join(__dirname, 'dist');
+const isProdRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
 
-// Persistent server-side state (single-instance local testing; swap adapter for Firestore/GCS before multi-instance Cloud Run)
-// throwOnCorrupt: false keeps /api/health (degraded) and /api/whatsapp-agent/restore reachable!
+// Choose cloud Firestore store in production/Cloud Run or when explicitly requested
+const requestedBackend = String(process.env.WA_AGENT_STORE_BACKEND || '').toLowerCase();
+const useFirestoreStore = requestedBackend === 'firestore' || (isProdRuntime && requestedBackend !== 'file');
 const stateFile =
   process.env.WA_AGENT_STATE_FILE || path.join(__dirname, '.data', 'whatsapp-agent-state.json');
-const persistentStore = createPersistentStore(stateFile, { throwOnCorrupt: false });
+
+const persistentStore = useFirestoreStore
+  ? createFirestoreStore()
+  : createPersistentStore(stateFile, { throwOnCorrupt: false });
+
+if (useFirestoreStore) {
+  await persistentStore.load();
+}
 if (persistentStore.isDegraded()) {
-  // Log full diagnostic internally only — NEVER expose filesystem paths via HTTP responses
-  console.error('[STORE_DEGRADED]', persistentStore.getLoadError());
+  // Log full diagnostic internally only — NEVER expose filesystem paths or secrets via HTTP responses
+  console.error('[STORE_DEGRADED]', persistentStore.getLoadError() || persistentStore.getLastSaveError());
 }
 
-// Server-side-only instances (dryRun=true by default; zero real messages sent in this batch)
+// Strictly read-only Firestore REST ERP data provider (NEVER writes to ERP collections)
+const erpDataProvider = createFirestoreErpDataProvider();
+
+// Server-side-only instances (dryRun=true by default; zero real messages sent until Ahmed approves)
 const agentService = createAgentService({
   store: persistentStore,
   rateLimitPerMinute: Number(process.env.AGENT_RATE_LIMIT_PER_MIN) || 60,
@@ -47,6 +63,7 @@ const whatsappService = createWhatsAppService({
   unansweredMinutesThreshold: Number(process.env.WA_UNANSWERED_MINUTES) || 30,
   approvalVerifier: (approvalId, ctx) => agentService.verifyApprovalRecord(approvalId, ctx),
   approvalConsumer: (approvalId, messageId) => agentService.consumeApprovalRecord(approvalId, messageId),
+  approvalReleaser: (approvalId, reason) => agentService.releaseApprovalReservation(approvalId, reason),
 });
 
 // Fixed-length SHA-256 timing-safe compare so key length is NEVER leaked by early return
@@ -54,6 +71,65 @@ function timingSafeEqualsStr(a, b) {
   const hashA = crypto.createHash('sha256').update(String(a || ''), 'utf8').digest();
   const hashB = crypto.createHash('sha256').update(String(b || ''), 'utf8').digest();
   return crypto.timingSafeEqual(hashA, hashB);
+}
+
+// Cached Google public X.509 certs for zero-dependency Firebase Auth ID Token verification
+let cachedCerts = null;
+let cachedCertsExpMs = 0;
+
+async function getFirebasePublicCerts() {
+  if (cachedCerts && Date.now() < cachedCertsExpMs) return cachedCerts;
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) throw new Error('Failed to load Firebase certs');
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
+  cachedCerts = await resp.json();
+  cachedCertsExpMs = Date.now() + ttlMs;
+  return cachedCerts;
+}
+
+async function verifyFirebaseIdToken(idToken) {
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+  const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  if (header.alg !== 'RS256' || !header.kid) return null;
+
+  const projectId = erpDataProvider.getProjectInfo().projectId;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !projectId ||
+    payload.aud !== projectId ||
+    payload.iss !== `https://securetoken.google.com/${projectId}` ||
+    !payload.sub ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec
+  ) {
+    return null;
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const cert = certs[header.kid];
+  if (!cert) return null;
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  const ok = verifier.verify(cert, Buffer.from(sigB64, 'base64url'));
+  if (!ok) return null;
+  return { uid: String(payload.sub), email: String(payload.email || '') };
+}
+
+function getTestAuthUser(bearerToken) {
+  if (isProdRuntime || process.env.ALLOW_TEST_AUTH !== 'true') return null;
+  try {
+    const map = JSON.parse(process.env.TEST_AUTH_USERS_JSON || '{}');
+    return map && typeof map === 'object' ? map[bearerToken] || null : null;
+  } catch {
+    return null;
+  }
 }
 
 function requireOwnerKey(req, res, next) {
@@ -65,17 +141,92 @@ function requireOwnerKey(req, res, next) {
   if (!provided || !timingSafeEqualsStr(provided, configured)) {
     return res.status(401).json({ error: 'Unauthorized owner action' });
   }
+  req.authActor = 'owner';
   next();
 }
 
+/**
+ * Allows Owner Admin Key OR verified Firebase ID Token with server-verified role owner/manager.
+ * Strictly returns 403 for cashiers/technicians/viewers and 401 for unauthenticated requests.
+ */
+async function requireOwnerOrManagerAuth(req, res, next) {
+  try {
+    const configuredOwnerKey = process.env.OWNER_ADMIN_KEY || '';
+    const providedOwnerKey = req.get('X-Owner-Admin-Key') || '';
+    if (configuredOwnerKey && providedOwnerKey && timingSafeEqualsStr(providedOwnerKey, configuredOwnerKey)) {
+      req.authActor = 'owner';
+      req.authRole = 'owner';
+      return next();
+    }
+
+    const authHeader = req.get('Authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearer) {
+      return res.status(401).json({ error: 'Authentication required', code: 'UNAUTHORIZED' });
+    }
+
+    const testUser = getTestAuthUser(bearer);
+    let userRoleInfo = null;
+    if (testUser) {
+      userRoleInfo = testUser;
+    } else {
+      const verified = await verifyFirebaseIdToken(bearer);
+      if (!verified) {
+        return res.status(401).json({ error: 'Invalid or expired authentication token', code: 'UNAUTHORIZED' });
+      }
+      userRoleInfo = await erpDataProvider.getAppUserRole(verified.uid);
+    }
+
+    if (!userRoleInfo || userRoleInfo.active === false) {
+      return res.status(403).json({ error: 'الحساب غير مفعّل أو غير مصرح له', code: 'FORBIDDEN' });
+    }
+    if (userRoleInfo.role !== 'owner' && userRoleInfo.role !== 'manager') {
+      return res.status(403).json({
+        error: 'صندوق وارد واتساب مخصص للمالك والمشرف فقط — محجوب عن الكاشير.',
+        code: 'FORBIDDEN',
+      });
+    }
+    req.authActor = String(userRoleInfo.displayName || userRoleInfo.uid || userRoleInfo.role);
+    req.authRole = userRoleInfo.role;
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Authentication verification failed', code: 'UNAUTHORIZED' });
+  }
+}
+
 function requireHealthyStore(_req, res, next) {
-  if (persistentStore.hasLoadError()) {
+  if (persistentStore.isDegraded()) {
+    const reason = persistentStore.getPublicHealthReason() || 'state_corrupted';
     return res.status(503).json({
-      error: 'ملف حالة واتساب/الوكيل تالف ومعزول — يرجى الاستعادة عبر POST /api/whatsapp-agent/restore',
-      code: 'STATE_CORRUPTED',
+      ok: false,
+      retryable: true,
+      code: reason === 'save_failed' ? 'SAVE_FAILED' : 'STATE_CORRUPTED',
+      storeStatus: reason,
+      error:
+        reason === 'save_failed'
+          ? 'تم إيقاف العملية مؤقتاً بسبب فشل حفظ الحالة — أعد المحاولة بعد التعافي.'
+          : 'ملف حالة واتساب/الوكيل تالف ومعزول — يرجى الاستعادة عبر POST /api/whatsapp-agent/restore',
     });
   }
   next();
+}
+
+function canUseTestDataset() {
+  // NEVER allow caller-supplied dataset in production / Cloud Run
+  return !isProdRuntime && process.env.ALLOW_TEST_DATASET === 'true';
+}
+
+async function resolveErpDataset(req) {
+  if (erpDataProvider.isConfigured()) {
+    return { source: 'firestore_admin', dataset: await erpDataProvider.fetchDataset() };
+  }
+  if (canUseTestDataset()) {
+    return {
+      source: 'test_dataset',
+      dataset: req.body?.dataset && typeof req.body.dataset === 'object' ? req.body.dataset : {},
+    };
+  }
+  return null;
 }
 
 app.disable('x-powered-by');
@@ -103,7 +254,9 @@ app.get('/api/health', (_req, res) => {
   res.status(degraded ? 500 : 200).json({
     status: degraded ? 'degraded' : 'ok',
     service: 'osama-mobile-erp',
+    storeBackend: useFirestoreStore ? 'firestore' : 'file',
     whatsappDryRun: whatsappService.dryRun,
+    erpDataProviderConfigured: erpDataProvider.isConfigured(),
     ...(degraded ? { storeStatus: persistentStore.getPublicHealthReason() || 'state_corrupted' } : {}),
     timestamp: new Date().toISOString(),
   });
@@ -128,7 +281,7 @@ app.post('/api/whatsapp/webhook', requireHealthyStore, (req, res) => {
   return res.json({ ok: true, ...summary });
 });
 
-app.get('/api/whatsapp/templates', requireOwnerKey, (_req, res) => {
+app.get('/api/whatsapp/templates', requireOwnerOrManagerAuth, (_req, res) => {
   res.json({
     ok: true,
     dryRun: whatsappService.dryRun,
@@ -148,7 +301,7 @@ app.delete('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealt
   res.json(result);
 });
 
-app.get('/api/whatsapp/inbox', requireOwnerKey, requireHealthyStore, (req, res) => {
+app.get('/api/whatsapp/inbox', requireOwnerOrManagerAuth, requireHealthyStore, (req, res) => {
   const q = String(req.query.q || '');
   const status = String(req.query.status || 'all');
   res.json({
@@ -159,8 +312,8 @@ app.get('/api/whatsapp/inbox', requireOwnerKey, requireHealthyStore, (req, res) 
   });
 });
 
-app.patch('/api/whatsapp/conversations/:phone', requireOwnerKey, requireHealthyStore, (req, res) => {
-  const conv = whatsappService.updateConversationMeta(req.params.phone, req.body || {}, 'owner');
+app.patch('/api/whatsapp/conversations/:phone', requireOwnerOrManagerAuth, requireHealthyStore, (req, res) => {
+  const conv = whatsappService.updateConversationMeta(req.params.phone, req.body || {}, req.authActor || 'owner');
   res.json({ ok: true, conversation: conv });
 });
 
@@ -192,13 +345,17 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
       morningTime: process.env.WA_MORNING_REPORT_TIME || '09:00',
       eveningTime: process.env.WA_EVENING_REPORT_TIME || '23:30',
     };
+    const catchUpMaxDays = Math.max(
+      1,
+      Math.min(14, Number(process.env.WA_REPORT_CATCHUP_DAYS) || DEFAULT_CATCHUP_MAX_DAYS)
+    );
     const hasCallerClock =
       req.body &&
       Object.prototype.hasOwnProperty.call(req.body, 'nowIso') &&
       req.body.nowIso !== undefined &&
       req.body.nowIso !== null &&
       req.body.nowIso !== '';
-    if (hasCallerClock && process.env.ALLOW_TEST_CLOCK !== 'true') {
+    if (hasCallerClock && (isProdRuntime || process.env.ALLOW_TEST_CLOCK !== 'true')) {
       return res.status(400).json({
         ok: false,
         code: 'CALLER_CLOCK_FORBIDDEN',
@@ -213,31 +370,37 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
         error: 'صيغة الوقت (nowIso) غير صالحة.',
       });
     }
-    const dueList = getDueScheduledReports(nowDate, schedule, (k) => whatsappService.hasSentReport(k));
-    if (dueList.length === 0) return res.json({ ok: true, skipped: true, reason: 'no report due' });
+    const dueList = getDueScheduledReports(
+      nowDate,
+      schedule,
+      (k) => whatsappService.hasSentReport(k),
+      { maxDays: catchUpMaxDays }
+    );
+    if (dueList.length === 0) {
+      return res.json({ ok: true, skipped: true, reason: 'no report due', catchUpMaxDays });
+    }
 
     const recipient = process.env.WHATSAPP_RECIPIENT_PHONE || '';
     if (!recipient) {
       return res.status(503).json({ ok: false, error: 'WHATSAPP_RECIPIENT_PHONE is not configured' });
     }
 
-    // Never send placeholder [dateKey, reportType] strings — require real ERP data provider (or explicit test dataset mode)
-    const allowTestDataset = process.env.ALLOW_TEST_DATASET === 'true';
-    if (!allowTestDataset) {
+    const resolved = await resolveErpDataset(req);
+    if (!resolved) {
       return res.status(503).json({
         ok: false,
         code: 'ERP_DATA_PROVIDER_NOT_CONFIGURED',
         error: 'مصدر بيانات ERP الخادمي (Firestore Admin Read-Only) غير مفعّل بعد — لا يُرسل تقرير بقيم نائبة أو فارغة.',
+        catchUpMaxDays,
         pendingReports: dueList,
       });
     }
 
-    const dataset = req.body?.dataset && typeof req.body.dataset === 'object' ? req.body.dataset : {};
     const results = [];
     for (const due of dueList) {
       const report = buildDailyReport(
         {
-          ...dataset,
+          ...resolved.dataset,
           unansweredWhatsApp: whatsappService.getUnansweredConversations(),
         },
         {
@@ -258,10 +421,18 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
       });
       results.push({ due, summary, sendRes });
       if (!sendRes.ok && sendRes.code !== 'ALREADY_SENT') {
-        return res.status(sendRes.status || 400).json({ ok: false, due, summary, sendRes, results });
+        return res.status(sendRes.status || 400).json({
+          ok: false,
+          source: resolved.source,
+          catchUpMaxDays,
+          due,
+          summary,
+          sendRes,
+          results,
+        });
       }
     }
-    return res.json({ ok: true, count: results.length, results });
+    return res.json({ ok: true, source: resolved.source, catchUpMaxDays, count: results.length, results });
   } catch (err) {
     console.error('[REPORT_TICK_ERROR]', err instanceof Error ? err.message : 'unknown');
     return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر تنفيذ فحص التقرير المجدول حالياً.' });
@@ -289,30 +460,35 @@ app.post('/api/agent/keys/:id/revoke', requireOwnerKey, requireHealthyStore, (re
   res.json(result);
 });
 
-app.post('/api/agent/reports/daily', requireHealthyStore, (req, res) => {
-  const rawKey = req.get('X-Agent-Key') || '';
-  const auth = agentService.authenticate(rawKey);
-  if (!auth.ok) return res.status(auth.status || 401).json({ error: auth.error });
+app.post('/api/agent/reports/daily', requireHealthyStore, async (req, res) => {
+  try {
+    const rawKey = req.get('X-Agent-Key') || '';
+    const auth = agentService.authenticate(rawKey);
+    if (!auth.ok) return res.status(auth.status || 401).json({ error: auth.error });
 
-  const allowTestDataset = process.env.ALLOW_TEST_DATASET === 'true';
-  if (!allowTestDataset) {
-    return res.status(503).json({
-      error: 'مصدر بيانات ERP الخادمي (Firestore Admin Read-Only) غير مفعّل بعد — لا يُسمح للأجنت بإرسال أرقام من طرفه.',
-      code: 'ERP_DATA_PROVIDER_NOT_CONFIGURED',
-    });
+    const resolved = await resolveErpDataset(req);
+    if (!resolved) {
+      return res.status(503).json({
+        error: 'مصدر بيانات ERP الخادمي (Firestore Admin Read-Only) غير مفعّل بعد — لا يُسمح للأجنت بإرسال أرقام من طرفه.',
+        code: 'ERP_DATA_PROVIDER_NOT_CONFIGURED',
+      });
+    }
+
+    const { dateKey, reportType } = req.body || {};
+    const result = agentService.readDailyReport(
+      rawKey,
+      {
+        ...resolved.dataset,
+        unansweredWhatsApp: whatsappService.getUnansweredConversations(),
+      },
+      { dateKey, reportType }
+    );
+    if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
+    res.json({ ...result, dataSource: resolved.source });
+  } catch (err) {
+    console.error('[AGENT_REPORT_ERROR]', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر قراءة التقرير اليومي حالياً.' });
   }
-
-  const { dataset = {}, dateKey, reportType } = req.body || {};
-  const result = agentService.readDailyReport(
-    rawKey,
-    {
-      ...dataset,
-      unansweredWhatsApp: whatsappService.getUnansweredConversations(),
-    },
-    { dateKey, reportType }
-  );
-  if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
-  res.json(result);
 });
 
 app.get('/api/agent/approvals', requireOwnerKey, requireHealthyStore, (_req, res) => {
@@ -354,11 +530,11 @@ app.get('/api/whatsapp-agent/backup', requireOwnerKey, (_req, res) => {
   }
 });
 
-app.post('/api/whatsapp-agent/restore', requireOwnerKey, (req, res) => {
+app.post('/api/whatsapp-agent/restore', requireOwnerKey, async (req, res) => {
   try {
     const candidate =
       req.body && Object.prototype.hasOwnProperty.call(req.body, 'backup') ? req.body.backup : req.body;
-    const result = persistentStore.restoreBackup(candidate);
+    const result = await persistentStore.restoreBackup(candidate);
     if (!result.ok) return res.status(400).json(result);
     // Immediately reload live memory in both services so no restart is needed
     agentService.reload();

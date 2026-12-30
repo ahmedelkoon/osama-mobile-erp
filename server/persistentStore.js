@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { redactSecrets } from './whatsappService.js';
 
-const DEFAULT_STATE = () => ({
+export const DEFAULT_STATE = () => ({
   version: 1,
   whatsapp: {
     seenMessageIds: [],
@@ -12,6 +12,7 @@ const DEFAULT_STATE = () => ({
     sentReports: {},
     sentAlerts: {},
     ownerApprovedTemplates: {},
+    sendTimestamps: [],
   },
   agent: {
     agents: {},
@@ -68,7 +69,7 @@ const MAX_AUDIT_ENTRIES = 20_000;
 const MAX_MAP_ENTRIES = 10_000;
 const MAX_STR_LEN = 10_000;
 
-function stripSecretsDeep(value) {
+export function stripSecretsDeep(value) {
   if (Array.isArray(value)) return value.map(stripSecretsDeep);
   if (value && typeof value === 'object') {
     const out = {};
@@ -179,6 +180,7 @@ export function validateBackupSchema(obj) {
       'sentReports',
       'sentAlerts',
       'ownerApprovedTemplates',
+      'sendTimestamps',
     ])
   );
   if (!waKeys.ok) return fail(`حقل غير معروف في whatsapp: ${waKeys.key}`);
@@ -333,8 +335,24 @@ export function validateBackupSchema(obj) {
     for (const [k, v] of srEntries) {
       if (!isBoundedString(k, 128, false) || !isPlainObject(v)) return fail(`سجل sentReports غير صالح: ${k}`);
       if (!isBoundedString(v.at, 64, false)) return fail(`وقت sentReports غير صالح: ${k}`);
-      if (!isBoundedString(v.messageId, 256, false)) return fail(`معرف رسالة sentReports غير صالح: ${k}`);
+      const isReserved = v.status === 'reserved';
+      if (v.status !== undefined && v.status !== 'reserved' && v.status !== 'sent') {
+        return fail(`حالة sentReports غير صالحة: ${k}`);
+      }
+      if (!isBoundedString(v.messageId, 256, isReserved)) return fail(`معرف رسالة sentReports غير صالح: ${k}`);
       if (v.dryRun !== undefined && typeof v.dryRun !== 'boolean') return fail(`حقل dryRun غير صالح في sentReports: ${k}`);
+    }
+  }
+
+  if (obj.whatsapp.sendTimestamps !== undefined) {
+    if (!Array.isArray(obj.whatsapp.sendTimestamps) || obj.whatsapp.sendTimestamps.length > 5_000) {
+      return fail('حقل whatsapp.sendTimestamps يجب أن يكون مصفوفة ضمن الحد المسموح');
+    }
+    for (let i = 0; i < obj.whatsapp.sendTimestamps.length; i += 1) {
+      const ts = obj.whatsapp.sendTimestamps[i];
+      if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) {
+        return fail(`قيمة وقت إرسال غير صالحة في sendTimestamps[${i}]`);
+      }
     }
   }
 

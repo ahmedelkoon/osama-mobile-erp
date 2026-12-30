@@ -96,42 +96,67 @@ function toMinutes(hm) {
  * - Uses catch-up window (`>= scheduledTime` on that day) rather than exact minute equality.
  * - Also catches up a MISSED previous-day evening report after midnight (before morningTime), ONCE.
  */
+export const DEFAULT_CATCHUP_MAX_DAYS = 3;
+
 /**
- * Returns ALL due scheduled reports in Africa/Cairo timezone so a single evening tick
- * does NOT silently drop a missed morning report.
+ * Returns ALL due scheduled reports in Africa/Cairo timezone with a bounded multi-day
+ * catch-up window (default 3 days) in strict chronological order, so an outage or late
+ * evening tick never drops a missed morning or previous day's report.
  */
 export function getDueScheduledReports(
   now = new Date(),
   schedule = { morningTime: '09:00', eveningTime: '23:30' },
-  alreadySentFn = () => false
+  alreadySentFn = () => false,
+  options = {}
 ) {
+  const maxDays = Math.max(1, Math.min(14, Number(options.maxDays) || DEFAULT_CATCHUP_MAX_DAYS));
   const curMin = toMinutes(getCairoTimeHM(now));
   const morningMin = toMinutes(schedule.morningTime);
   const eveningMin = toMinutes(schedule.eveningTime);
   const todayKey = toCairoDateKey(now);
-  const yesterdayKey = addDays(todayKey, -1);
   const due = [];
 
-  // 1. After-midnight catch-up for yesterday's missed evening report (before morning report window)
-  const prevEveningKey = `evening:${yesterdayKey}`;
-  if (curMin < morningMin && !alreadySentFn(prevEveningKey)) {
-    due.push({ reportType: 'evening', dateKey: yesterdayKey, dedupKey: prevEveningKey });
-    return due;
+  // Walk chronologically from oldest catch-up day up to today
+  for (let offset = maxDays - 1; offset >= 1; offset -= 1) {
+    const dayKey = addDays(todayKey, -offset);
+    const prevDayKey = addDays(dayKey, -1);
+
+    // Morning report summarizing prevDayKey (sent on dayKey)
+    const morningKey = `morning:${prevDayKey}`;
+    if (!alreadySentFn(morningKey)) {
+      due.push({ reportType: 'morning', dateKey: prevDayKey, dedupKey: morningKey });
+    }
+    // Evening report summarizing dayKey
+    const eveningKey = `evening:${dayKey}`;
+    if (!alreadySentFn(eveningKey)) {
+      due.push({ reportType: 'evening', dateKey: dayKey, dedupKey: eveningKey });
+    }
   }
 
-  // 2. Same-day morning report (summarizing yesterday) once morningTime has passed
-  const morningKey = `morning:${yesterdayKey}`;
-  if (curMin >= morningMin && !alreadySentFn(morningKey)) {
-    due.push({ reportType: 'morning', dateKey: yesterdayKey, dedupKey: morningKey });
+  // Today's reports based on current Cairo clock
+  const yesterdayKey = addDays(todayKey, -1);
+  if (maxDays === 1 && curMin < morningMin) {
+    const prevEveningKey = `evening:${yesterdayKey}`;
+    if (!alreadySentFn(prevEveningKey)) {
+      due.push({ reportType: 'evening', dateKey: yesterdayKey, dedupKey: prevEveningKey });
+    }
+  }
+  const todayMorningKey = `morning:${yesterdayKey}`;
+  if (curMin >= morningMin && !alreadySentFn(todayMorningKey)) {
+    due.push({ reportType: 'morning', dateKey: yesterdayKey, dedupKey: todayMorningKey });
+  }
+  const todayEveningKey = `evening:${todayKey}`;
+  if (curMin >= eveningMin && !alreadySentFn(todayEveningKey)) {
+    due.push({ reportType: 'evening', dateKey: todayKey, dedupKey: todayEveningKey });
   }
 
-  // 3. Same-day evening report once eveningTime has passed
-  const eveningKey = `evening:${todayKey}`;
-  if (curMin >= eveningMin && !alreadySentFn(eveningKey)) {
-    due.push({ reportType: 'evening', dateKey: todayKey, dedupKey: eveningKey });
-  }
-
-  return due;
+  // Deduplicate defensively preserving chronological order
+  const seen = new Set();
+  return due.filter((item) => {
+    if (seen.has(item.dedupKey)) return false;
+    seen.add(item.dedupKey);
+    return true;
+  });
 }
 
 /**
@@ -161,12 +186,15 @@ export function buildScheduledReportSummary(report) {
 export function getDueScheduledReport(
   now = new Date(),
   schedule = { morningTime: '09:00', eveningTime: '23:30' },
-  alreadySentFn = () => false
+  alreadySentFn = () => false,
+  options = {}
 ) {
-  const list = getDueScheduledReports(now, schedule, alreadySentFn);
+  const list = getDueScheduledReports(now, schedule, alreadySentFn, options);
   if (list.length === 0) return null;
-  const evening = list.find((item) => item.reportType === 'evening');
-  return evening || list[0];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].reportType === 'evening') return list[i];
+  }
+  return list[list.length - 1];
 }
 
 /**
@@ -838,6 +866,15 @@ export function createAgentService(options = {}) {
   };
 
   const executeWithApproval = (rawKey, approvalId, executor, ctx = null) => {
+    if (store && typeof store.isDegraded === 'function' && store.isDegraded()) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'STORE_DEGRADED',
+        retryable: true,
+        error: 'تم إيقاف تنفيذ الموافقات مؤقتاً بسبب تدهور أو فشل حفظ الحالة — أعد المحاولة بعد التعافي.',
+      };
+    }
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
     const record = approvalId ? approvals[approvalId] : null;
@@ -884,13 +921,52 @@ export function createAgentService(options = {}) {
         error: 'مرفوض: تفاصيل التنفيذ لا تطابق سجل الموافقة المعتمد.',
       };
     }
-    const res = typeof executor === 'function' ? executor(record) : { ok: true };
+    // Write-ahead reservation: persist consumption BEFORE invoking executor so crash/save_failed never double-executes
+    const prevSnapshot = {
+      status: record.status,
+      consumedAt: record.consumedAt,
+      executionResult: record.executionResult,
+    };
     record.status = 'executed';
     record.consumedAt = new Date(nowFn()).toISOString();
-    record.executionResult = res?.ok === false ? String(res.error || 'failed') : 'ok';
+    record.executionResult = 'reserved';
+    const preSave = flush();
+    if (preSave && preSave.ok === false) {
+      record.status = prevSnapshot.status;
+      record.consumedAt = prevSnapshot.consumedAt;
+      record.executionResult = prevSnapshot.executionResult;
+      return {
+        ok: false,
+        status: 503,
+        code: 'SAVE_FAILED',
+        retryable: true,
+        error: 'فشل حفظ استهلاك الموافقة قبل التنفيذ — لم يُنفذ الإجراء لمنع التكرار.',
+      };
+    }
+
+    const res = typeof executor === 'function' ? executor(record) : { ok: true };
+    record.executionResult = (res?.ok === false ? String(res.error || 'failed') : 'ok').slice(0, 500);
     recordAudit({ agentId: auth.agent.id, action: 'write_executed_approved', detail: approvalId });
     flush();
     return { ok: true, result: res };
+  };
+
+  /**
+   * Releases an approval reservation ONLY when an external dispatch was unambiguously rejected (e.g. 401/429).
+   */
+  const releaseApprovalReservation = (approvalId, reason = '') => {
+    const record = approvalId ? approvals[approvalId] : null;
+    if (!record || !record.consumedAt || record.consumedMessageId) return false;
+    record.status = 'approved';
+    record.consumedAt = '';
+    record.executionResult = String(reason || '').slice(0, 500);
+    recordAudit({
+      agentId: record.requestedByAgentId,
+      action: 'approval_reservation_released',
+      detail: `${approvalId}:${String(reason || 'rejected').slice(0, 120)}`,
+    });
+    flush();
+    return true;
   };
 
   return {
@@ -903,6 +979,7 @@ export function createAgentService(options = {}) {
     decideApproval,
     verifyApprovalRecord,
     consumeApprovalRecord,
+    releaseApprovalReservation,
     executeWithApproval,
     getAgents: () =>
       Object.values(agents).map((a) => ({

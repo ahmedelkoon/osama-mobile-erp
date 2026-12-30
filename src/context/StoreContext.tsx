@@ -86,6 +86,7 @@ export const ALL_NAV_TABS: NavSection[] = [
   'customers',
   'staff',
   'reports',
+  'whatsapp_inbox',
   'settings',
 ];
 
@@ -4213,11 +4214,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const isPreviewMode = false;
   const isOwner = Boolean(user && workspaceOwnerId && user.uid === workspaceOwnerId);
-  const allowedTabs: NavSection[] = isOwner
+  const rawAllowedTabs: NavSection[] = isOwner
     ? ALL_NAV_TABS
     : currentAppUser?.allowedTabs?.length
     ? currentAppUser.allowedTabs
     : ['dashboard'];
+  const allowedTabs: NavSection[] =
+    isOwner || currentAppUser?.role === 'manager'
+      ? rawAllowedTabs.includes('whatsapp_inbox')
+        ? rawAllowedTabs
+        : [...rawAllowedTabs, 'whatsapp_inbox']
+      : rawAllowedTabs.filter((t) => t !== 'whatsapp_inbox');
   const canViewCosts = isOwner ? true : Boolean(currentAppUser?.canViewCosts);
   useEffect(() => {
     setActiveCurrencySymbol(settings.currencySymbol);
