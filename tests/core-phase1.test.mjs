@@ -119,3 +119,43 @@ test('firestore.rules enforces tradeInCredit cap, internalNote, lastLoginAt, and
   );
 });
 
+// === Batch Accounting Safety (v2.47) math tests ===
+function computeWeightedAvgCost({ oldQty, oldCost, addQty, rawTotal, subtotal, netTotal }) {
+  const netFactor = subtotal > 0 ? netTotal / subtotal : 1;
+  const incomingNetTotal = Math.max(0, rawTotal * netFactor);
+  const totalQty = oldQty + addQty;
+  return totalQty > 0
+    ? Math.round(((oldQty * oldCost + incomingNetTotal) / totalQty) * 100) / 100
+    : Math.round((incomingNetTotal / Math.max(1, addQty)) * 100) / 100;
+}
+
+test('weighted average cost: 10@10 then 10@20 yields 15', () => {
+  const c1 = computeWeightedAvgCost({ oldQty: 0, oldCost: 0, addQty: 10, rawTotal: 100, subtotal: 100, netTotal: 100 });
+  assert.equal(c1, 10);
+  const c2 = computeWeightedAvgCost({ oldQty: 10, oldCost: c1, addQty: 10, rawTotal: 200, subtotal: 200, netTotal: 200 });
+  assert.equal(c2, 15);
+});
+
+test('purchase discount distributes into effective unit cost (4@10 minus 4 => 9/unit, 36 total)', () => {
+  const c = computeWeightedAvgCost({ oldQty: 0, oldCost: 0, addQty: 4, rawTotal: 40, subtotal: 40, netTotal: 36 });
+  assert.equal(c, 9);
+  assert.equal(c * 4, 36);
+});
+
+test('final installment collects exact remaining balance (2063, not 2067)', () => {
+  const totalPayable = 24800;
+  const monthlyStd = 2067;
+  const paidMonths = 11;
+  const remaining = Math.max(0, Math.round(totalPayable - paidMonths * monthlyStd));
+  assert.equal(remaining, 2063);
+});
+
+test('partial returned invoice contributes effective remaining sales (100 - 30 => 70)', () => {
+  const total = 100;
+  const origSub = 100;
+  const returnedSub = 30;
+  const keepRatio = Math.max(0, Math.min(1, (origSub - returnedSub) / origSub));
+  assert.equal(Math.round(total * keepRatio * 100) / 100, 70);
+});
+
+

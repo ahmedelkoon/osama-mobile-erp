@@ -1262,16 +1262,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const invoiceNo = generateCode(prefix);
     const ts = resolveInvoiceTimestamp(payload.createdAt);
     const actorName = getActorDisplayName();
-    const structuredItems: SaleLineItem[] = payload.cart.slice(0, 100).map((i) => ({
-      productId: String(i.productId || '').slice(0, 128),
-      sku: String(i.sku || '').slice(0, 64),
-      name: String(i.name || '').slice(0, 200),
-      qty: Math.max(0, Number(i.qty) || 0),
-      unitPrice: Math.max(0, Number(i.unitPrice) || 0),
-      costPrice: Math.max(0, Number(i.costPrice) || 0),
-      isService: Boolean(i.isService),
-      ...(i.customFields && Object.keys(i.customFields).length > 0 ? { customFields: i.customFields } : {}),
-    }));
+    const structuredItems: SaleLineItem[] = payload.cart.slice(0, 100).map((i) => {
+      const matchedProd = products.find((p) => p.id === i.productId);
+      const imeiVal = String((i as CartItem & { imei?: string }).imei || matchedProd?.imei || '').trim().slice(0, 64);
+      return {
+        productId: String(i.productId || '').slice(0, 128),
+        sku: String(i.sku || '').slice(0, 64),
+        name: String(i.name || '').slice(0, 200),
+        qty: Math.max(0, Number(i.qty) || 0),
+        unitPrice: Math.max(0, Number(i.unitPrice) || 0),
+        costPrice: Math.max(0, Number(i.costPrice) || 0),
+        isService: Boolean(i.isService),
+        ...(imeiVal ? { imei: imeiVal } : {}),
+        ...(i.customFields && Object.keys(i.customFields).length > 0 ? { customFields: i.customFields } : {}),
+      };
+    });
     const cleanCustomFields =
       payload.customFields && Object.keys(payload.customFields).length > 0
         ? Object.fromEntries(
@@ -2439,9 +2444,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const ts = nowIso();
     const nextPaid = Math.min(contract.months, contract.paidMonths + 1);
     const nextStatus = nextPaid >= contract.months ? 'completed' : 'active';
-    const nextDueDate = addMonthsClamped(contract.nextDueDate || ts, 1);
+    const nextDueDate = addMonthsClamped(contract.createdAt || contract.nextDueDate || ts, nextPaid + 1);
     const cleanLateFee = Math.max(0, Number(lateFee) || 0);
-    const totalCollect = Math.max(0, Number(contract.monthlyAmount) || 0) + cleanLateFee;
+    const monthlyStd = Math.max(0, Number(contract.monthlyAmount) || 0);
+    const totalPayable = Math.max(0, Number(contract.totalPayable) || 0);
+    const alreadyPaidPrincipal = Math.max(0, contract.paidMonths) * monthlyStd;
+    const remainingPrincipal = totalPayable > 0 ? Math.max(0, Math.round(totalPayable - alreadyPaidPrincipal)) : monthlyStd;
+    const isFinalMonth = nextPaid >= contract.months;
+    const principalCollect = isFinalMonth
+      ? remainingPrincipal
+      : Math.min(monthlyStd, remainingPrincipal);
+    const totalCollect = principalCollect + cleanLateFee;
+    if (totalCollect <= 0) {
+      pushToast('لا يوجد مبلغ متبقي للتحصيل على هذا العقد.', 'warning');
+      return false;
+    }
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'installments', contract.id), {
@@ -2459,13 +2476,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         amount: totalCollect,
         fee: 0,
         partyName: contract.customerName,
-        category: cleanLateFee > 0 ? 'تحصيل قسط + غرامة تأخير' : 'تحصيل قسط شهري',
-        note: `قسط ${nextPaid}/${contract.months} - عقد ${contract.contractNo}${cleanLateFee > 0 ? ` (غرامة تأخير: ${cleanLateFee} ${getActiveCurrencySymbol()})` : ''}`,
+        category: cleanLateFee > 0 ? 'تحصيل قسط + غرامة تأخير' : isFinalMonth ? 'تحصيل القسط الأخير (تصفية العقد)' : 'تحصيل قسط شهري',
+        note: `قسط ${nextPaid}/${contract.months} - عقد ${contract.contractNo}${isFinalMonth && principalCollect !== monthlyStd ? ` (المتبقي الفعلي: ${principalCollect} ${getActiveCurrencySymbol()})` : ''}${cleanLateFee > 0 ? ` (غرامة تأخير: ${cleanLateFee} ${getActiveCurrencySymbol()})` : ''}`,
         createdByName: getActorDisplayName(),
         createdAt: ts,
       });
       await batch.commit();
-      pushToast(`تم تحصيل القسط رقم ${nextPaid} للعقد ${contract.contractNo}`, 'success');
+      pushToast(`تم تحصيل القسط رقم ${nextPaid} (${totalCollect.toLocaleString('en-US')} ${getActiveCurrencySymbol()}) للعقد ${contract.contractNo}`, 'success');
       return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `installments/${contract.id}`);
@@ -2922,20 +2939,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const batch = writeBatch(db);
-      const agg = new Map<string, { addQty: number; unitCost: number }>();
+      const netFactor = subtotal > 0 ? netTotal / subtotal : 1;
+      const agg = new Map<string, { addQty: number; rawTotal: number }>();
       valid.forEach((it) => {
         const prev = agg.get(it.productId);
         agg.set(it.productId, {
           addQty: (prev?.addQty || 0) + it.qty,
-          unitCost: it.unitCost,
+          rawTotal: (prev?.rawTotal || 0) + it.qty * it.unitCost,
         });
       });
-      agg.forEach(({ addQty, unitCost }, pid) => {
+      agg.forEach(({ addQty, rawTotal }, pid) => {
         const prod = products.find((p) => p.id === pid);
         if (prod) {
+          const oldQty = Math.max(0, Number(prod.qty) || 0);
+          const oldCost = Math.max(0, Number(prod.costPrice) || 0);
+          const incomingNetTotal = Math.max(0, rawTotal * netFactor);
+          const totalQty = oldQty + addQty;
+          const nextAvgCost =
+            totalQty > 0
+              ? Math.round(((oldQty * oldCost + incomingNetTotal) / totalQty) * 100) / 100
+              : Math.round((incomingNetTotal / Math.max(1, addQty)) * 100) / 100;
           batch.update(doc(db, 'products', prod.id), {
-            qty: prod.qty + addQty,
-            costPrice: unitCost,
+            qty: increment(addQty),
+            costPrice: nextAvgCost,
             updatedAt: ts,
           });
         }
@@ -2943,7 +2969,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       if (remainingDebt > 0 && supplier) {
         batch.update(doc(db, 'customers', supplier.id), {
-          balance: supplier.balance - remainingDebt,
+          balance: increment(-remainingDebt),
         });
       }
 
@@ -2965,7 +2991,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           sku: i.sku || '',
           name: i.name,
           qty: i.qty,
-          unitPrice: i.unitCost,
+          unitPrice: Math.round(i.unitCost * netFactor * 100) / 100,
         })),
         invoiceTotal: netTotal,
         discountAmount: cleanDiscount,
@@ -2977,9 +3003,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       batch.set(txRef, txPayload);
 
       await batch.commit();
-      pushToast(`تم اعتماد فاتورة الشراء ${refNo} (${valid.length} صنف) وتحديث المخزن بنجاح!`, 'success');
+      pushToast(`تم اعتماد فاتورة الشراء ${refNo} (${valid.length} صنف) وحساب متوسط التكلفة المرجح بنجاح!`, 'success');
       return { id: txRef.id, ...txPayload };
     } catch (err) {
+      pushToast('تعذّر حفظ فاتورة الشراء — راجع البيانات أو الصلاحيات وأعد المحاولة', 'error');
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
       return null;
     }

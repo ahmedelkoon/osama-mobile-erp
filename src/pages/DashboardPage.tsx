@@ -59,7 +59,7 @@ export function DashboardPage({
     const startOfWeek = startOfToday - 6 * 24 * 3600 * 1000;
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     return sales.filter((s) => {
-      if (s.status !== 'completed') return false;
+      if (s.status !== 'completed' && s.status !== 'partial_returned') return false;
       if (period === 'all') return true;
       const t = new Date(s.createdAt).getTime();
       if (Number.isNaN(t)) return false;
@@ -68,6 +68,23 @@ export function DashboardPage({
       return t >= startOfMonth;
     });
   }, [sales, period]);
+
+  const effectiveSaleTotals = (s: (typeof sales)[number]) => {
+    if (s.status !== 'partial_returned' || !Array.isArray(s.items) || s.items.length === 0) {
+      return { total: s.total, profit: s.profit };
+    }
+    const origSub = s.items.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.unitPrice) || 0), 0);
+    if (origSub <= 0) return { total: s.total, profit: s.profit };
+    const returnedSub = s.items.reduce(
+      (sum, it) => sum + Math.max(0, Number(it.returnedQty) || 0) * (Number(it.unitPrice) || 0),
+      0
+    );
+    const keepRatio = Math.max(0, Math.min(1, (origSub - returnedSub) / origSub));
+    return {
+      total: Math.round(s.total * keepRatio * 100) / 100,
+      profit: Math.round(s.profit * keepRatio * 100) / 100,
+    };
+  };
 
   const periodLabel =
     period === 'today'
@@ -78,8 +95,8 @@ export function DashboardPage({
       ? 'هذا الشهر'
       : 'الكل';
 
-  const totalSales = filteredSales.reduce((s, x) => s + x.total, 0);
-  const totalProfit = filteredSales.reduce((s, x) => s + x.profit, 0);
+  const totalSales = filteredSales.reduce((s, x) => s + effectiveSaleTotals(x).total, 0);
+  const totalProfit = filteredSales.reduce((s, x) => s + effectiveSaleTotals(x).profit, 0);
   const marginPct = totalSales > 0 ? Math.round((totalProfit / totalSales) * 1000) / 10 : 0;
 
   const treasuryIn = transactions

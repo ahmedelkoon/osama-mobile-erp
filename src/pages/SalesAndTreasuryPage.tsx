@@ -170,15 +170,20 @@ export function SalesAndTreasuryPage({
   ]);
 
   const walletBalances = useMemo(() => {
-    // Strictly respect enabled wallets from Settings (plus user wallet restrictions)
-    const names = activeWallets;
-    return names.map((w) => {
-      const wTx = transactions.filter((t) => t.walletName === w);
-      const totalIn = wTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + t.fee, 0);
-      const totalOut = wTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
-      const fees = wTx.reduce((s, t) => s + t.fee, 0);
-      return { name: w, balance: totalIn - totalOut, totalIn, totalOut, fees };
-    });
+    const activeSet = new Set(activeWallets);
+    const txWalletNames = Array.from(new Set(transactions.map((t) => t.walletName).filter(Boolean)));
+    const allNames = Array.from(new Set([...activeWallets, ...txWalletNames]));
+    return allNames
+      .map((w) => {
+        const wTx = transactions.filter((t) => t.walletName === w);
+        const totalIn = wTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + t.fee, 0);
+        const totalOut = wTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
+        const fees = wTx.reduce((s, t) => s + t.fee, 0);
+        const balance = totalIn - totalOut;
+        const disabled = !activeSet.has(w);
+        return { name: w, balance, totalIn, totalOut, fees, disabled };
+      })
+      .filter((w) => !w.disabled || Math.abs(w.balance) > 0.01);
   }, [activeWallets, transactions]);
 
   const effectivePeriod = !isOwner && currentAppUser?.todaySalesOnly ? 'today' : periodFilter;
@@ -2141,11 +2146,21 @@ export function SalesAndTreasuryPage({
           {walletBalances.map((w) => (
             <div
               key={w.name}
-              className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-1.5"
+              className={`p-4 rounded-2xl bg-white dark:bg-[#0f172a] border space-y-1.5 ${
+                w.disabled ? 'border-amber-500/50 opacity-90' : 'border-slate-200 dark:border-slate-800'
+              }`}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-500 truncate">{w.name}</span>
-                <Wallet className="w-4 h-4 text-cyan-500 shrink-0" />
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-bold text-slate-500 truncate">
+                  {w.name}
+                </span>
+                {w.disabled ? (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[9px] font-black shrink-0">
+                    معطّلة
+                  </span>
+                ) : (
+                  <Wallet className="w-4 h-4 text-cyan-500 shrink-0" />
+                )}
               </div>
               <div className="text-lg font-black text-slate-900 dark:text-white">{formatEGP(w.balance)}</div>
               <div className="text-[10px] flex items-center justify-between text-slate-500">

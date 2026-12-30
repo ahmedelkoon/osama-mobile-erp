@@ -68,6 +68,7 @@ export interface SaleLineItem {
   unitPrice: number;
   costPrice: number;
   isService?: boolean;
+  imei?: string;
   customFields?: Record<string, string>;
 }
 
