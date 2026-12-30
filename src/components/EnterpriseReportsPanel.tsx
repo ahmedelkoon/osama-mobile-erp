@@ -504,9 +504,9 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
                 <tr key={r.id}>
                   <td className="p-2 font-bold">{r.name}</td>
                   <td className="p-2 text-slate-500">{r.category}</td>
-                  <td className="p-2 font-mono font-bold">{r.qty}</td>
-                  <td className="p-2 font-mono">{formatEGP(r.costPrice)}</td>
-                  <td className="p-2 font-mono font-black text-rose-600">{formatEGP(r.lockedValue)}</td>
+                  <td className="p-2 font-mono font-bold tabular-nums">{r.qty}</td>
+                  {canViewCosts && <td className="p-2 font-mono tabular-nums">{formatEGP(r.costPrice)}</td>}
+                  {canViewCosts && <td className="p-2 font-mono font-black text-rose-600 tabular-nums">{formatEGP(r.lockedValue)}</td>}
                   <td className="p-2 text-slate-500">
                     {r.daysIdle !== null ? `${r.daysIdle} يوم` : 'لم يُبع من قبل'}
                   </td>

@@ -32,6 +32,8 @@ export function RepairsPage() {
     deleteRepair,
   } = useStore();
 
+  const canViewCosts = isOwner || currentAppUser?.role === 'manager' || Boolean(currentAppUser?.canViewCosts);
+
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -611,19 +613,28 @@ export function RepairsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                 <div className="text-slate-500">التكلفة النهائية</div>
-                <div className="text-lg font-black mt-0.5">
+                <div className="text-lg font-black mt-0.5 tabular-nums">
                   {formatEGP(activeTicket.finalCost || activeTicket.estimatedCost)}
                 </div>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                <div className="text-slate-500">قطع الغيار المصروفة</div>
-                <div className="text-lg font-black text-amber-500 mt-0.5">
-                  {formatEGP(activeTicket.partsCost)}
+              {canViewCosts ? (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">قطع الغيار المصروفة</div>
+                  <div className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
+                    {formatEGP(activeTicket.partsCost)}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">المدفوع / العربون</div>
+                  <div className="text-lg font-black text-sky-600 dark:text-sky-400 mt-0.5 tabular-nums">
+                    {formatEGP(Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0))}
+                  </div>
+                </div>
+              )}
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                 <div className="text-slate-500">المتبقي على العميل</div>
-                <div className="text-lg font-black text-emerald-500 mt-0.5">
+                <div className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
                   {formatEGP(
                     Math.max(0, (activeTicket.finalCost || activeTicket.estimatedCost) - Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0))
                   )}
@@ -693,7 +704,7 @@ export function RepairsPage() {
               >
                 <Trash2 className="w-4 h-4" /> حذف التذكرة
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {activeTicket.customerPhone && (
                   <a
                     href={buildWhatsAppUrl(activeTicket.customerPhone, formatWhatsAppMsg(activeTicket))}

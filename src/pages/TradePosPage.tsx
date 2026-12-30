@@ -460,8 +460,10 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
               {cart.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setCart([])}
-                  className="text-[11px] text-rose-600 hover:underline font-bold"
+                  onClick={() => {
+                    if (window.confirm('هل تريد تفريغ جميع أصناف السلة الحالية؟')) setCart([]);
+                  }}
+                  className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline font-bold"
                 >
                   تفريغ السلة
                 </button>
@@ -489,6 +491,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          aria-label="إنقاص الكمية"
                           onClick={() =>
                             setCart((prev) =>
                               prev.map((x) =>
@@ -496,9 +499,9 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
                               )
                             )
                           }
-                          className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800"
+                          className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center hover:bg-slate-200 dark:hover:bg-slate-700"
                         >
-                          <Minus className="w-3 h-3" />
+                          <Minus className="w-3.5 h-3.5" />
                         </button>
                         <input
                           type="number"
@@ -515,10 +518,11 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
                               )
                             );
                           }}
-                          className="w-14 text-center py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-black"
+                          className="w-14 h-9 text-center py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-black tabular-nums"
                         />
                         <button
                           type="button"
+                          aria-label="زيادة الكمية"
                           onClick={() =>
                             setCart((prev) =>
                               prev.map((x) =>
@@ -528,14 +532,14 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
                               )
                             )
                           }
-                          className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800"
+                          className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center hover:bg-slate-200 dark:hover:bg-slate-700"
                         >
-                          <Plus className="w-3 h-3" />
+                          <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] text-slate-400">{meta.priceLabel}:</span>
+                        <span className="text-[11px] text-slate-400">{meta.priceLabel}:</span>
                         <input
                           type="number"
                           min={0}
@@ -547,11 +551,11 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
                               prev.map((x) => (x.productId === row.productId ? { ...x, unitPrice: val } : x))
                             );
                           }}
-                          className="w-20 text-center py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-black"
+                          className="w-20 h-9 text-center py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-black tabular-nums"
                         />
                       </div>
 
-                      <span className="font-black text-emerald-600 dark:text-emerald-400 min-w-[68px] text-left">
+                      <span className="font-black text-emerald-600 dark:text-emerald-400 min-w-[68px] text-left tabular-nums">
                         {formatEGP(row.qty * row.unitPrice)}
                       </span>
                     </div>
@@ -584,7 +588,7 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
             <div>
               <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
                 <span className="inline-flex items-center gap-1">
-                  <Wallet className="w-3.5 h-3.5 text-cyan-600" /> الخزينة
+                  <Wallet className="w-3.5 h-3.5 text-blue-600" /> الخزينة
                 </span>
               </label>
               <select
@@ -605,14 +609,19 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
           {mode === 'purchase' && (
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block font-bold text-slate-500 mb-1">خصم الفاتورة</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={discount}
-                  onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold"
-                />
+                <label className="block font-bold text-slate-500 mb-1">خصم الفاتورة (ج.م)</label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min={0}
+                    value={discount}
+                    onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold tabular-nums"
+                  />
+                  <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-400">
+                    ج.م
+                  </span>
+                </div>
               </div>
               {payMode === 'partial' && (
                 <div>

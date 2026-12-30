@@ -17,22 +17,12 @@ import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
 import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
 import { TradePosPage } from './pages/TradePosPage';
 import { WhatsAppInboxPage } from './pages/WhatsAppInboxPage';
-import type { NavSection, UiMode } from './types';
+import type { NavSection } from './types';
 
 function isPublicStoreRoute(): boolean {
   const path = window.location.pathname.toLowerCase();
   const hash = window.location.hash.toLowerCase();
   return path === '/store' || path.startsWith('/store/') || hash === '#/store';
-}
-
-function loadInitialUiMode(): UiMode {
-  try {
-    const saved = localStorage.getItem('erp_ui_mode_v1');
-    if (saved === 'classic' || saved === 'elos') return saved;
-  } catch {
-    // ignore
-  }
-  return 'elos';
 }
 
 function loadInitialDarkMode(): boolean {
@@ -57,7 +47,6 @@ function AppShell() {
   const [voucherDir, setVoucherDir] = useState<VoucherDirection>('in');
   const [searchOpen, setSearchOpen] = useState(false);
   const [blacklistJump, setBlacklistJump] = useState(false);
-  const [uiMode, setUiMode] = useState<UiMode>(loadInitialUiMode);
   const [darkMode, setDarkMode] = useState<boolean>(loadInitialDarkMode);
 
   // Auto-Lock on Inactivity + Quick PIN Lock Screen state
@@ -224,15 +213,6 @@ function AppShell() {
     };
   }, [user, routeMode, autoLockMinutes, autoLockWarnSec, screenLocked, lockScreenNow]);
 
-  const changeUiMode = (next: UiMode) => {
-    setUiMode(next);
-    try {
-      localStorage.setItem('erp_ui_mode_v1', next);
-    } catch {
-      // ignore
-    }
-  };
-
   const toggleDarkMode = () => {
     setDarkMode((prev) => {
       const next = !prev;
@@ -262,10 +242,6 @@ function AppShell() {
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [darkMode]);
-
-  useEffect(() => {
-    document.documentElement.dataset.uiMode = uiMode;
-  }, [uiMode]);
 
   useEffect(() => {
     const scale = settings.fontScale || 100;
@@ -424,7 +400,6 @@ function AppShell() {
         return (
           <PosPage
             isActive={active === 'pos' && !screenLocked}
-            uiMode={uiMode}
             onNavigate={navigate}
             onOpenSalesTab={openSalesTab}
           />
@@ -467,11 +442,11 @@ function AppShell() {
       case 'staff':
         return <CustomersAndStaffPage mode="staff" />;
       case 'reports':
-        return <ReportsAndSettingsPage mode="reports" uiMode={uiMode} onChangeUiMode={changeUiMode} />;
+        return <ReportsAndSettingsPage mode="reports" />;
       case 'whatsapp_inbox':
         return <WhatsAppInboxPage />;
       case 'settings':
-        return <ReportsAndSettingsPage mode="settings" uiMode={uiMode} onChangeUiMode={changeUiMode} />;
+        return <ReportsAndSettingsPage mode="settings" />;
     }
   };
 
@@ -490,8 +465,7 @@ function AppShell() {
     <Layout
       active={active}
       openTabs={openTabs}
-      uiMode={uiMode}
-      onChangeUiMode={changeUiMode}
+      voucherDir={voucherDir}
       onNavigate={navigate}
       onOpenSalesTab={openSalesTab}
       onOpenVoucher={openVoucher}

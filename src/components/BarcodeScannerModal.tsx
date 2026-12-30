@@ -217,7 +217,7 @@ export function BarcodeScannerModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-white dark:bg-[#0b1324] rounded-t-3xl sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
+        className="w-full sm:max-w-md max-h-[92dvh] overflow-y-auto bg-white dark:bg-[#0b1324] rounded-t-3xl sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-700 shadow-2xl text-xs"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

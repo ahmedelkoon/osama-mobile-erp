@@ -157,11 +157,14 @@ export function BarcodeSettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl max-h-[94dvh] overflow-y-auto bg-white dark:bg-[#0b1324] rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl text-xs"
+        className="w-full max-w-4xl max-h-[94dvh] flex flex-col overflow-hidden bg-white dark:bg-[#0b1324] rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl text-xs"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onClose();
+        }}
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#0f172a]">
+        <div className="shrink-0 px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#0f172a]">
           <div className="flex items-center gap-2 font-black text-base text-emerald-600 dark:text-emerald-400">
             <Barcode className="w-5 h-5" />
             <span>{product ? `طباعة باركود: ${product.name}` : 'إعداد الباركود'}</span>
@@ -176,11 +179,11 @@ export function BarcodeSettingsModal({
         </div>
 
         {/* Green Guidance Banner (matching Sahl screenshot) */}
-        <div className="bg-[#16a34a] text-white text-center font-extrabold py-2 px-3 text-[11px] sm:text-xs">
+        <div className="shrink-0 bg-[#16a34a] text-white text-center font-extrabold py-2 px-3 text-[11px] sm:text-xs">
           عدّل هذه القياسات واطبع الملصق حتى تصل إلى الشكل الأفضل لك — ابدأ بضبط الهامش الأيسر وعرض الملصق، ثم الهامش الأعلى والطول
         </div>
 
-        <div className="p-4 sm:p-5 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
           {/* Interactive Visual Label Designer Area */}
           <div className="bg-slate-200/70 dark:bg-slate-900 rounded-2xl p-4 sm:p-6 flex flex-col items-center gap-4 border border-slate-300 dark:border-slate-700">
             {/* Top Margin */}
@@ -222,6 +225,14 @@ export function BarcodeSettingsModal({
                     fontFamily: `${cfg.fontFamily}, sans-serif`,
                   }}
                 >
+                  {shopName && (
+                    <div
+                      className="font-black text-center leading-tight mb-0.5 truncate w-full"
+                      style={{ fontSize: `${Math.max(8, (cfg.titleFontSize || 8) * 1.35)}px` }}
+                    >
+                      {shopName}
+                    </div>
+                  )}
                   <div className="w-full" dangerouslySetInnerHTML={{ __html: previewSvg }} />
                   {cfg.showCode && (
                     <div className="font-mono font-bold mt-0.5" style={{ fontSize: `${Math.max(9, cfg.codeFontSize * 1.4)}px` }}>

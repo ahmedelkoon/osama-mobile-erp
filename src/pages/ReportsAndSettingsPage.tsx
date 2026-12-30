@@ -1047,7 +1047,7 @@ export function ReportsAndSettingsPage({
       className="space-y-4 text-xs"
     >
       {/* Clean 7-Tab Settings Navigation + Sticky Save Bar */}
-      <div className="sticky top-0 z-20 space-y-2 bg-slate-100/90 dark:bg-[#020617]/90 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
+      <div className="sticky top-[56px] lg:top-[60px] z-20 space-y-2 bg-slate-100/95 dark:bg-[#020617]/95 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex flex-wrap gap-1.5">
             {(
@@ -2685,75 +2685,17 @@ export function ReportsAndSettingsPage({
           <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2">
-                <LayoutTemplate className="w-4 h-4 text-cyan-500" />
-                <h3 className="font-extrabold text-sm">نمط واجهة السيستم وحجم الخط</h3>
+                <LayoutTemplate className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h3 className="font-extrabold text-sm">واجهة السيستم الموحدة وحجم الخط</h3>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
-                نمط الواجهة يُحفظ على الجهاز الحالي • حجم الخط يُحفظ في السحابة
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold">
+                واجهة واحدة موحدة لكل الشاشات • حجم الخط يُحفظ في السحابة
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeUiMode?.('classic');
-                  pushToast('تم تفعيل واجهة «سهل الكلاسيك» — يمكنك التبديل في أي وقت من الشريط العلوي', 'success');
-                }}
-                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-2 ${
-                  uiMode === 'classic'
-                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/25 shadow-md ring-2 ring-emerald-500/20'
-                    : 'border-slate-200 dark:border-slate-700 hover:border-emerald-400 bg-slate-50/60 dark:bg-slate-900/40'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-amber-400" />
-                    <span className="font-black text-sm">واجهة سهل الكلاسيك (Sahl Classic)</span>
-                  </div>
-                  {uiMode === 'classic' ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> مفعّلة الآن
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-bold text-slate-400">اضغط للتفعيل</span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  شريط قوائم علوي كلاسيكي، إدخال مرقّم سريع، جدول فاتورة عريض بحدود واضحة، أزرار F4–F12، وخصم الفكة مثل برنامج «سهل».
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeUiMode?.('elos');
-                  pushToast('تم تفعيل واجهة «ELOS الحديثة» — يمكنك التبديل في أي وقت من الشريط العلوي', 'success');
-                }}
-                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-2 ${
-                  uiMode === 'elos'
-                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/25 shadow-md ring-2 ring-blue-500/20'
-                    : 'border-slate-200 dark:border-slate-700 hover:border-blue-400 bg-slate-50/60 dark:bg-slate-900/40'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full bg-blue-600 ring-2 ring-sky-300" />
-                    <span className="font-black text-sm">واجهة ELOS الحديثة (ELOS Modern)</span>
-                  </div>
-                  {uiMode === 'elos' ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> مفعّلة الآن
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-bold text-slate-400">اضغط للتفعيل</span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  تصميم عصري بألوان هادئة، شريط أيقونات سفلي كامل (Dock)، سلة مبيعات واسعة ومريحة، وبطاقات متابعة فورية.
-                </p>
-              </button>
-            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              تم دمج الواجهتين في واجهة واحدة موحدة تجمع سرعة الكاشير واختصارات لوحة المفاتيح مع تصميم عصري هادئ ومتجاوب مع الموبايل والتابلت وسطح المكتب.
+            </p>
 
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
               <label className="block font-bold mb-2">حجم خط البرنامج بالكامل ({form.fontScale || 100}%)</label>

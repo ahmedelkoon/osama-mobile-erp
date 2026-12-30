@@ -2050,8 +2050,8 @@ export function UnifiedInvoicesHub({
                         <td className="py-1.5 px-2 font-mono font-bold border-b border-slate-100 dark:border-slate-800/70">{line.qty}</td>
                         <td className="py-1.5 px-2 font-mono border-b border-slate-100 dark:border-slate-800/70">{formatEGP(line.unitPrice)}</td>
                         {canViewInvoiceFinancials && (
-                          <td className="py-1.5 px-2 font-mono font-bold text-emerald-600 dark:text-emerald-400 border-b border-slate-100 dark:border-slate-800/70">
-                            {line.profit === null ? <span className="text-slate-400 font-sans font-normal text-[10px]">غير منطبق</span> : formatEGP(line.profit)}
+                          <td className={`py-1.5 px-2 font-mono font-bold tabular-nums border-b border-slate-100 dark:border-slate-800/70 ${line.profit !== null && line.profit < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                            {line.profit === null ? <span className="text-slate-400 font-sans font-normal text-[11px]">غير منطبق</span> : formatEGP(line.profit)}
                           </td>
                         )}
                         <td className="py-1.5 px-2 font-mono font-black border-b border-slate-100 dark:border-slate-800/70">{formatEGP(line.total)}</td>
