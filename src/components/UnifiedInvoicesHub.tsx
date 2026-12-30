@@ -27,6 +27,7 @@ import {
   Eye,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useDragScroll } from '../hooks/useDragScroll';
 import type { Sale, Transaction } from '../types';
 import { formatEGP } from '../utils/format';
 
@@ -70,7 +71,7 @@ interface LineDetail {
   unitPrice: number;
   costPrice: number;
   discount: number;
-  profit: number;
+  profit: number | null;
   total: number;
   warehouse?: string;
   imei?: string;
@@ -89,6 +90,8 @@ interface UnifiedRow {
   partyPhone: string;
   partyTax: string;
   partyAddress: string;
+  salespersonId: string;
+  salespersonName: string;
   category: string;
   warehouse: string;
   paymentMethod: string;
@@ -101,8 +104,8 @@ interface UnifiedRow {
   amount: number;
   paidAmount: number;
   creditAmount: number;
-  costTotal: number;
-  profit: number;
+  costTotal: number | null;
+  profit: number | null;
   direction: 'in' | 'out' | 'neutral';
   summary: string;
   notes: string;
@@ -117,6 +120,7 @@ interface UnifiedRow {
 }
 
 interface UnifiedInvoicesHubProps {
+  initialKind?: UnifiedMovementKind;
   onShareSale: (sale: Sale) => void;
   onShareTransaction: (tx: Transaction) => void;
   onOpenDocument?: (kind: Exclude<UnifiedMovementKind, 'all'>) => void;
@@ -131,6 +135,7 @@ type ColKey =
   | 'originalRefNo'
   | 'kind'
   | 'party'
+  | 'salesperson'
   | 'paymentMethod'
   | 'wallet'
   | 'itemsCount'
@@ -180,6 +185,7 @@ const ALL_COLUMNS: {
   { key: 'originalRefNo', label: 'المرجع', group: 'basic', defaultVisible: false },
   { key: 'kind', label: 'النوع', group: 'basic', defaultVisible: true },
   { key: 'party', label: 'الحساب', group: 'basic', defaultVisible: true },
+  { key: 'salesperson', label: 'مندوب البيع', group: 'basic', defaultVisible: false },
   { key: 'paymentMethod', label: 'طريقة السداد', group: 'basic', defaultVisible: true },
   { key: 'wallet', label: 'الخزينة', group: 'basic', defaultVisible: false },
   { key: 'itemsCount', label: 'عدد البنود', group: 'basic', defaultVisible: true },
@@ -394,6 +400,7 @@ function formatTimeArabic(iso: string): string {
 }
 
 export function UnifiedInvoicesHub({
+  initialKind,
   onShareSale,
   onShareTransaction,
   onOpenDocument,
@@ -405,18 +412,37 @@ export function UnifiedInvoicesHub({
     products,
     auditLogs,
     activeWallets,
+    workspaceOwnerId,
+    user,
     isOwner,
     currentAppUser,
+    userTablePrefs,
+    saveUserTablePrefs,
+    voidPurchaseInvoice,
     voidTransaction,
     returnSale,
     pushToast,
   } = useStore();
 
-  const canViewCosts = isOwner || Boolean(currentAppUser?.canViewCosts);
+  // Command 3: Strict invoice cost/profit visibility (NOT granted automatically to cashiers)
+  const canViewInvoiceFinancials =
+    isOwner ||
+    currentAppUser?.role === 'manager' ||
+    Boolean(currentAppUser?.perms?.viewInvoiceCostsProfit);
   const canDeleteInvoices = isOwner || currentAppUser?.role === 'manager';
-  const userColKey = `osama_erp_invoices_cols_v2_${currentAppUser?.id || (isOwner ? 'owner' : 'anon')}`;
+  const canVoidPurchase =
+    canDeleteInvoices || Boolean(currentAppUser?.perms?.purchases_delete);
 
-  const [kindFilter, setKindFilter] = useState<UnifiedMovementKind>('all');
+  // Command 7: Per-user cloud-synced column preferences (with workspace + user scoped localStorage fallback)
+  const COL_TABLE_KEY = 'unified_invoices_hub';
+  const userScopeId = user?.uid || (isOwner ? 'owner' : 'anon');
+  const userColKey = `osama_erp_invoices_cols_v3_${workspaceOwnerId || 'default'}_${userScopeId}`;
+
+  const [kindFilter, setKindFilter] = useState<UnifiedMovementKind>(initialKind || 'all');
+  useEffect(() => {
+    if (initialKind) setKindFilter(initialKind);
+  }, [initialKind]);
+
   const [viewMode, setViewMode] = useState<ViewMode>('invoices');
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [detailExpanded, setDetailExpanded] = useState(true);
@@ -435,6 +461,7 @@ export function UnifiedInvoicesHub({
   const [refFilter, setRefFilter] = useState('');
   const [partyFilter, setPartyFilter] = useState('');
   const [partyKindFilter, setPartyKindFilter] = useState('all');
+  const [salespersonFilter, setSalespersonFilter] = useState('all');
   const [warehouseFilter, setWarehouseFilter] = useState('all');
   const [payModeFilter, setPayModeFilter] = useState<'all' | 'cash' | 'credit'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | UnifiedRow['statusKey']>('all');
@@ -456,14 +483,16 @@ export function UnifiedInvoicesHub({
   const [deletingRow, setDeletingRow] = useState(false);
 
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const invoicesDrag = useDragScroll<HTMLDivElement>();
+  const itemsDrag = useDragScroll<HTMLDivElement>();
 
-  // Per-user column preferences
+  // Per-user column preferences (cloud userTablePrefs > scoped localStorage > defaults)
   const defaultCols = useMemo(
     () => Object.fromEntries(ALL_COLUMNS.map((c) => [c.key, c.defaultVisible])) as Record<ColKey, boolean>,
     []
   );
 
-  const [visibleCols, setVisibleCols] = useState<Record<ColKey, boolean>>(() => {
+  const readLocalCols = (): Record<ColKey, boolean> => {
     try {
       const saved = localStorage.getItem(userColKey);
       if (saved) return { ...defaultCols, ...JSON.parse(saved) };
@@ -471,24 +500,38 @@ export function UnifiedInvoicesHub({
       // ignore
     }
     return defaultCols;
+  };
+
+  const [visibleCols, setVisibleCols] = useState<Record<ColKey, boolean>>(() => {
+    const cloud = userTablePrefs?.[COL_TABLE_KEY]?.visible;
+    if (cloud && typeof cloud === 'object') {
+      return { ...defaultCols, ...cloud } as Record<ColKey, boolean>;
+    }
+    return readLocalCols();
   });
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(userColKey);
-      setVisibleCols(saved ? { ...defaultCols, ...JSON.parse(saved) } : defaultCols);
-    } catch {
-      setVisibleCols(defaultCols);
+    const cloud = userTablePrefs?.[COL_TABLE_KEY]?.visible;
+    if (cloud && typeof cloud === 'object') {
+      setVisibleCols({ ...defaultCols, ...cloud } as Record<ColKey, boolean>);
+      return;
     }
-  }, [userColKey, defaultCols]);
+    setVisibleCols(readLocalCols());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userColKey, userTablePrefs?.[COL_TABLE_KEY]]);
 
-  useEffect(() => {
+  const persistCols = (next: Record<ColKey, boolean>) => {
     try {
-      localStorage.setItem(userColKey, JSON.stringify(visibleCols));
+      localStorage.setItem(userColKey, JSON.stringify(next));
     } catch {
       // ignore
     }
-  }, [userColKey, visibleCols]);
+    saveUserTablePrefs(COL_TABLE_KEY, {
+      order: ALL_COLUMNS.map((c) => c.key),
+      visible: next,
+      widths: userTablePrefs?.[COL_TABLE_KEY]?.widths || {},
+    });
+  };
 
   // Close popovers on Escape and on switching view mode
   useEffect(() => {
@@ -530,18 +573,23 @@ export function UnifiedInvoicesHub({
 
   const toggleCol = (key: ColKey) => {
     const meta = ALL_COLUMNS.find((c) => c.key === key);
-    if (meta?.requiresCostPerm && !canViewCosts) return;
-    setVisibleCols((prev) => ({ ...prev, [key]: !prev[key] }));
+    if (meta?.requiresCostPerm && !canViewInvoiceFinancials) return;
+    setVisibleCols((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      persistCols(next);
+      return next;
+    });
   };
 
   const resetColumns = () => {
     setVisibleCols(defaultCols);
+    persistCols(defaultCols);
     pushToast('تمت إعادة تعيين الأعمدة إلى العرض الافتراضي', 'info');
   };
 
   const show = (k: ColKey) => {
     const meta = ALL_COLUMNS.find((c) => c.key === k);
-    if (meta?.requiresCostPerm && !canViewCosts) return false;
+    if (meta?.requiresCostPerm && !canViewInvoiceFinancials) return false;
     return Boolean(visibleCols[k]);
   };
 
@@ -567,6 +615,14 @@ export function UnifiedInvoicesHub({
     return map;
   }, [products]);
 
+  const saleByInvoiceNo = useMemo(() => {
+    const map = new Map<string, Sale>();
+    for (const s of sales) {
+      if (s.invoiceNo) map.set(s.invoiceNo, s);
+    }
+    return map;
+  }, [sales]);
+
   // Unified normalized rows across ALL 10 document types
   const allRows = useMemo<UnifiedRow[]>(() => {
     const rows: UnifiedRow[] = [];
@@ -584,7 +640,7 @@ export function UnifiedInvoicesHub({
           unitPrice: it.unitPrice || 0,
           costPrice: it.costPrice || 0,
           discount: 0,
-          profit: lineTotal - lineCost,
+          profit: isQuote ? null : lineTotal - lineCost,
           total: lineTotal,
           warehouse: productWarehouseMap.get(it.productId) || '',
           imei: it.imei || '',
@@ -619,6 +675,8 @@ export function UnifiedInvoicesHub({
         partyPhone: partyInfo?.phone || '',
         partyTax: partyInfo?.tax || '',
         partyAddress: partyInfo?.address || '',
+        salespersonId: s.salespersonId || '',
+        salespersonName: s.salespersonName || '',
         category: isQuote ? 'عرض أسعار' : 'مبيعات',
         warehouse: firstWh,
         paymentMethod: s.paymentMethod || (credit > 0 && paid === 0 ? 'آجل' : 'نقدي'),
@@ -632,8 +690,8 @@ export function UnifiedInvoicesHub({
         amount: s.total,
         paidAmount: paid,
         creditAmount: credit,
-        costTotal: s.costTotal || 0,
-        profit: s.profit || 0,
+        costTotal: isQuote ? null : Number(s.costTotal) || 0,
+        profit: isQuote ? null : Number(s.profit) || 0,
         direction: 'in',
         summary: s.itemsSummary || `${lines.length} صنف`,
         notes: s.note || '',
@@ -658,10 +716,11 @@ export function UnifiedInvoicesHub({
       });
     }
 
-    // 2. Transactions (returns, purchases, receipts, payments — exclude duplicate sale-in & internal transfer noise)
+    // 2. Transactions (returns, purchases, receipts, payments — exclude duplicate sale-in & VOID reversals)
     for (const tx of transactions) {
-      if (tx.type === 'sale' && tx.direction === 'in' && !tx.refNo.startsWith('VOID-')) continue;
-      if (tx.refNo.startsWith('VOID-')) continue; // original already marked voided
+      // Command 4: Classify reversal entries FIRST so voided purchases never appear as purchase returns
+      if (tx.reversesRefNo || (tx.refNo || '').startsWith('VOID-')) continue;
+      if (tx.type === 'sale' && tx.direction === 'in') continue;
 
       let kind: Exclude<UnifiedMovementKind, 'all'> = 'receipt';
       if (
@@ -693,7 +752,7 @@ export function UnifiedInvoicesHub({
         unitPrice: it.unitPrice || 0,
         costPrice: it.unitPrice || 0,
         discount: 0,
-        profit: 0,
+        profit: null,
         total: (it.unitPrice || 0) * (it.qty || 0),
         warehouse: productWarehouseMap.get(it.productId || '') || '',
       }));
@@ -702,6 +761,33 @@ export function UnifiedInvoicesHub({
       const invTotal = Number(tx.invoiceTotal) || Number(tx.amount) || 0;
       const paidAmt = Number(tx.amount) || 0;
       const creditAmt = kind === 'purchase' ? Math.max(0, invTotal - paidAmt) : 0;
+
+      // Command 3: Honest nullable costTotal / profit per document type
+      let rowCostTotal: number | null = null;
+      let rowProfit: number | null = null;
+      if (kind === 'purchase') {
+        rowCostTotal = invTotal;
+        rowProfit = null; // غير منطبق
+      } else if (kind === 'purchase_return') {
+        rowCostTotal = -Math.abs(invTotal);
+        rowProfit = null; // غير منطبق
+      } else if (kind === 'sale_return') {
+        if (tx.costTotal !== undefined) {
+          rowCostTotal = Number(tx.costTotal);
+          rowProfit = tx.profit !== undefined ? Number(tx.profit) : null;
+        } else {
+          // Proportional estimate from original sale when historical tx lacks saved costTotal/profit
+          const origSale = tx.originalRefNo ? saleByInvoiceNo.get(tx.originalRefNo) : undefined;
+          if (origSale && origSale.total > 0) {
+            const ratio = Math.min(1, invTotal / origSale.total);
+            rowCostTotal = -Math.round((Number(origSale.costTotal) || 0) * ratio * 100) / 100;
+            rowProfit = -Math.round((Number(origSale.profit) || 0) * ratio * 100) / 100;
+          }
+        }
+      }
+
+      const origSaleForRep =
+        kind === 'sale_return' && tx.originalRefNo ? saleByInvoiceNo.get(tx.originalRefNo) : undefined;
 
       rows.push({
         id: `tx-${tx.id}`,
@@ -716,6 +802,8 @@ export function UnifiedInvoicesHub({
         partyPhone: partyInfo?.phone || '',
         partyTax: partyInfo?.tax || '',
         partyAddress: partyInfo?.address || '',
+        salespersonId: tx.salespersonId || origSaleForRep?.salespersonId || '',
+        salespersonName: tx.salespersonName || origSaleForRep?.salespersonName || '',
         category: tx.category || '',
         warehouse: lines.find((l) => l.warehouse)?.warehouse || '',
         paymentMethod: paidAmt > 0 ? tx.walletName || 'نقدي' : 'آجل',
@@ -728,8 +816,8 @@ export function UnifiedInvoicesHub({
         amount: invTotal,
         paidAmount: paidAmt,
         creditAmount: creditAmt,
-        costTotal: 0,
-        profit: 0,
+        costTotal: rowCostTotal,
+        profit: rowProfit,
         direction: tx.direction,
         summary: [tx.category, tx.note].filter(Boolean).join(' • ') || '—',
         notes: tx.note || '',
@@ -779,6 +867,8 @@ export function UnifiedInvoicesHub({
         partyPhone: '',
         partyTax: '',
         partyAddress: '',
+        salespersonId: '',
+        salespersonName: '',
         category: KIND_META[kind].label,
         warehouse: '',
         paymentMethod: '—',
@@ -791,8 +881,8 @@ export function UnifiedInvoicesHub({
         amount: 0,
         paidAmount: 0,
         creditAmount: 0,
-        costTotal: 0,
-        profit: 0,
+        costTotal: null,
+        profit: null,
         direction: 'neutral',
         summary: log.action,
         notes: log.action,
@@ -806,9 +896,9 @@ export function UnifiedInvoicesHub({
     }
 
     return rows;
-  }, [sales, transactions, auditLogs, customerMap, productWarehouseMap]);
+  }, [sales, transactions, auditLogs, customerMap, productWarehouseMap, saleByInvoiceNo]);
 
-  // Date/time window filter FIRST so tab counts accurately reflect the selected period!
+  // Date/time window filter
   const dateFilteredRows = useMemo(() => {
     if (datePreset === 'all' && !dateFrom && !dateTo) return allRows;
     const fromDt = dateFrom ? new Date(`${dateFrom}T${timeFrom || '00:00'}:00`) : null;
@@ -821,25 +911,6 @@ export function UnifiedInvoicesHub({
       return true;
     });
   }, [allRows, datePreset, dateFrom, timeFrom, dateTo, timeTo]);
-
-  // Counts strictly reflect the selected period
-  const counts = useMemo(() => {
-    const map: Record<UnifiedMovementKind, number> = {
-      all: dateFilteredRows.length,
-      sale: 0,
-      sale_return: 0,
-      quote: 0,
-      purchase: 0,
-      purchase_return: 0,
-      receipt: 0,
-      payment: 0,
-      stocktake: 0,
-      transfer: 0,
-      adjustment: 0,
-    };
-    for (const r of dateFilteredRows) map[r.kind] += 1;
-    return map;
-  }, [dateFilteredRows]);
 
   // Dynamic filter options (includes ALL wallets so خزينة المحل is never missing!)
   const walletOptions = useMemo(() => {
@@ -856,8 +927,26 @@ export function UnifiedInvoicesHub({
     return Array.from(set);
   }, [allRows]);
 
-  // Apply secondary filters & sorting
-  const filteredRows = useMemo(() => {
+  // Independent salesperson filter options: current rep accounts + any historical names on docs
+  const salespersonOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of customers) {
+      if (c.kind === 'rep' && c.name.trim()) {
+        map.set(c.id, c.name.trim());
+      }
+    }
+    for (const r of allRows) {
+      if (r.salespersonId && r.salespersonName && !map.has(r.salespersonId)) {
+        map.set(r.salespersonId, r.salespersonName);
+      } else if (!r.salespersonId && r.salespersonName && !map.has(`name:${r.salespersonName}`)) {
+        map.set(`name:${r.salespersonName}`, r.salespersonName);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [customers, allRows]);
+
+  // Command 5: baseFilteredRows applies EVERY filter EXCEPT kindFilter so tab counters ALWAYS match the table!
+  const baseFilteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rq = refFilter.trim().toLowerCase();
     const pq = partyFilter.trim().toLowerCase();
@@ -865,11 +954,20 @@ export function UnifiedInvoicesHub({
     const minVal = minAmount.trim() !== '' ? Number(minAmount) : null;
     const maxVal = maxAmount.trim() !== '' ? Number(maxAmount) : null;
 
-    const list = dateFilteredRows.filter((r) => {
-      if (kindFilter !== 'all' && r.kind !== kindFilter) return false;
+    return dateFilteredRows.filter((r) => {
       if (rq && !`${r.refNo} ${r.originalRefNo}`.toLowerCase().includes(rq)) return false;
       if (pq && !`${r.partyName} ${r.partyPhone}`.toLowerCase().includes(pq)) return false;
       if (partyKindFilter !== 'all' && r.partyKind !== partyKindFilter) return false;
+      if (salespersonFilter !== 'all') {
+        if (salespersonFilter === '__none__') {
+          if (r.salespersonId || r.salespersonName) return false;
+        } else if (salespersonFilter.startsWith('name:')) {
+          const targetName = salespersonFilter.slice(5);
+          if (r.salespersonName !== targetName) return false;
+        } else if (r.salespersonId !== salespersonFilter) {
+          return false;
+        }
+      }
       if (warehouseFilter !== 'all') {
         const hasWh = r.warehouse === warehouseFilter || r.lines.some((l) => l.warehouse === warehouseFilter);
         if (!hasWh) return false;
@@ -884,32 +982,17 @@ export function UnifiedInvoicesHub({
       if (maxVal !== null && !Number.isNaN(maxVal) && r.amount > maxVal) return false;
       if (q) {
         const lineText = r.lines.map((l) => `${l.sku} ${l.name} ${l.imei || ''}`).join(' ');
-        const hay = `${r.refNo} ${r.originalRefNo} ${r.partyName} ${r.partyPhone} ${r.walletName} ${r.category} ${r.summary} ${lineText}`.toLowerCase();
+        const hay = `${r.refNo} ${r.originalRefNo} ${r.partyName} ${r.partyPhone} ${r.salespersonName} ${r.walletName} ${r.category} ${r.summary} ${lineText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-
-    list.sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === 'date') cmp = (a.dateIso || '').localeCompare(b.dateIso || '');
-      else if (sortKey === 'refNo') cmp = a.refNo.localeCompare(b.refNo);
-      else if (sortKey === 'party') cmp = a.partyName.localeCompare(b.partyName, 'ar');
-      else if (sortKey === 'qty') cmp = a.qtyTotal - b.qtyTotal;
-      else if (sortKey === 'final') cmp = a.amount - b.amount;
-      else if (sortKey === 'paid') cmp = a.paidAmount - b.paidAmount;
-      else if (sortKey === 'credit') cmp = a.creditAmount - b.creditAmount;
-      else if (sortKey === 'profit') cmp = a.profit - b.profit;
-      return sortDir === 'asc' ? cmp : -cmp;
-    });
-
-    return list;
   }, [
     dateFilteredRows,
-    kindFilter,
     refFilter,
     partyFilter,
     partyKindFilter,
+    salespersonFilter,
     warehouseFilter,
     walletFilter,
     payModeFilter,
@@ -919,9 +1002,43 @@ export function UnifiedInvoicesHub({
     minAmount,
     maxAmount,
     search,
-    sortKey,
-    sortDir,
   ]);
+
+  // Tab counts strictly derived from baseFilteredRows (sum of kinds === all)
+  const counts = useMemo(() => {
+    const map: Record<UnifiedMovementKind, number> = {
+      all: baseFilteredRows.length,
+      sale: 0,
+      sale_return: 0,
+      quote: 0,
+      purchase: 0,
+      purchase_return: 0,
+      receipt: 0,
+      payment: 0,
+      stocktake: 0,
+      transfer: 0,
+      adjustment: 0,
+    };
+    for (const r of baseFilteredRows) map[r.kind] += 1;
+    return map;
+  }, [baseFilteredRows]);
+
+  const filteredRows = useMemo(() => {
+    const list = kindFilter === 'all' ? [...baseFilteredRows] : baseFilteredRows.filter((r) => r.kind === kindFilter);
+    list.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === 'date') cmp = (a.dateIso || '').localeCompare(b.dateIso || '');
+      else if (sortKey === 'refNo') cmp = a.refNo.localeCompare(b.refNo);
+      else if (sortKey === 'party') cmp = a.partyName.localeCompare(b.partyName, 'ar');
+      else if (sortKey === 'qty') cmp = a.qtyTotal - b.qtyTotal;
+      else if (sortKey === 'final') cmp = a.amount - b.amount;
+      else if (sortKey === 'paid') cmp = a.paidAmount - b.paidAmount;
+      else if (sortKey === 'credit') cmp = a.creditAmount - b.creditAmount;
+      else if (sortKey === 'profit') cmp = (a.profit ?? -Infinity) - (b.profit ?? -Infinity);
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+    return list;
+  }, [baseFilteredRows, kindFilter, sortKey, sortDir]);
 
   const flatItemRows = useMemo(() => {
     const list: { rowKey: string; parent: UnifiedRow; line: LineDetail }[] = [];
@@ -938,26 +1055,36 @@ export function UnifiedInvoicesHub({
     [filteredRows, selectedRowId]
   );
 
-  // Totals across ALL filtered non-voided results (never just visible page)
+  // Totals across ALL filtered non-voided results (sale profit and purchase cost kept separate & honest)
   const totals = useMemo(() => {
     let qty = 0;
     let finalAmt = 0;
     let cashTotal = 0;
     let creditTotal = 0;
     let paid = 0;
-    let profit = 0;
+    let saleCost = 0;
+    let saleProfit = 0;
+    let purchaseCost = 0;
+    let voidedCount = 0;
     for (const r of filteredRows) {
-      if (r.voided) continue;
-      // Sign returns negatively when viewing mixed "all"
+      if (r.voided) {
+        voidedCount += 1;
+        continue;
+      }
       const sign = kindFilter === 'all' && (r.kind === 'sale_return' || r.kind === 'purchase_return') ? -1 : 1;
       qty += r.qtyTotal * sign;
       finalAmt += r.amount * sign;
       paid += r.paidAmount * sign;
       creditTotal += r.creditAmount * sign;
       if (r.creditAmount <= 0) cashTotal += r.amount * sign;
-      profit += r.profit * sign;
+      if (r.kind === 'sale' || r.kind === 'sale_return') {
+        if (r.costTotal !== null) saleCost += r.costTotal;
+        if (r.profit !== null) saleProfit += r.profit;
+      } else if (r.kind === 'purchase' || r.kind === 'purchase_return') {
+        if (r.costTotal !== null) purchaseCost += r.costTotal;
+      }
     }
-    return { qty, finalAmt, cashTotal, paid, creditTotal, profit };
+    return { qty, finalAmt, cashTotal, paid, creditTotal, saleCost, saleProfit, purchaseCost, voidedCount };
   }, [filteredRows, kindFilter]);
 
   const activeChips = useMemo(() => {
@@ -969,6 +1096,13 @@ export function UnifiedInvoicesHub({
         partyKindFilter === 'customer' ? 'عملاء' : partyKindFilter === 'supplier' ? 'موردين' : partyKindFilter === 'rep' ? 'مناديب' : 'أخرى';
       chips.push({ label: `تصنيف: ${lbl}`, clear: () => setPartyKindFilter('all') });
     }
+    if (salespersonFilter !== 'all') {
+      const lbl =
+        salespersonFilter === '__none__'
+          ? 'غير محدد'
+          : salespersonOptions.find((sp) => sp.id === salespersonFilter)?.name || salespersonFilter;
+      chips.push({ label: `مندوب: ${lbl}`, clear: () => setSalespersonFilter('all') });
+    }
     if (warehouseFilter !== 'all') chips.push({ label: `مخزن: ${WH_LABELS[warehouseFilter] || warehouseFilter}`, clear: () => setWarehouseFilter('all') });
     if (payModeFilter !== 'all') chips.push({ label: `سداد: ${payModeFilter === 'cash' ? 'نقدي' : 'آجل'}`, clear: () => setPayModeFilter('all') });
     if (statusFilter !== 'all') chips.push({ label: `حالة: ${statusFilter}`, clear: () => setStatusFilter('all') });
@@ -978,13 +1112,14 @@ export function UnifiedInvoicesHub({
     if (minAmount.trim() !== '') chips.push({ label: `من مبلغ: ${minAmount}`, clear: () => setMinAmount('') });
     if (maxAmount.trim() !== '') chips.push({ label: `إلى مبلغ: ${maxAmount}`, clear: () => setMaxAmount('') });
     return chips;
-  }, [refFilter, partyFilter, partyKindFilter, warehouseFilter, payModeFilter, statusFilter, walletFilter, userFilter, categoryFilter, minAmount, maxAmount]);
+  }, [refFilter, partyFilter, partyKindFilter, salespersonFilter, salespersonOptions, warehouseFilter, payModeFilter, statusFilter, walletFilter, userFilter, categoryFilter, minAmount, maxAmount]);
 
   const clearAllFilters = () => {
     setSearch('');
     setRefFilter('');
     setPartyFilter('');
     setPartyKindFilter('all');
+    setSalespersonFilter('all');
     setWarehouseFilter('all');
     setPayModeFilter('all');
     setStatusFilter('all');
@@ -1031,13 +1166,19 @@ export function UnifiedInvoicesHub({
     }
     setDeletingRow(true);
     try {
+      let ok = false;
       if (confirmDeleteRow.sale) {
-        await returnSale(confirmDeleteRow.sale);
+        const res = await returnSale(confirmDeleteRow.sale);
+        ok = Boolean(res);
+      } else if (confirmDeleteRow.tx && confirmDeleteRow.kind === 'purchase') {
+        ok = await voidPurchaseInvoice(confirmDeleteRow.tx.id, reason);
       } else if (confirmDeleteRow.tx) {
-        await voidTransaction(confirmDeleteRow.tx.id, reason);
+        ok = await voidTransaction(confirmDeleteRow.tx.id, reason);
       }
-      setConfirmDeleteRow(null);
-      setDeleteReason('');
+      if (ok) {
+        setConfirmDeleteRow(null);
+        setDeleteReason('');
+      }
     } finally {
       setDeletingRow(false);
     }
@@ -1056,6 +1197,7 @@ export function UnifiedInvoicesHub({
             : c.key === 'originalRefNo' ? r.originalRefNo
             : c.key === 'kind' ? KIND_META[r.kind].label
             : c.key === 'party' ? r.partyName
+            : c.key === 'salesperson' ? (r.salespersonName || 'غير محدد')
             : c.key === 'paymentMethod' ? r.paymentMethod
             : c.key === 'wallet' ? r.walletName
             : c.key === 'itemsCount' ? r.lines.length
@@ -1073,8 +1215,8 @@ export function UnifiedInvoicesHub({
             : c.key === 'discount' ? r.discount
             : c.key === 'tax' ? r.taxAmount
             : c.key === 'extra' ? r.extraTotal
-            : c.key === 'cost' ? r.costTotal
-            : c.key === 'profit' ? r.profit
+            : c.key === 'cost' ? (r.costTotal === null ? 'غير منطبق' : r.costTotal)
+            : c.key === 'profit' ? (r.profit === null ? 'غير منطبق' : r.profit)
             : c.key === 'notes' ? r.notes
             : c.key === 'internalNote' ? r.internalNote
             : r.createdBy;
@@ -1235,7 +1377,7 @@ export function UnifiedInvoicesHub({
             )}
           </button>
 
-          {/* Grouped Columns picker */}
+          {/* Grouped Columns picker (fixed bottom sheet on mobile, popover on desktop) */}
           <div className="relative">
             <button
               type="button"
@@ -1243,57 +1385,81 @@ export function UnifiedInvoicesHub({
                 setColMenuOpen((v) => !v);
                 setExportMenuOpen(false);
               }}
+              aria-expanded={colMenuOpen}
               className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg font-bold border bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-sky-500"
             >
               <Columns3 className="w-3.5 h-3.5 text-sky-500" />
               <span>الأعمدة</span>
             </button>
             {colMenuOpen && (
-              <div className="absolute left-0 mt-1.5 w-72 max-h-[70vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-700 shadow-2xl z-40 p-2.5 space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-                  <span className="font-black text-xs">اختيار الأعمدة الظاهرة</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={resetColumns}
-                      className="text-[10px] font-bold text-sky-500 hover:underline"
-                    >
-                      إعادة تعيين
-                    </button>
-                    <button type="button" onClick={() => setColMenuOpen(false)} className="text-slate-400 hover:text-rose-500">
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-                {COL_GROUPS.map((grp) => {
-                  const cols = ALL_COLUMNS.filter(
-                    (c) => c.group === grp.id && (!c.requiresCostPerm || canViewCosts)
-                  );
-                  if (cols.length === 0) return null;
-                  return (
-                    <div key={grp.id} className="space-y-1">
-                      <div className="text-[10px] font-black text-slate-400 px-1">{grp.label}</div>
-                      <div className="grid grid-cols-2 gap-1">
-                        {cols.map((col) => (
-                          <button
-                            key={col.key}
-                            type="button"
-                            onClick={() => toggleCol(col.key)}
-                            className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-right border transition ${
-                              visibleCols[col.key]
-                                ? 'bg-sky-500/10 border-sky-500/30 text-sky-700 dark:text-sky-300'
-                                : 'bg-slate-50 dark:bg-slate-900/60 border-transparent text-slate-500'
-                            }`}
-                          >
-                            <span className="truncate">{col.label}</span>
-                            {visibleCols[col.key] && <Check className="w-3 h-3 shrink-0" />}
-                          </button>
-                        ))}
-                      </div>
+              <>
+                {/* Backdrop to close on outside click */}
+                <div
+                  className="fixed inset-0 z-40 bg-black/40 sm:bg-transparent"
+                  onClick={() => setColMenuOpen(false)}
+                />
+                <div className="fixed inset-x-3 bottom-3 sm:inset-auto sm:absolute sm:left-0 sm:top-full sm:mt-1.5 w-auto sm:w-72 max-w-[calc(100vw-24px)] max-h-[75vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#0c1a2e] border border-slate-200 dark:border-slate-700 shadow-2xl z-50 p-3 space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+                    <span className="font-black text-xs">اختيار الأعمدة الظاهرة</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={resetColumns}
+                        className="text-[11px] font-bold text-sky-500 hover:underline px-1.5 py-1"
+                      >
+                        إعادة تعيين
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setColMenuOpen(false)}
+                        className="p-1 text-slate-400 hover:text-rose-500"
+                        aria-label="إغلاق قائمة الأعمدة"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                  {COL_GROUPS.map((grp) => {
+                    const cols = ALL_COLUMNS.filter(
+                      (c) => c.group === grp.id && (!c.requiresCostPerm || canViewInvoiceFinancials)
+                    );
+                    if (cols.length === 0) return null;
+                    return (
+                      <div key={grp.id} className="space-y-1.5">
+                        <div className="text-[10px] font-black text-slate-400 px-1">{grp.label}</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {cols.map((col) => {
+                            const active = Boolean(visibleCols[col.key]);
+                            return (
+                              <button
+                                key={col.key}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => toggleCol(col.key)}
+                                className={`min-h-[40px] sm:min-h-[32px] flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-right border transition ${
+                                  active
+                                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                                    : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200/60 dark:border-slate-800 text-slate-500'
+                                }`}
+                              >
+                                <span className="truncate">{col.label}</span>
+                                {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setColMenuOpen(false)}
+                    className="w-full h-10 sm:h-8 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs transition"
+                  >
+                    تم
+                  </button>
+                </div>
+              </>
             )}
           </div>
 
@@ -1377,6 +1543,22 @@ export function UnifiedInvoicesHub({
                 <option value="supplier">موردين</option>
                 <option value="rep">مناديب</option>
                 <option value="other">أخرى</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">مندوب البيع</label>
+              <select
+                value={salespersonFilter}
+                onChange={(e) => setSalespersonFilter(e.target.value)}
+                className="w-full h-8 px-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                <option value="all">الكل</option>
+                <option value="__none__">غير محدد</option>
+                {salespersonOptions.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.name}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -1518,7 +1700,11 @@ export function UnifiedInvoicesHub({
         className="flex-1 bg-white dark:bg-[#0c1a2e] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col outline-none"
       >
         {viewMode === 'invoices' ? (
-          <div className="overflow-x-auto overflow-y-auto flex-1 max-h-[60vh]">
+          <div
+            ref={invoicesDrag.ref}
+            {...invoicesDrag.dragScrollProps}
+            className={`overflow-x-auto overflow-y-auto flex-1 max-h-[60vh] ${invoicesDrag.dragScrollClassName}`}
+          >
             <table className="w-full text-[11px] text-right border-separate border-spacing-0">
               <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300">
                 <tr>
@@ -1541,6 +1727,7 @@ export function UnifiedInvoicesHub({
                       الحساب <SortIcon k="party" />
                     </th>
                   )}
+                  {show('salesperson') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">مندوب البيع</th>}
                   {show('phone') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">موبايل</th>}
                   {show('taxNumber') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الرقم الضريبي</th>}
                   {show('address') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">العنوان</th>}
@@ -1660,6 +1847,11 @@ export function UnifiedInvoicesHub({
                           </td>
                         )}
                         {show('party') && <td className="py-1.5 px-2 font-bold whitespace-nowrap max-w-[180px] truncate border-b border-slate-100 dark:border-slate-800/70">{row.partyName}</td>}
+                        {show('salesperson') && (
+                          <td className={`py-1.5 px-2 whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70 ${row.salespersonName ? 'font-bold text-slate-700 dark:text-slate-200' : 'text-slate-400'}`}>
+                            {row.salespersonName || 'غير محدد'}
+                          </td>
+                        )}
                         {show('phone') && <td className="py-1.5 px-2 font-mono whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{row.partyPhone || '—'}</td>}
                         {show('taxNumber') && <td className="py-1.5 px-2 font-mono whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{row.partyTax || '—'}</td>}
                         {show('address') && <td className="py-1.5 px-2 whitespace-nowrap max-w-[160px] truncate border-b border-slate-100 dark:border-slate-800/70">{row.partyAddress || '—'}</td>}
@@ -1680,10 +1872,22 @@ export function UnifiedInvoicesHub({
                             {row.creditAmount > 0 ? formatEGP(row.creditAmount) : '0'}
                           </td>
                         )}
-                        {show('cost') && <td className="py-1.5 px-2 font-mono border-b border-slate-100 dark:border-slate-800/70">{formatEGP(row.costTotal)}</td>}
+                        {show('cost') && (
+                          <td className="py-1.5 px-2 font-mono border-b border-slate-100 dark:border-slate-800/70 text-slate-600 dark:text-slate-300">
+                            {row.costTotal === null ? <span className="text-slate-400 font-sans text-[10px]">غير منطبق</span> : formatEGP(row.costTotal)}
+                          </td>
+                        )}
                         {show('profit') && (
-                          <td className={`py-1.5 px-2 font-mono font-bold border-b border-slate-100 dark:border-slate-800/70 ${row.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
-                            {formatEGP(row.profit)}
+                          <td
+                            className={`py-1.5 px-2 font-mono font-bold border-b border-slate-100 dark:border-slate-800/70 ${
+                              row.profit === null
+                                ? 'text-slate-400 font-sans font-normal text-[10px]'
+                                : row.profit >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-500'
+                            }`}
+                          >
+                            {row.profit === null ? 'غير منطبق' : formatEGP(row.profit)}
                           </td>
                         )}
                         {show('status') && (
@@ -1756,7 +1960,7 @@ export function UnifiedInvoicesHub({
                                   <Printer className="w-3.5 h-3.5 text-cyan-500" /> طباعة / مشاركة
                                 </button>
                               )}
-                              {canDeleteInvoices &&
+                              {(row.kind === 'purchase' ? canVoidPurchase : canDeleteInvoices) &&
                                 (row.sale || row.tx) &&
                                 !row.voided &&
                                 row.sale?.status !== 'returned' && (
@@ -1769,7 +1973,7 @@ export function UnifiedInvoicesHub({
                                     }}
                                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/10 text-rose-600 dark:text-rose-400"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" /> {row.sale ? 'مرتجع / إلغاء' : 'إلغاء بقيد عكسي'}
+                                    <Trash2 className="w-3.5 h-3.5" /> {row.sale ? 'مرتجع / إلغاء' : row.kind === 'purchase' ? 'إلغاء شراء كامل' : 'إلغاء بقيد عكسي'}
                                   </button>
                                 )}
                             </div>
@@ -1784,7 +1988,11 @@ export function UnifiedInvoicesHub({
           </div>
         ) : (
           /* Itemized View (عرض البنود) */
-          <div className="overflow-x-auto overflow-y-auto flex-1 max-h-[60vh]">
+          <div
+            ref={itemsDrag.ref}
+            {...itemsDrag.dragScrollProps}
+            className={`overflow-x-auto overflow-y-auto flex-1 max-h-[60vh] ${itemsDrag.dragScrollClassName}`}
+          >
             <table className="w-full text-[11px] text-right border-separate border-spacing-0">
               <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300">
                 <tr>
@@ -1794,20 +2002,21 @@ export function UnifiedInvoicesHub({
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">النوع</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">رقم المستند</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الحساب</th>
+                  <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">المندوب</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">طريقة السداد</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">كود الصنف</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">اسم الصنف</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">المخزن</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الكمية</th>
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">السعر</th>
-                  {canViewCosts && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الربح</th>}
+                  {canViewInvoiceFinancials && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الربح</th>}
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الإجمالي</th>
                 </tr>
               </thead>
               <tbody>
                 {flatItemRows.length === 0 ? (
                   <tr>
-                    <td colSpan={14} className="py-12 text-center text-slate-400 font-bold">
+                    <td colSpan={15} className="py-12 text-center text-slate-400 font-bold">
                       لا توجد بنود مطابقة للفترة والفلاتر الحالية
                     </td>
                   </tr>
@@ -1831,15 +2040,16 @@ export function UnifiedInvoicesHub({
                         </td>
                         <td className="py-1.5 px-2 font-mono font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{parent.refNo}</td>
                         <td className="py-1.5 px-2 font-bold whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{parent.partyName}</td>
+                        <td className="py-1.5 px-2 whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70 text-slate-400">{parent.salespersonName || 'غير محدد'}</td>
                         <td className="py-1.5 px-2 whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{parent.paymentMethod}</td>
                         <td className="py-1.5 px-2 font-mono border-b border-slate-100 dark:border-slate-800/70">{line.sku || '—'}</td>
                         <td className="py-1.5 px-2 font-bold max-w-[220px] truncate border-b border-slate-100 dark:border-slate-800/70">{line.name}</td>
                         <td className="py-1.5 px-2 whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{WH_LABELS[line.warehouse || ''] || '—'}</td>
                         <td className="py-1.5 px-2 font-mono font-bold border-b border-slate-100 dark:border-slate-800/70">{line.qty}</td>
                         <td className="py-1.5 px-2 font-mono border-b border-slate-100 dark:border-slate-800/70">{formatEGP(line.unitPrice)}</td>
-                        {canViewCosts && (
+                        {canViewInvoiceFinancials && (
                           <td className="py-1.5 px-2 font-mono font-bold text-emerald-600 dark:text-emerald-400 border-b border-slate-100 dark:border-slate-800/70">
-                            {formatEGP(line.profit)}
+                            {line.profit === null ? <span className="text-slate-400 font-sans font-normal text-[10px]">غير منطبق</span> : formatEGP(line.profit)}
                           </td>
                         )}
                         <td className="py-1.5 px-2 font-mono font-black border-b border-slate-100 dark:border-slate-800/70">{formatEGP(line.total)}</td>
@@ -1860,6 +2070,11 @@ export function UnifiedInvoicesHub({
               {viewMode === 'invoices' ? filteredRows.length : flatItemRows.length}
             </strong>
           </span>
+          {totals.voidedCount > 0 && (
+            <span className="text-rose-500">
+              ملغى (مستبعد من الإجماليات): <strong className="font-mono">{totals.voidedCount}</strong>
+            </span>
+          )}
           <span>
             إجمالي الكمية: <strong className="font-mono text-slate-900 dark:text-white">{totals.qty}</strong>
           </span>
@@ -1882,10 +2097,20 @@ export function UnifiedInvoicesHub({
               </span>
             </>
           )}
-          {canViewCosts && (
-            <span className="mr-auto">
-              الربح: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{formatEGP(totals.profit)}</strong>
-            </span>
+          {canViewInvoiceFinancials && (
+            <div className="mr-auto flex flex-wrap items-center gap-4">
+              {totals.purchaseCost !== 0 && (
+                <span className="text-teal-600 dark:text-teal-400">
+                  تكلفة الشراء: <strong className="font-mono">{formatEGP(totals.purchaseCost)}</strong>
+                </span>
+              )}
+              <span>
+                تكلفة البيع: <strong className="font-mono text-slate-700 dark:text-slate-200">{formatEGP(totals.saleCost)}</strong>
+              </span>
+              <span>
+                صافي ربح البيع: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{formatEGP(totals.saleProfit)}</strong>
+              </span>
+            </div>
           )}
         </div>
       </div>
@@ -1898,6 +2123,7 @@ export function UnifiedInvoicesHub({
               <span>
                 بنود المستند: <span className="font-mono text-sky-600 dark:text-sky-400">{selectedRow.refNo}</span> — {selectedRow.partyName}
               </span>
+              <span className="text-slate-500">المندوب: <strong className="text-slate-700 dark:text-slate-200">{selectedRow.salespersonName || 'غير محدد'}</strong></span>
               {selectedRow.discount > 0 && <span className="text-amber-600">خصم: {formatEGP(selectedRow.discount)}</span>}
               {selectedRow.taxAmount > 0 && <span className="text-cyan-600">ضريبة: {formatEGP(selectedRow.taxAmount)}</span>}
               <span>الإجمالي: <strong className="font-mono">{formatEGP(selectedRow.amount)}</strong></span>
@@ -1918,7 +2144,7 @@ export function UnifiedInvoicesHub({
                     <th className="py-1 px-2.5">اسم الصنف</th>
                     <th className="py-1 px-2.5">كمية</th>
                     <th className="py-1 px-2.5">السعر</th>
-                    {canViewCosts && <th className="py-1 px-2.5">الربح</th>}
+                    {canViewInvoiceFinancials && <th className="py-1 px-2.5">الربح</th>}
                     <th className="py-1 px-2.5">الإجمالي</th>
                   </tr>
                 </thead>
@@ -1930,7 +2156,11 @@ export function UnifiedInvoicesHub({
                       <td className="py-1 px-2.5 font-bold">{l.name}</td>
                       <td className="py-1 px-2.5 font-mono font-bold">{l.qty}</td>
                       <td className="py-1 px-2.5 font-mono">{formatEGP(l.unitPrice)}</td>
-                      {canViewCosts && <td className="py-1 px-2.5 font-mono text-emerald-600">{formatEGP(l.profit)}</td>}
+                      {canViewInvoiceFinancials && (
+                        <td className="py-1 px-2.5 font-mono text-emerald-600">
+                          {l.profit === null ? <span className="text-slate-400 font-sans">غير منطبق</span> : formatEGP(l.profit)}
+                        </td>
+                      )}
                       <td className="py-1 px-2.5 font-mono font-black">{formatEGP(l.total)}</td>
                     </tr>
                   ))}
@@ -1974,12 +2204,27 @@ export function UnifiedInvoicesHub({
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 space-y-1 text-xs font-bold">
               <div>الحساب: {confirmDeleteRow.partyName}</div>
-              <div>القيمة: {formatEGP(confirmDeleteRow.amount)}</div>
+              <div>الإجمالي: {formatEGP(confirmDeleteRow.amount)}</div>
+              {confirmDeleteRow.kind === 'purchase' && (
+                <>
+                  <div>المدفوع (يُعكس في الخزينة): {formatEGP(confirmDeleteRow.paidAmount)}</div>
+                  <div>المتبقي (يُعاد لرصيد المورد): {formatEGP(confirmDeleteRow.creditAmount)}</div>
+                  <div>الكمية التي ستُخصم من المخزون: {confirmDeleteRow.qtyTotal}</div>
+                </>
+              )}
               <div className="text-rose-600 dark:text-rose-400 pt-1 leading-relaxed">
                 {confirmDeleteRow.sale
                   ? 'سيتم تنفيذ مرتجع كامل للفاتورة وإرجاع الأصناف للمخزون وعكس أثر الخزينة ورصيد العميل.'
+                  : confirmDeleteRow.kind === 'purchase'
+                  ? 'سيتم إلغاء فاتورة الشراء بقيد عكسي كامل داخل معاملة ذرية: خصم الكمية من المخزون، إعادة المديونية غير المدفوعة لرصيد المورد، وعكس المدفوع فقط في الخزينة.'
                   : 'سيتم إلغاء الحركة المالية بقيد عكسي (VOID) مع تسجيل السبب واسم المستخدم.'}
               </div>
+              {confirmDeleteRow.kind === 'purchase' &&
+                (confirmDeleteRow.tx?.items || []).some((it) => it.priorCostPrice === undefined) && (
+                  <div className="text-amber-600 dark:text-amber-400 text-[11px] pt-1">
+                    تنبيه: هذه الفاتورة قديمة ولا تحمل لقطة تكلفة سابقة، لذا لن يُسترجع متوسط التكلفة السابق تلقائياً.
+                  </div>
+                )}
             </div>
 
             <div>

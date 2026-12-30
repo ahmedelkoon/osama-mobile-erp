@@ -165,6 +165,8 @@ interface StoreContextValue {
     note: string;
     internalNote?: string;
     customFields?: Record<string, string>;
+    salespersonId?: string;
+    salespersonName?: string;
     status?: 'completed' | 'held' | 'quote';
     createdAt?: string;
   }) => Promise<Sale | null>;
@@ -265,6 +267,8 @@ interface StoreContextValue {
     extraChargesTotal?: number;
     supplierId?: string;
     supplierName: string;
+    salespersonId?: string;
+    salespersonName?: string;
     paidAmount: number;
     walletName: string;
     note: string;
@@ -307,6 +311,7 @@ interface StoreContextValue {
     walletName: string;
     note: string;
   }) => Promise<Transaction | null>;
+  voidPurchaseInvoice: (purchaseTxId: string, reason: string) => Promise<boolean>;
   voidTransaction: (id: string, reason: string) => Promise<boolean>;
   deleteTransaction: (id: string) => Promise<void>;
 
@@ -1316,6 +1321,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       note: String(payload.note || '').trim().slice(0, 490),
       ...(cleanInternalNote ? { internalNote: cleanInternalNote } : {}),
       ...(cleanCustomFields && Object.keys(cleanCustomFields).length > 0 ? { customFields: cleanCustomFields } : {}),
+      ...(payload.salespersonId ? { salespersonId: String(payload.salespersonId).slice(0, 128) } : {}),
+      ...(payload.salespersonName ? { salespersonName: String(payload.salespersonName).trim().slice(0, 160) } : {}),
       createdByName: actorName,
       createdAt: ts,
     };
@@ -1965,6 +1972,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         items: returnedLineItems.slice(0, 100),
         invoiceTotal: sale.total,
         discountAmount: sale.discount || 0,
+        costTotal: -Math.abs(Number(sale.costTotal) || 0),
+        profit: -(Number(sale.profit) || 0),
+        ...(sale.salespersonId ? { salespersonId: sale.salespersonId } : {}),
+        ...(sale.salespersonName ? { salespersonName: sale.salespersonName } : {}),
         originalRefNo: sale.invoiceNo,
         createdByName: actorName,
         createdAt: ts,
@@ -2905,6 +2916,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     extraCharges,
     supplierId,
     supplierName,
+    salespersonId,
+    salespersonName,
     paidAmount,
     walletName,
     note,
@@ -2986,17 +2999,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: supplier?.name || supplierName || 'مورد نقدي',
         category: remainingDebt > 0 ? 'فاتورة شراء (آجل / جزئي)' : 'فاتورة شراء نقدي',
         note: `${note ? `${note} — ` : ''}${summary} | إجمالي ${netTotal.toLocaleString('en-US')} ${cur}${cleanDiscount > 0 ? ` (خصم ${cleanDiscount})` : ''}${remainingDebt > 0 ? ` | متبقي للمورد ${remainingDebt.toLocaleString('en-US')} ${cur}` : ''}`.slice(0, 490),
-        items: valid.map((i) => ({
-          productId: i.productId,
-          sku: i.sku || '',
-          name: i.name,
-          qty: i.qty,
-          unitPrice: Math.round(i.unitCost * netFactor * 100) / 100,
-        })),
+        items: valid.map((i) => {
+          const prod = products.find((p) => p.id === i.productId);
+          return {
+            productId: i.productId,
+            sku: i.sku || '',
+            name: i.name,
+            qty: i.qty,
+            unitPrice: Math.round(i.unitCost * netFactor * 100) / 100,
+            ...(prod ? { priorCostPrice: Math.max(0, Number(prod.costPrice) || 0) } : {}),
+          };
+        }),
         invoiceTotal: netTotal,
         discountAmount: cleanDiscount,
         extraChargesTotal: cleanExtra,
+        costTotal: netTotal,
         ...(cleanExtraList.length > 0 ? { extraCharges: cleanExtraList } : {}),
+        ...(salespersonId ? { salespersonId: String(salespersonId).slice(0, 128) } : {}),
+        ...(salespersonName ? { salespersonName: String(salespersonName).trim().slice(0, 160) } : {}),
         createdByName: getActorDisplayName(),
         createdAt: ts,
       };
@@ -3377,6 +3397,177 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
       handleFirestoreError(err, OperationType.UPDATE, `transactions/${id}`);
+      return false;
+    }
+  };
+
+  const voidPurchaseInvoice: StoreContextValue['voidPurchaseInvoice'] = async (purchaseTxId, reason) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    const canVoidPurchase =
+      isOwner ||
+      currentAppUser?.role === 'manager' ||
+      Boolean(currentAppUser?.perms?.purchases_delete);
+    if (!canVoidPurchase) {
+      pushToast('لا تملك صلاحية إلغاء فواتير الشراء (purchases_delete)!', 'error');
+      return false;
+    }
+    const cleanReason = reason.trim().slice(0, 290);
+    if (!cleanReason) {
+      pushToast('يجب كتابة سبب إلغاء فاتورة الشراء قبل التنفيذ', 'warning');
+      return false;
+    }
+    const actorName = getActorDisplayName();
+    const ts = nowIso();
+    const voidRefNo = generateCode('VOID-');
+
+    try {
+      let missingSnapshotWarning = false;
+      await runTransaction(db, async (trx) => {
+        // 1. ALL reads FIRST
+        const txRef = doc(db, 'transactions', purchaseTxId);
+        const txSnap = await trx.get(txRef);
+        if (!txSnap.exists()) throw new Error('فاتورة الشراء غير موجودة.');
+        const purchaseData = txSnap.data() as Transaction;
+
+        if (purchaseData.type !== 'purchase' || purchaseData.direction !== 'out') {
+          throw new Error('هذا المستند ليس فاتورة شراء صادرة.');
+        }
+        if (purchaseData.voided) {
+          throw new Error('فاتورة الشراء ملغاة مسبقاً!');
+        }
+        if (purchaseData.reversesRefNo || (purchaseData.refNo || '').startsWith('VOID-')) {
+          throw new Error('لا يمكن إلغاء قيد عكسي.');
+        }
+        if (
+          purchaseData.returnStatus === 'partial_returned' ||
+          purchaseData.returnStatus === 'returned' ||
+          (purchaseData.items || []).some((it) => (Number(it.returnedQty) || 0) > 0)
+        ) {
+          throw new Error('تم عمل مرتجع جزئي أو كلي على هذه الفاتورة — استخدم مرتجع شراء بدلاً من الإلغاء الكامل.');
+        }
+
+        const purchaseItems = purchaseData.items || [];
+        const qtyByProd = new Map<string, number>();
+        for (const it of purchaseItems) {
+          if (!it.productId) continue;
+          const q = Math.max(0, Number(it.qty) || 0);
+          if (q > 0) qtyByProd.set(it.productId, (qtyByProd.get(it.productId) || 0) + q);
+          if (it.priorCostPrice === undefined) missingSnapshotWarning = true;
+        }
+
+        const prodSnaps = new Map<string, { exists: boolean; qty: number; name: string }>();
+        for (const pid of qtyByProd.keys()) {
+          const pSnap = await trx.get(doc(db, 'products', pid));
+          if (pSnap.exists()) {
+            const pData = pSnap.data() as Product;
+            prodSnaps.set(pid, {
+              exists: true,
+              qty: Math.max(0, Number(pData.qty) || 0),
+              name: pData.name || pid,
+            });
+          } else {
+            prodSnaps.set(pid, { exists: false, qty: 0, name: pid });
+          }
+        }
+
+        for (const [pid, needQty] of qtyByProd.entries()) {
+          const info = prodSnaps.get(pid);
+          if (!info || !info.exists) {
+            throw new Error(`الصنف المرتبط (${pid}) غير موجود حالياً — استخدم تسوية مخزون بدلاً من الإلغاء.`);
+          }
+          if (info.qty < needQty) {
+            throw new Error(
+              `لا يمكن إلغاء الشراء لأن المخزون الحالي من "${info.name}" (${info.qty}) أقل من الكمية المطلوب خصمها (${needQty})! استخدم مرتجع شراء أو تسوية موثقة.`
+            );
+          }
+        }
+
+        const invTotal = Math.max(0, Number(purchaseData.invoiceTotal ?? purchaseData.amount) || 0);
+        const paidAmt = Math.max(0, Number(purchaseData.amount) || 0);
+        const remainingDebt = Math.max(0, invTotal - paidAmt);
+
+        const matchedSupplier =
+          remainingDebt > 0 && purchaseData.partyName
+            ? customers.find(
+                (c) => c.name.trim().toLowerCase() === purchaseData.partyName.trim().toLowerCase()
+              )
+            : undefined;
+        let supplierExists = false;
+        if (matchedSupplier) {
+          const sSnap = await trx.get(doc(db, 'customers', matchedSupplier.id));
+          supplierExists = sSnap.exists();
+        }
+
+        // 2. ALL writes AFTER reads complete
+        for (const [pid, subQty] of qtyByProd.entries()) {
+          trx.update(doc(db, 'products', pid), {
+            qty: increment(-subQty),
+            updatedAt: ts,
+          });
+        }
+
+        if (matchedSupplier && supplierExists && remainingDebt > 0) {
+          trx.update(doc(db, 'customers', matchedSupplier.id), {
+            balance: increment(remainingDebt),
+          });
+        }
+
+        trx.update(txRef, {
+          voided: true,
+          voidedAt: ts,
+          voidedBy: actorName,
+          voidReason: cleanReason,
+          voidRefNo,
+        });
+
+        const revRef = doc(collection(db, 'transactions'));
+        const revPayload: Omit<Transaction, 'id'> = {
+          ownerId: u.uid,
+          refNo: voidRefNo,
+          type: 'purchase',
+          direction: 'in',
+          walletName: purchaseData.walletName || activeWallets[0] || 'خزينة المحل',
+          amount: paidAmt,
+          fee: 0,
+          partyName: purchaseData.partyName || 'مورد',
+          category: 'قيد عكسي لإلغاء شراء',
+          note: `قيد عكسي لإلغاء فاتورة الشراء ${purchaseData.refNo} — السبب: ${cleanReason}`.slice(0, 490),
+          invoiceTotal: invTotal,
+          costTotal: -invTotal,
+          originalRefNo: purchaseData.refNo,
+          reversesRefNo: purchaseData.refNo,
+          createdByName: actorName,
+          createdAt: ts,
+        };
+        trx.set(revRef, revPayload);
+
+        const auditRef = doc(collection(db, 'auditLogs'));
+        trx.set(auditRef, {
+          ownerId: u.uid,
+          actorName,
+          entityType: 'transaction',
+          action: `إلغاء فاتورة شراء ${purchaseData.refNo} بقيد عكسي ${voidRefNo} (المدفوع المعكوس: ${paidAmt}، المتبقي للمورد: ${remainingDebt}) — السبب: ${cleanReason}`.slice(0, 490),
+          createdAt: ts,
+        });
+      });
+
+      if (missingSnapshotWarning) {
+        pushToast(
+          `تم إلغاء فاتورة الشراء ${voidRefNo} بنجاح (عُكس المخزون ورصيد المورد والخزينة). ملاحظة: لم يتم استرجاع متوسط التكلفة القديم لعدم وجود لقطة سابقة على الفاتورة.`,
+          'warning'
+        );
+      } else {
+        pushToast(`تم إلغاء فاتورة الشراء بقيد عكسي ${voidRefNo} وعكس المخزون ورصيد المورد والخزينة!`, 'success');
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) {
+        pushToast(msg, 'error');
+        return false;
+      }
+      handleFirestoreError(err, OperationType.UPDATE, `transactions/${purchaseTxId}`);
       return false;
     }
   };
@@ -4277,6 +4468,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       returnPurchaseItems,
       recordSalesReturn,
       transferStockBetweenWarehouses,
+      voidPurchaseInvoice,
       voidTransaction,
       deleteTransaction,
       addStaff,

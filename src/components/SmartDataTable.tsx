@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useDragScroll } from '../hooks/useDragScroll';
 import { BarcodeScanButton } from './BarcodeScannerModal';
 
 export interface SmartColumn<T> {
@@ -153,6 +154,7 @@ export function SmartDataTable<T>({
 }: SmartDataTableProps<T>) {
   const { workspaceOwnerId, user, isOwner, currentAppUser, userTablePrefs, saveUserTablePrefs } =
     useStore();
+  const dragScroll = useDragScroll<HTMLDivElement>();
   const userScopeId = user?.uid || 'guest';
   const storageKey = `erp_smart_table_v2_${workspaceOwnerId || 'default'}_${userScopeId}_${tableId}`;
   const legacyOwnerKey = isOwner
@@ -592,7 +594,9 @@ export function SmartDataTable<T>({
 
       {/* ================= EXCEL-LIKE RESIZABLE, REORDERABLE, FILTERABLE TABLE ================= */}
       <div
-        className={`overflow-auto ${maxHeightClass} ${
+        ref={dragScroll.ref}
+        {...dragScroll.dragScrollProps}
+        className={`overflow-auto ${maxHeightClass} ${dragScroll.dragScrollClassName} ${
           renderMobileCard && mobileView === 'cards' ? 'hidden md:block' : ''
         }`}
       >

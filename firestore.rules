@@ -217,7 +217,7 @@ service cloud.firestore {
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
           'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total', 'costTotal',
-          'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'internalNote', 'customFields', 'createdByName', 'createdAt'
+          'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'internalNote', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.invoiceNo, 64)
@@ -250,6 +250,8 @@ service cloud.firestore {
         && isOptionalString(data.note, 500)
         && (!('internalNote' in data) || isOptionalString(data.internalNote, 500))
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && (!('salespersonId' in data) || isOptionalString(data.salespersonId, 128))
+        && (!('salespersonName' in data) || isOptionalString(data.salespersonName, 160))
         && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
         && isNonEmptyString(data.createdAt, 64);
     }
@@ -370,9 +372,9 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data, [
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo',
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'costTotal', 'profit', 'originalRefNo',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
-          'createdByName', 'createdAt'
+          'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.refNo, 64)
@@ -390,6 +392,8 @@ service cloud.firestore {
         && (!('discountAmount' in data) || isNonNegativeNumber(data.discountAmount))
         && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
         && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
+        && (!('costTotal' in data) || (data.costTotal is number && data.costTotal >= -1000000000 && data.costTotal <= 1000000000))
+        && (!('profit' in data) || (data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000))
         && (!('originalRefNo' in data) || isOptionalString(data.originalRefNo, 64))
         && (!('voided' in data) || data.voided is bool)
         && (!('voidedAt' in data) || isOptionalString(data.voidedAt, 64))
@@ -397,6 +401,8 @@ service cloud.firestore {
         && (!('voidReason' in data) || isOptionalString(data.voidReason, 300))
         && (!('voidRefNo' in data) || isOptionalString(data.voidRefNo, 64))
         && (!('reversesRefNo' in data) || isOptionalString(data.reversesRefNo, 64))
+        && (!('salespersonId' in data) || isOptionalString(data.salespersonId, 128))
+        && (!('salespersonName' in data) || isOptionalString(data.salespersonName, 160))
         && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
         && isNonEmptyString(data.createdAt, 64);
     }
@@ -693,7 +699,11 @@ service cloud.firestore {
       allow update: if isValidTransaction(request.resource.data)
         && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount', 'fee', 'createdAt'])
         && (
-          (isWorkspaceManager(resource.data.ownerId)
+          ((isWorkspaceManager(resource.data.ownerId)
+              || (resource.data.type == 'purchase'
+                && resource.data.direction == 'out'
+                && isActiveWorkspaceMember(resource.data.ownerId)
+                && memberDoc().get('perms', {}).get('purchases_delete', false) == true))
             && resource.data.get('voided', false) == false
             && request.resource.data.voided == true
             && isNonEmptyString(request.resource.data.voidReason, 300)

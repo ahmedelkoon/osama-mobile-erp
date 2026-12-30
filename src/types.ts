@@ -118,6 +118,8 @@ export interface Sale {
   note: string;
   internalNote?: string;
   customFields?: Record<string, string>;
+  salespersonId?: string;
+  salespersonName?: string;
   createdByName?: string;
   createdAt: string;
 }
@@ -226,12 +228,15 @@ export interface Transaction {
     qty: number;
     returnedQty?: number;
     unitPrice: number;
+    priorCostPrice?: number;
   }[];
   returnStatus?: 'none' | 'partial_returned' | 'returned';
   invoiceTotal?: number;
   discountAmount?: number;
   extraCharges?: { label: string; amount: number }[];
   extraChargesTotal?: number;
+  costTotal?: number;
+  profit?: number;
   originalRefNo?: string;
   voided?: boolean;
   voidedAt?: string;
@@ -239,6 +244,8 @@ export interface Transaction {
   voidReason?: string;
   voidRefNo?: string;
   reversesRefNo?: string;
+  salespersonId?: string;
+  salespersonName?: string;
   createdByName?: string;
   createdAt: string;
 }
@@ -393,6 +400,8 @@ export interface UserPermissionsMap {
   collectInstallment?: boolean;
   installments_dueAndOverdue?: boolean;
   manageInstallments?: boolean;
+  // مالية الفواتير (إجمالي التكلفة والربح)
+  viewInvoiceCostsProfit?: boolean;
 }
 
 export interface AppUser {

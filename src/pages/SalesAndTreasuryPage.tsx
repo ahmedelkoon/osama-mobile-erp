@@ -459,9 +459,23 @@ export function SalesAndTreasuryPage({
       else onNavigate?.('inventory');
     };
 
+    const mappedInitialKind =
+      saleTab === 'sales'
+        ? 'sale'
+        : saleTab === 'quotes'
+        ? 'quote'
+        : saleTab === 'sales_return'
+        ? 'sale_return'
+        : saleTab === 'purchases'
+        ? 'purchase'
+        : saleTab === 'purchase_return'
+        ? 'purchase_return'
+        : 'all';
+
     return (
       <div className="space-y-2">
         <UnifiedInvoicesHub
+          initialKind={mappedInitialKind}
           onShareSale={(s) => setPrintSale(s)}
           onShareTransaction={(t) => setPrintTx(t)}
           onOpenDocument={handleOpenDocument}

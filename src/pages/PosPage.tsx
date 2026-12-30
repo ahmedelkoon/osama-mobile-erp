@@ -130,6 +130,11 @@ export function PosPage({
   }, [isActive]);
 
   const [customerId, setCustomerId] = useState('');
+  const [salespersonId, setSalespersonId] = useState('');
+  const repAccounts = useMemo(
+    () => customers.filter((c) => c.kind === 'rep' && !c.inactive),
+    [customers]
+  );
   const [discountType, setDiscountType] = useState<'fixed' | 'percent'>('fixed');
   const [discountVal, setDiscountVal] = useState(0);
   const [deliveryFee, setDeliveryFee] = useState(0);
@@ -839,6 +844,7 @@ export function PosPage({
     setCart([]);
     setSelectedRowId('');
     setCustomerId('');
+    setSalespersonId('');
     setDiscountType('fixed');
     setDiscountVal(0);
     setDeliveryFee(0);
@@ -1261,6 +1267,12 @@ export function PosPage({
         note,
         internalNote,
         customFields: invoiceCustomFields,
+        ...(salespersonId
+          ? {
+              salespersonId,
+              salespersonName: repAccounts.find((r) => r.id === salespersonId)?.name || '',
+            }
+          : {}),
         status,
         ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
       };
@@ -4538,6 +4550,23 @@ export function PosPage({
                         placeholder="اكتب نوع الإضافة (مثلاً: توصيل سريع، تركيب...)"
                         className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-emerald-400 font-bold"
                       />
+                    )}
+                    {repAccounts.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] font-bold text-slate-500 whitespace-nowrap">مندوب البيع:</label>
+                        <select
+                          value={salespersonId}
+                          onChange={(e) => setSalespersonId(e.target.value)}
+                          className="flex-1 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold text-[11px]"
+                        >
+                          <option value="">غير محدد</option>
+                          {repAccounts.map((rep) => (
+                            <option key={rep.id} value={rep.id}>
+                              {rep.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     )}
                     <input
                       value={note}
