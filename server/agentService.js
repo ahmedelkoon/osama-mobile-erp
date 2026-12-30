@@ -17,6 +17,36 @@ export const ALL_AGENT_SCOPES = Object.freeze([
   'customer_pii',
 ]);
 
+// Strict case-sensitive allowlist of approval action types
+export const ALLOWED_APPROVAL_ACTION_TYPES = Object.freeze([
+  'send_template',
+  'send_text',
+  'draft_whatsapp_reply',
+  'update_price',
+  'create_draft_purchase',
+]);
+
+export const SEND_APPROVAL_ACTION_TYPES = Object.freeze([
+  'send_template',
+  'send_text',
+  'draft_whatsapp_reply',
+]);
+
+const ALLOWED_ACTION_SET = new Set(ALLOWED_APPROVAL_ACTION_TYPES);
+const SEND_ACTION_SET = new Set(SEND_APPROVAL_ACTION_TYPES);
+
+/**
+ * Unambiguous canonical encoding for approval content so parameter count and boundaries
+ * can NEVER collide (e.g. ['a|b'] !== ['a', 'b'], text 'hi' !== template ['hi']).
+ */
+export function canonicalizeApprovalContent({ isTemplate = false, text = '', templateParams = [] } = {}) {
+  if (isTemplate) {
+    const params = Array.isArray(templateParams) ? templateParams.map((p) => String(p)) : [];
+    return JSON.stringify({ kind: 'template', count: params.length, params });
+  }
+  return JSON.stringify({ kind: 'text', text: String(text ?? '') });
+}
+
 function hashKey(rawKey) {
   return crypto.createHash('sha256').update(String(rawKey || ''), 'utf8').digest('hex');
 }
@@ -63,8 +93,8 @@ function toMinutes(hm) {
 
 /**
  * Computes whether a morning or evening scheduled report is due in Africa/Cairo timezone.
- * Uses a catch-up window (`>= scheduledTime` on that day) rather than exact minute equality,
- * so a delayed/restarted process never silently misses a scheduled report.
+ * - Uses catch-up window (`>= scheduledTime` on that day) rather than exact minute equality.
+ * - Also catches up a MISSED previous-day evening report after midnight (before morningTime), ONCE.
  */
 export function getDueScheduledReport(
   now = new Date(),
@@ -72,15 +102,26 @@ export function getDueScheduledReport(
   alreadySentFn = () => false
 ) {
   const curMin = toMinutes(getCairoTimeHM(now));
+  const morningMin = toMinutes(schedule.morningTime);
+  const eveningMin = toMinutes(schedule.eveningTime);
   const todayKey = toCairoDateKey(now);
   const yesterdayKey = addDays(todayKey, -1);
 
+  // 1. After-midnight catch-up for yesterday's missed evening report (before morning report window)
+  const prevEveningKey = `evening:${yesterdayKey}`;
+  if (curMin < morningMin && !alreadySentFn(prevEveningKey)) {
+    return { reportType: 'evening', dateKey: yesterdayKey, dedupKey: prevEveningKey };
+  }
+
+  // 2. Same-day evening report once eveningTime has passed
   const eveningKey = `evening:${todayKey}`;
-  if (curMin >= toMinutes(schedule.eveningTime) && !alreadySentFn(eveningKey)) {
+  if (curMin >= eveningMin && !alreadySentFn(eveningKey)) {
     return { reportType: 'evening', dateKey: todayKey, dedupKey: eveningKey };
   }
+
+  // 3. Same-day morning report (summarizing yesterday) once morningTime has passed
   const morningKey = `morning:${yesterdayKey}`;
-  if (curMin >= toMinutes(schedule.morningTime) && !alreadySentFn(morningKey)) {
+  if (curMin >= morningMin && !alreadySentFn(morningKey)) {
     return { reportType: 'morning', dateKey: yesterdayKey, dedupKey: morningKey };
   }
   return null;
@@ -548,26 +589,74 @@ export function createAgentService(options = {}) {
   const requestApproval = (rawKey, payload = {}) => {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
-    const actionType = String(payload.actionType || 'unknown').trim();
-    const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
-    const templateKey = String(payload.templateKey || payload.payload?.templateKey || '').trim();
-    const rawContent = String(
-      payload.contentToApprove ??
-        payload.payload?.text ??
-        (Array.isArray(payload.payload?.templateParams) ? payload.payload.templateParams.join('|') : '')
-    ).trim();
+    const rawAction = typeof payload.actionType === 'string' ? payload.actionType : '';
+    // Exact case-sensitive allowlist: reject empty, unknown, whitespace-padded, or wrong-case types
+    if (!ALLOWED_ACTION_SET.has(rawAction)) {
+      recordAudit({ agentId: auth.agent.id, action: 'approval_rejected_invalid_type', detail: rawAction || '(empty)' });
+      flush();
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ACTION_TYPE',
+        error: `نوع الإجراء غير مسموح به (${rawAction || 'فارغ'}). الأنواع المسموحة فقط: ${ALLOWED_APPROVAL_ACTION_TYPES.join(', ')}`,
+      };
+    }
 
-    // Strict binding at creation: WhatsApp send approvals MUST include phone + content (+ templateKey for templates)
-    if (['send_template', 'send_text', 'send_whatsapp', 'draft_whatsapp_reply'].includes(actionType)) {
+    const actionType = rawAction;
+    const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
+    const templateKey = typeof (payload.templateKey ?? payload.payload?.templateKey) === 'string'
+      ? String(payload.templateKey ?? payload.payload?.templateKey)
+      : '';
+    const isTemplate = actionType === 'send_template';
+
+    let canonicalContent = '';
+    let previewFallback = '';
+    if (isTemplate) {
+      let paramsArr = [];
+      if (Array.isArray(payload.templateParams)) {
+        paramsArr = payload.templateParams.map((p) => String(p));
+      } else if (Array.isArray(payload.payload?.templateParams)) {
+        paramsArr = payload.payload.templateParams.map((p) => String(p));
+      } else if (payload.contentToApprove !== undefined) {
+        // Explicit single-parameter fallback ONLY when caller passes a single string/array
+        paramsArr = Array.isArray(payload.contentToApprove)
+          ? payload.contentToApprove.map((p) => String(p))
+          : [String(payload.contentToApprove)];
+      }
       if (!targetPhone) {
         return { ok: false, status: 400, error: 'رقم المستلم (targetPhone) إجباري لطلب موافقة الإرسال.' };
       }
-      if (actionType === 'send_template' && !templateKey) {
-        return { ok: false, status: 400, error: 'اسم القالب (templateKey) إجباري لطلب موافقة إرسال قالب.' };
+      if (!templateKey || templateKey.trim() !== templateKey) {
+        return { ok: false, status: 400, error: 'اسم القالب (templateKey) إجباري وصالح لطلب موافقة إرسال قالب.' };
       }
-      if (!rawContent) {
+      if (paramsArr.length === 0 || paramsArr.every((p) => p.trim() === '')) {
+        return { ok: false, status: 400, error: 'معاملات القالب (templateParams) إجبارية ولا تقبل فارغة.' };
+      }
+      canonicalContent = canonicalizeApprovalContent({ isTemplate: true, templateParams: paramsArr });
+      previewFallback = paramsArr.join(' | ');
+    } else if (SEND_ACTION_SET.has(actionType)) {
+      const textContent = String(payload.contentToApprove ?? payload.payload?.text ?? '');
+      if (!targetPhone) {
+        return { ok: false, status: 400, error: 'رقم المستلم (targetPhone) إجباري لطلب موافقة الإرسال.' };
+      }
+      if (textContent.trim().length === 0) {
         return { ok: false, status: 400, error: 'المحتوى المراد اعتماده (contentToApprove) إجباري ولا يقبل فارغاً.' };
       }
+      canonicalContent = canonicalizeApprovalContent({ isTemplate: false, text: textContent });
+      previewFallback = textContent;
+    } else {
+      // Non-send proposed actions (update_price, create_draft_purchase) still require non-empty content
+      const textContent =
+        payload.contentToApprove !== undefined
+          ? String(payload.contentToApprove)
+          : payload.payload && Object.keys(payload.payload).length > 0
+          ? JSON.stringify(payload.payload)
+          : '';
+      if (textContent.trim().length === 0) {
+        return { ok: false, status: 400, error: 'تفاصيل الإجراء المقترح إجبارية ولا تقبل فارغة.' };
+      }
+      canonicalContent = canonicalizeApprovalContent({ isTemplate: false, text: textContent });
+      previewFallback = textContent;
     }
 
     const id = `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -577,11 +666,11 @@ export function createAgentService(options = {}) {
       requestedByName: auth.agent.name,
       actionType,
       targetPhone,
-      templateKey,
-      contentHash: rawContent ? hashKey(rawContent) : '',
-      previewText: redactSecrets(String(payload.previewText || rawContent), Array.from(knownRawSecrets)),
+      templateKey: isTemplate ? templateKey : '',
+      contentHash: hashKey(canonicalContent),
+      previewText: redactSecrets(String(payload.previewText || previewFallback), Array.from(knownRawSecrets)),
       impactSummary: String(payload.impactSummary || ''),
-      payload: payload.payload || {},
+      payload: payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload) ? payload.payload : {},
       status: 'pending',
       requestedAt: new Date(nowFn()).toISOString(),
       decidedBy: '',
@@ -600,6 +689,9 @@ export function createAgentService(options = {}) {
   const decideApproval = (approvalId, { decision, decidedBy = 'owner', note = '' }, executor) => {
     const record = approvals[approvalId];
     if (!record) return { ok: false, status: 404, error: 'طلب الموافقة غير موجود' };
+    if (!ALLOWED_ACTION_SET.has(record.actionType)) {
+      return { ok: false, status: 400, code: 'INVALID_ACTION_TYPE', error: 'نوع إجراء الموافقة غير مسموح به' };
+    }
     if (record.status !== 'pending') {
       return { ok: false, status: 409, error: 'تم البت في هذا الطلب مسبقاً' };
     }
@@ -635,22 +727,44 @@ export function createAgentService(options = {}) {
   };
 
   /**
-   * STRICT verification: refuses empty targetPhone, empty contentHash, or mismatched templateKey.
+   * STRICT verification: checks allowlisted actionType, exact targetPhone, exact templateKey,
+   * and unambiguous canonical contentHash.
    */
   const verifyApprovalRecord = (approvalId, ctx = null) => {
     const record = approvalId ? approvals[approvalId] : null;
     if (!record || record.status !== 'approved' || !record.decidedBy || record.consumedAt) {
       return false;
     }
-    if (ctx) {
-      const reqPhone = String(ctx.phone || '').replace(/\D+/g, '');
-      const reqTemplate = String(ctx.templateKey || '').trim();
-      const reqContent = String(ctx.content ?? '').trim();
+    if (!ALLOWED_ACTION_SET.has(record.actionType)) return false;
+    if (!record.contentHash) return false;
 
-      if (!record.targetPhone || !reqPhone || record.targetPhone !== reqPhone) return false;
-      if (record.templateKey !== reqTemplate) return false;
-      if (!record.contentHash || !reqContent) return false;
-      if (record.contentHash !== hashKey(reqContent)) return false;
+    if (ctx) {
+      if (typeof ctx.actionType !== 'string' || record.actionType !== ctx.actionType) return false;
+
+      if (SEND_ACTION_SET.has(record.actionType)) {
+        const reqPhone = String(ctx.phone || '').replace(/\D+/g, '');
+        const reqTemplate = typeof ctx.templateKey === 'string' ? ctx.templateKey : '';
+        if (!record.targetPhone || !reqPhone || record.targetPhone !== reqPhone) return false;
+        if (record.templateKey !== reqTemplate) return false;
+      }
+
+      if (ctx.canonicalContent !== undefined) {
+        if (record.contentHash !== hashKey(String(ctx.canonicalContent))) return false;
+      } else if (ctx.isTemplate) {
+        const canonical = canonicalizeApprovalContent({
+          isTemplate: true,
+          templateParams: ctx.templateParams || [],
+        });
+        if (record.contentHash !== hashKey(canonical)) return false;
+      } else if (ctx.content !== undefined) {
+        const canonical = canonicalizeApprovalContent({
+          isTemplate: false,
+          text: String(ctx.content),
+        });
+        if (record.contentHash !== hashKey(canonical)) return false;
+      } else {
+        return false;
+      }
     }
     return true;
   };
@@ -661,6 +775,7 @@ export function createAgentService(options = {}) {
   const consumeApprovalRecord = (approvalId, messageId = '') => {
     const record = approvalId ? approvals[approvalId] : null;
     if (!record || record.status !== 'approved' || record.consumedAt) return false;
+    if (!ALLOWED_ACTION_SET.has(record.actionType)) return false;
     record.status = 'executed';
     record.consumedAt = new Date(nowFn()).toISOString();
     record.consumedMessageId = String(messageId || '');
@@ -674,7 +789,7 @@ export function createAgentService(options = {}) {
     return true;
   };
 
-  const executeWithApproval = (rawKey, approvalId, executor) => {
+  const executeWithApproval = (rawKey, approvalId, executor, ctx = null) => {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
     const record = approvalId ? approvals[approvalId] : null;
@@ -688,7 +803,37 @@ export function createAgentService(options = {}) {
       return {
         ok: false,
         status: 403,
+        code: 'APPROVAL_REQUIRED',
         error: 'مرفوض: لا يستطيع الوكيل تعديل أو حذف أو إرسال أي شيء دون موافقة صريحة مسجلة وغير مستهلكة من المالك.',
+      };
+    }
+    if (!ALLOWED_ACTION_SET.has(record.actionType)) {
+      recordAudit({
+        agentId: auth.agent.id,
+        action: 'write_blocked_invalid_action_type',
+        detail: `${approvalId}:${record.actionType}`,
+      });
+      flush();
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ACTION_TYPE',
+        error: `نوع الإجراء غير مسموح به للتنفيذ (${record.actionType}).`,
+      };
+    }
+    // Enforce exact binding verification during execution too (ctx is mandatory — never skip binding check!)
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx) || !verifyApprovalRecord(approvalId, ctx)) {
+      recordAudit({
+        agentId: auth.agent.id,
+        action: 'write_blocked_binding_mismatch',
+        detail: approvalId,
+      });
+      flush();
+      return {
+        ok: false,
+        status: 403,
+        code: 'APPROVAL_BINDING_MISMATCH',
+        error: 'مرفوض: تفاصيل التنفيذ لا تطابق سجل الموافقة المعتمد.',
       };
     }
     const res = typeof executor === 'function' ? executor(record) : { ok: true };

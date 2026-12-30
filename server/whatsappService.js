@@ -244,6 +244,8 @@ export function createWhatsAppService(options = {}) {
   let sentAlerts = backing.sentAlerts || {};
   let ownerApprovedTemplates = backing.ownerApprovedTemplates || {};
   const sendTimestamps = [];
+  const inFlightReportKeys = new Set();
+  const inFlightApprovalIds = new Set();
 
   const reload = () => {
     if (!store) return;
@@ -467,10 +469,15 @@ export function createWhatsAppService(options = {}) {
     const phone = normalizePhoneDigits(to);
     if (!phone) return { ok: false, error: 'رقم المستلم غير صالح' };
 
-    if (reportDedupKey && sentReports[reportDedupKey]) {
+    if (reportDedupKey && (sentReports[reportDedupKey] || inFlightReportKeys.has(reportDedupKey))) {
       logAudit({ action: 'report_dedup_skipped', phone, actor, detail: reportDedupKey });
       flush();
-      return { ok: false, code: 'ALREADY_SENT', error: 'تم إرسال هذا التقرير مسبقاً لنفس اليوم والنوع.' };
+      return { ok: false, code: 'ALREADY_SENT', error: 'تم إرسال هذا التقرير مسبقاً أو يجري إرساله الآن.' };
+    }
+    if (approvalId && inFlightApprovalIds.has(approvalId)) {
+      logAudit({ action: 'send_blocked_in_flight_approval', phone, actor, detail: approvalId });
+      flush();
+      return { ok: false, code: 'APPROVAL_IN_FLIGHT', error: 'هذه الموافقة قيد التنفيذ حالياً — يُمنع التكرار المتزامن.' };
     }
 
     const nowMs = nowFn();
@@ -523,15 +530,15 @@ export function createWhatsAppService(options = {}) {
     // Verifiable owner approval record OR explicit recorded owner template pre-approval
     const preApproved = Boolean(templateKey && ownerApprovedTemplates[templateKey]?.approved === true);
     let approvalOk = preApproved;
-    const contentToVerify = templateMeta
-      ? templateParams.map((p) => String(p)).join('|')
-      : String(text);
     if (!approvalOk && approvalId && approvalVerifier) {
       approvalOk = Boolean(
         approvalVerifier(approvalId, {
+          actionType: templateMeta ? 'send_template' : 'send_text',
           phone,
-          templateKey,
-          content: contentToVerify,
+          templateKey: templateMeta ? templateKey : '',
+          isTemplate: Boolean(templateMeta),
+          templateParams: templateMeta ? templateParams.map((p) => String(p)) : [],
+          content: templateMeta ? undefined : String(text),
         })
       );
     }
@@ -545,140 +552,147 @@ export function createWhatsAppService(options = {}) {
       };
     }
 
-    if (simulateFailure) {
-      const failId = `wa_fail_${nowMs}`;
-      if (isOwnerReport) {
-        ownerFallbackReports.push({
-          id: failId,
-          at: new Date(nowMs).toISOString(),
-          templateKey,
-          params: templateParams,
-          reason: 'simulated_send_failure',
-        });
-      }
-      logAudit({ action: 'send_failed_fallback', phone, actor, detail: failId });
-      flush();
-      return { ok: false, code: 'SEND_FAILED', fallbackSaved: isOwnerReport, error: 'فشل الإرسال وحُفظت نسخة احتياطية' };
-    }
-
-    // Live Meta Graph API dispatch when dryRun === false
-    let remoteMessageId = '';
-    if (!dryRun) {
-      if (!phoneNumberId || !accessToken) {
-        logAudit({ action: 'send_failed_missing_config', phone, actor, detail: 'missing meta creds' });
+    if (reportDedupKey) inFlightReportKeys.add(reportDedupKey);
+    if (!preApproved && approvalId) inFlightApprovalIds.add(approvalId);
+    try {
+      if (simulateFailure) {
+        const failId = `wa_fail_${nowMs}`;
+        if (isOwnerReport) {
+          ownerFallbackReports.push({
+            id: failId,
+            at: new Date(nowMs).toISOString(),
+            templateKey,
+            params: templateParams,
+            reason: 'simulated_send_failure',
+          });
+        }
+        logAudit({ action: 'send_failed_fallback', phone, actor, detail: failId });
         flush();
-        return {
-          ok: false,
-          code: 'META_NOT_CONFIGURED',
-          error: 'إعدادات Meta (Phone Number ID أو Access Token) غير مكتملة على السيرفر.',
-        };
+        return { ok: false, code: 'SEND_FAILED', fallbackSaved: isOwnerReport, error: 'فشل الإرسال وحُفظت نسخة احتياطية' };
       }
-      const metaBody = templateMeta
-        ? {
-            messaging_product: 'whatsapp',
-            to: phone,
-            type: 'template',
-            template: {
-              name: templateMeta.name,
-              language: { code: 'ar' },
-              components: [
-                {
-                  type: 'body',
-                  parameters: templateParams.map((p) => ({ type: 'text', text: String(p) })),
-                },
-              ],
-            },
-          }
-        : {
-            messaging_product: 'whatsapp',
-            to: phone,
-            type: 'text',
-            text: { body: String(text) },
-          };
 
-      try {
-        const resp = await fetchImpl(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(metaBody),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          const errCode = resp.status === 401 ? 'TOKEN_EXPIRED' : resp.status === 429 ? 'META_RATE_LIMIT' : 'META_HTTP_ERROR';
-          const errMsg = redactSecrets(data?.error?.message || `HTTP ${resp.status}`, extraSecrets);
+      // Live Meta Graph API dispatch when dryRun === false
+      let remoteMessageId = '';
+      if (!dryRun) {
+        if (!phoneNumberId || !accessToken) {
+          logAudit({ action: 'send_failed_missing_config', phone, actor, detail: 'missing meta creds' });
+          flush();
+          return {
+            ok: false,
+            code: 'META_NOT_CONFIGURED',
+            error: 'إعدادات Meta (Phone Number ID أو Access Token) غير مكتملة على السيرفر.',
+          };
+        }
+        const metaBody = templateMeta
+          ? {
+              messaging_product: 'whatsapp',
+              to: phone,
+              type: 'template',
+              template: {
+                name: templateMeta.name,
+                language: { code: 'ar' },
+                components: [
+                  {
+                    type: 'body',
+                    parameters: templateParams.map((p) => ({ type: 'text', text: String(p) })),
+                  },
+                ],
+              },
+            }
+          : {
+              messaging_product: 'whatsapp',
+              to: phone,
+              type: 'text',
+              text: { body: String(text) },
+            };
+
+        try {
+          const resp = await fetchImpl(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(metaBody),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            const errCode = resp.status === 401 ? 'TOKEN_EXPIRED' : resp.status === 429 ? 'META_RATE_LIMIT' : 'META_HTTP_ERROR';
+            const errMsg = redactSecrets(data?.error?.message || `HTTP ${resp.status}`, extraSecrets);
+            if (isOwnerReport) {
+              ownerFallbackReports.push({
+                id: `wa_fail_${nowMs}`,
+                at: new Date(nowMs).toISOString(),
+                templateKey,
+                params: templateParams,
+                reason: `${errCode}: ${errMsg}`,
+              });
+            }
+            logAudit({ action: 'send_failed_meta', phone, actor, detail: `${errCode}: ${errMsg}` });
+            flush();
+            return { ok: false, code: errCode, status: resp.status, error: errMsg, fallbackSaved: isOwnerReport };
+          }
+          remoteMessageId = String(data?.messages?.[0]?.id || '').trim();
+          if (!remoteMessageId) {
+            logAudit({ action: 'send_failed_no_meta_id', phone, actor, detail: 'missing messages[0].id' });
+            flush();
+            return { ok: false, code: 'NO_META_MESSAGE_ID', error: 'لم تُعد Meta معرف رسالة صالحاً (wamid)؛ لم تُعلّم الرسالة كمرسلة.' };
+          }
+        } catch (err) {
+          const errMsg = redactSecrets(err instanceof Error ? err.message : 'network error', extraSecrets);
           if (isOwnerReport) {
             ownerFallbackReports.push({
               id: `wa_fail_${nowMs}`,
               at: new Date(nowMs).toISOString(),
               templateKey,
               params: templateParams,
-              reason: `${errCode}: ${errMsg}`,
+              reason: `NETWORK_ERROR: ${errMsg}`,
             });
           }
-          logAudit({ action: 'send_failed_meta', phone, actor, detail: `${errCode}: ${errMsg}` });
+          logAudit({ action: 'send_failed_network', phone, actor, detail: errMsg });
           flush();
-          return { ok: false, code: errCode, status: resp.status, error: errMsg, fallbackSaved: isOwnerReport };
+          return { ok: false, code: 'NETWORK_ERROR', error: errMsg, fallbackSaved: isOwnerReport };
         }
-        remoteMessageId = String(data?.messages?.[0]?.id || '').trim();
-        if (!remoteMessageId) {
-          logAudit({ action: 'send_failed_no_meta_id', phone, actor, detail: 'missing messages[0].id' });
-          flush();
-          return { ok: false, code: 'NO_META_MESSAGE_ID', error: 'لم تُعد Meta معرف رسالة صالحاً (wamid)؛ لم تُعلّم الرسالة كمرسلة.' };
-        }
-      } catch (err) {
-        const errMsg = redactSecrets(err instanceof Error ? err.message : 'network error', extraSecrets);
-        if (isOwnerReport) {
-          ownerFallbackReports.push({
-            id: `wa_fail_${nowMs}`,
-            at: new Date(nowMs).toISOString(),
-            templateKey,
-            params: templateParams,
-            reason: `NETWORK_ERROR: ${errMsg}`,
-          });
-        }
-        logAudit({ action: 'send_failed_network', phone, actor, detail: errMsg });
-        flush();
-        return { ok: false, code: 'NETWORK_ERROR', error: errMsg, fallbackSaved: isOwnerReport };
       }
+
+      const msgId = dryRun
+        ? `wamid.dryrun.${nowMs}.${Math.random().toString(36).slice(2, 8)}`
+        : remoteMessageId;
+      sendTimestamps.push(nowMs);
+      conv.lastOutboundAt = new Date(nowMs).toISOString();
+      conv.needsReply = false;
+      conv.messages.push({
+        id: msgId,
+        direction: 'out',
+        type: templateMeta ? 'template' : 'text',
+        templateName: templateMeta?.name || '',
+        text: templateMeta ? `[TEMPLATE:${templateMeta.name}] ${templateParams.join(' | ')}` : String(text),
+        status: dryRun ? 'simulated' : 'sent',
+        dryRun,
+        at: conv.lastOutboundAt,
+      });
+
+      if (reportDedupKey) {
+        sentReports[reportDedupKey] = { at: conv.lastOutboundAt, messageId: msgId, dryRun };
+      }
+      if (!preApproved && approvalId && approvalConsumer) {
+        approvalConsumer(approvalId, msgId);
+      }
+
+      logAudit({
+        action: dryRun ? 'send_simulated' : 'send_dispatched',
+        phone,
+        actor,
+        messageId: msgId,
+        detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
+      });
+      flush();
+
+      return { ok: true, id: msgId, dryRun, status: dryRun ? 'simulated' : 'sent', mode: templateMeta ? 'template' : 'free_text' };
+    } finally {
+      if (reportDedupKey) inFlightReportKeys.delete(reportDedupKey);
+      if (!preApproved && approvalId) inFlightApprovalIds.delete(approvalId);
     }
-
-    const msgId = dryRun
-      ? `wamid.dryrun.${nowMs}.${Math.random().toString(36).slice(2, 8)}`
-      : remoteMessageId;
-    sendTimestamps.push(nowMs);
-    conv.lastOutboundAt = new Date(nowMs).toISOString();
-    conv.needsReply = false;
-    conv.messages.push({
-      id: msgId,
-      direction: 'out',
-      type: templateMeta ? 'template' : 'text',
-      templateName: templateMeta?.name || '',
-      text: templateMeta ? `[TEMPLATE:${templateMeta.name}] ${templateParams.join(' | ')}` : String(text),
-      status: dryRun ? 'simulated' : 'sent',
-      dryRun,
-      at: conv.lastOutboundAt,
-    });
-
-    if (reportDedupKey) {
-      sentReports[reportDedupKey] = { at: conv.lastOutboundAt, messageId: msgId, dryRun };
-    }
-    if (!preApproved && approvalId && approvalConsumer) {
-      approvalConsumer(approvalId, msgId);
-    }
-
-    logAudit({
-      action: dryRun ? 'send_simulated' : 'send_dispatched',
-      phone,
-      actor,
-      messageId: msgId,
-      detail: templateMeta ? `template:${templateMeta.name}` : 'free_text_in_24h',
-    });
-    flush();
-
-    return { ok: true, id: msgId, dryRun, status: dryRun ? 'simulated' : 'sent', mode: templateMeta ? 'template' : 'free_text' };
   };
 
   const shouldEmitAlert = (dedupKey, cooldownMs = 60 * 60 * 1000) => {

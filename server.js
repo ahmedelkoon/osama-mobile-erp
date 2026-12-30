@@ -27,6 +27,10 @@ const distDir = path.join(__dirname, 'dist');
 const stateFile =
   process.env.WA_AGENT_STATE_FILE || path.join(__dirname, '.data', 'whatsapp-agent-state.json');
 const persistentStore = createPersistentStore(stateFile, { throwOnCorrupt: false });
+if (persistentStore.isDegraded()) {
+  // Log full diagnostic internally only — NEVER expose filesystem paths via HTTP responses
+  console.error('[STORE_DEGRADED]', persistentStore.getLoadError());
+}
 
 // Server-side-only instances (dryRun=true by default; zero real messages sent in this batch)
 const agentService = createAgentService({
@@ -67,7 +71,6 @@ function requireHealthyStore(_req, res, next) {
     return res.status(503).json({
       error: 'ملف حالة واتساب/الوكيل تالف ومعزول — يرجى الاستعادة عبر POST /api/whatsapp-agent/restore',
       code: 'STATE_CORRUPTED',
-      storeError: persistentStore.getLoadError(),
     });
   }
   next();
@@ -94,12 +97,12 @@ app.use((_req, res, next) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  const storeError = persistentStore.getLoadError();
-  res.status(storeError ? 500 : 200).json({
-    status: storeError ? 'degraded' : 'ok',
+  const degraded = persistentStore.isDegraded();
+  res.status(degraded ? 500 : 200).json({
+    status: degraded ? 'degraded' : 'ok',
     service: 'osama-mobile-erp',
     whatsappDryRun: whatsappService.dryRun,
-    ...(storeError ? { storeError } : {}),
+    ...(degraded ? { storeStatus: persistentStore.getPublicHealthReason() || 'state_corrupted' } : {}),
     timestamp: new Date().toISOString(),
   });
 });
@@ -123,7 +126,7 @@ app.post('/api/whatsapp/webhook', requireHealthyStore, (req, res) => {
   return res.json({ ok: true, ...summary });
 });
 
-app.get('/api/whatsapp/templates', (_req, res) => {
+app.get('/api/whatsapp/templates', requireOwnerKey, (_req, res) => {
   res.json({
     ok: true,
     dryRun: whatsappService.dryRun,
@@ -160,46 +163,76 @@ app.patch('/api/whatsapp/conversations/:phone', requireOwnerKey, requireHealthyS
 });
 
 app.post('/api/whatsapp/send', requireOwnerKey, requireHealthyStore, async (req, res) => {
-  // Explicit allowlist: callers can NEVER spoof isOwnerReport, simulateFailure, or actor
-  const { to, text, templateKey, templateParams, approvalId } = req.body || {};
-  const result = await whatsappService.sendMessage({
-    to: String(to || ''),
-    text: String(text || ''),
-    templateKey: String(templateKey || ''),
-    templateParams: Array.isArray(templateParams) ? templateParams.map((p) => String(p)) : [],
-    approvalId: String(approvalId || ''),
-    actor: 'owner',
-    isOwnerReport: false,
-  });
-  if (!result.ok) return res.status(result.status || 400).json(result);
-  return res.json(result);
+  try {
+    // Explicit allowlist: callers can NEVER spoof isOwnerReport, simulateFailure, or actor
+    const { to, text, templateKey, templateParams, approvalId } = req.body || {};
+    const result = await whatsappService.sendMessage({
+      to: String(to || ''),
+      text: String(text || ''),
+      templateKey: String(templateKey || ''),
+      templateParams: Array.isArray(templateParams) ? templateParams.map((p) => String(p)) : [],
+      approvalId: String(approvalId || ''),
+      actor: 'owner',
+      isOwnerReport: false,
+    });
+    if (!result.ok) return res.status(result.status || 400).json(result);
+    return res.json(result);
+  } catch (err) {
+    console.error('[WA_SEND_ERROR]', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر معالجة طلب الإرسال حالياً.' });
+  }
 });
 
 // ================= Scheduled Cairo Owner Report Tick (Cloud Scheduler or opt-in local timer) =================
 app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, async (req, res) => {
-  const schedule = {
-    morningTime: process.env.WA_MORNING_REPORT_TIME || '09:00',
-    eveningTime: process.env.WA_EVENING_REPORT_TIME || '23:30',
-  };
-  const nowDate = req.body?.nowIso ? new Date(req.body.nowIso) : new Date();
-  const due = getDueScheduledReport(nowDate, schedule, (k) => whatsappService.hasSentReport(k));
-  if (!due) return res.json({ ok: true, skipped: true, reason: 'no report due' });
+  try {
+    const schedule = {
+      morningTime: process.env.WA_MORNING_REPORT_TIME || '09:00',
+      eveningTime: process.env.WA_EVENING_REPORT_TIME || '23:30',
+    };
+    const hasCallerClock =
+      req.body &&
+      Object.prototype.hasOwnProperty.call(req.body, 'nowIso') &&
+      req.body.nowIso !== undefined &&
+      req.body.nowIso !== null &&
+      req.body.nowIso !== '';
+    if (hasCallerClock && process.env.ALLOW_TEST_CLOCK !== 'true') {
+      return res.status(400).json({
+        ok: false,
+        code: 'CALLER_CLOCK_FORBIDDEN',
+        error: 'لا يُسمح بتمرير الوقت من المستدعي خارج وضع الاختبار الصريح (ALLOW_TEST_CLOCK=true).',
+      });
+    }
+    const nowDate = hasCallerClock ? new Date(String(req.body.nowIso)) : new Date();
+    if (Number.isNaN(nowDate.getTime())) {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_CLOCK',
+        error: 'صيغة الوقت (nowIso) غير صالحة.',
+      });
+    }
+    const due = getDueScheduledReport(nowDate, schedule, (k) => whatsappService.hasSentReport(k));
+    if (!due) return res.json({ ok: true, skipped: true, reason: 'no report due' });
 
-  const recipient = process.env.WHATSAPP_RECIPIENT_PHONE || '';
-  if (!recipient) {
-    return res.status(503).json({ ok: false, error: 'WHATSAPP_RECIPIENT_PHONE is not configured' });
+    const recipient = process.env.WHATSAPP_RECIPIENT_PHONE || '';
+    if (!recipient) {
+      return res.status(503).json({ ok: false, error: 'WHATSAPP_RECIPIENT_PHONE is not configured' });
+    }
+    const tplKey = due.reportType === 'morning' ? 'owner_morning_report' : 'owner_evening_report';
+    const sendRes = await whatsappService.sendMessage({
+      to: recipient,
+      templateKey: tplKey,
+      templateParams: [due.dateKey, due.reportType],
+      isOwnerReport: true,
+      reportDedupKey: due.dedupKey,
+      actor: 'scheduler',
+    });
+    if (!sendRes.ok) return res.status(sendRes.status || 400).json(sendRes);
+    return res.json({ ok: true, due, sendRes });
+  } catch (err) {
+    console.error('[REPORT_TICK_ERROR]', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر تنفيذ فحص التقرير المجدول حالياً.' });
   }
-  const tplKey = due.reportType === 'morning' ? 'owner_morning_report' : 'owner_evening_report';
-  const sendRes = await whatsappService.sendMessage({
-    to: recipient,
-    templateKey: tplKey,
-    templateParams: [due.dateKey, due.reportType],
-    isOwnerReport: true,
-    reportDedupKey: due.dedupKey,
-    actor: 'scheduler',
-  });
-  if (!sendRes.ok) return res.status(sendRes.status || 400).json(sendRes);
-  return res.json({ ok: true, due, sendRes });
 });
 
 // ================= Personal AI Agent (Read-Only by default, strict scopes, approval-gated writes) =================
@@ -280,16 +313,28 @@ app.get('/api/agent/audit', requireOwnerKey, requireHealthyStore, (_req, res) =>
 });
 
 app.get('/api/whatsapp-agent/backup', requireOwnerKey, (_req, res) => {
-  res.json({ ok: true, backup: persistentStore.exportBackup() });
+  try {
+    res.json({ ok: true, backup: persistentStore.exportBackup() });
+  } catch (err) {
+    console.error('[BACKUP_ERROR]', err instanceof Error ? err.message : 'unknown');
+    res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر إنشاء النسخة الاحتياطية حالياً.' });
+  }
 });
 
 app.post('/api/whatsapp-agent/restore', requireOwnerKey, (req, res) => {
-  const result = persistentStore.restoreBackup(req.body?.backup || req.body);
-  if (!result.ok) return res.status(400).json(result);
-  // Immediately reload live memory in both services so no restart is needed
-  agentService.reload();
-  whatsappService.reload();
-  res.json({ ok: true, restoredAt: new Date().toISOString(), degraded: persistentStore.isDegraded() });
+  try {
+    const candidate =
+      req.body && Object.prototype.hasOwnProperty.call(req.body, 'backup') ? req.body.backup : req.body;
+    const result = persistentStore.restoreBackup(candidate);
+    if (!result.ok) return res.status(400).json(result);
+    // Immediately reload live memory in both services so no restart is needed
+    agentService.reload();
+    whatsappService.reload();
+    res.json({ ok: true, restoredAt: new Date().toISOString(), degraded: persistentStore.isDegraded() });
+  } catch (err) {
+    console.error('[RESTORE_ERROR]', err instanceof Error ? err.message : 'unknown');
+    res.status(400).json({ ok: false, code: 'INVALID_BACKUP', error: 'النسخة الاحتياطية غير صالحة أو تعذر استعادتها.' });
+  }
 });
 
 app.all('/api/*', (_req, res) => {
@@ -319,6 +364,19 @@ app.use(
 app.get('*', (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.sendFile(path.join(distDir, 'index.html'));
+});
+
+// Global error isolation: malformed JSON or unexpected errors NEVER crash server or leak paths/stacks
+app.use((err, _req, res, _next) => {
+  if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
+    return res.status(400).json({ ok: false, code: 'INVALID_JSON', error: 'صيغة JSON في الطلب غير صالحة.' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'حجم الطلب يتجاوز الحد المسموح.' });
+  }
+  console.error('[HTTP_ERROR]', err instanceof Error ? err.message : 'unknown');
+  if (res.headersSent) return;
+  return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'حدث خطأ داخلي غير متوقع.' });
 });
 
 const port = Number(process.env.PORT) || 8080;
