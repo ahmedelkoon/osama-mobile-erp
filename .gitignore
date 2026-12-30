@@ -7,6 +7,9 @@
 !/public/
 !/index.html
 !/server.js
+!/server/
+!/tests/
+!/docs/
 !/package.json
 !/package-lock.json
 !/bun.lock
@@ -23,4 +26,5 @@
 node_modules/
 dist/
 .env*
+!/.env.example
 *.log

@@ -24,3 +24,6 @@ coverage/
 upload/
 firestore.rules
 eslint.config.js
+.data/
+tests/
+docs/
