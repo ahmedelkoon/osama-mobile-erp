@@ -233,11 +233,12 @@ test('3. Strict scope filtering: sales-only agent does NOT see treasury, debts, 
   assert.equal('customerName' in res.report.anomalies.largeDiscounts[0], false);
 });
 
-test('4. Strict consent default (false), opt-out blocks ALL messages, and verifiable approval record required', async () => {
+test('4. Strict consent default (false), opt-out blocks ALL messages, and single-use content-bound approval required', async () => {
   const ag = createAgentService();
   const wa = createWhatsAppService({
     dryRun: true,
-    approvalVerifier: (id) => ag.verifyApprovalRecord(id),
+    approvalVerifier: (id, ctx) => ag.verifyApprovalRecord(id, ctx),
+    approvalConsumer: (id, msgId) => ag.consumeApprovalRecord(id, msgId),
   });
 
   // Marketing/non-essential template blocked when consent is unconfirmed (default false)
@@ -251,6 +252,8 @@ test('4. Strict consent default (false), opt-out blocks ALL messages, and verifi
 
   // Grant explicit consent
   wa.recordConsent('201055512345', true, 'owner');
+  wa.recordConsent('201099900000', true, 'owner');
+
   // Still blocked without a VERIFIABLE owner approval record
   const noApproval = await wa.sendMessage({
     to: '201055512345',
@@ -261,11 +264,38 @@ test('4. Strict consent default (false), opt-out blocks ALL messages, and verifi
   assert.equal(noApproval.ok, false);
   assert.equal(noApproval.code, 'APPROVAL_REQUIRED');
 
-  // Create real approval record & approve as owner
+  // Create real approval record BOUND to phone + templateKey + content
   const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['whatsapp'] });
-  const req = ag.requestApproval(apiKey, { actionType: 'send_template', previewText: 'متابعة فاتورة INV-1' });
+  const req = ag.requestApproval(apiKey, {
+    actionType: 'send_template',
+    targetPhone: '201055512345',
+    templateKey: 'invoice_followup',
+    contentToApprove: 'INV-1',
+    previewText: 'متابعة فاتورة INV-1',
+  });
   ag.decideApproval(req.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
 
+  // Wrong phone rejected!
+  const wrongPhone = await wa.sendMessage({
+    to: '201099900000',
+    templateKey: 'invoice_followup',
+    templateParams: ['INV-1'],
+    approvalId: req.approval.id,
+  });
+  assert.equal(wrongPhone.ok, false);
+  assert.equal(wrongPhone.code, 'APPROVAL_REQUIRED');
+
+  // Wrong content rejected!
+  const wrongContent = await wa.sendMessage({
+    to: '201055512345',
+    templateKey: 'invoice_followup',
+    templateParams: ['INV-999'],
+    approvalId: req.approval.id,
+  });
+  assert.equal(wrongContent.ok, false);
+  assert.equal(wrongContent.code, 'APPROVAL_REQUIRED');
+
+  // Exact bound send succeeds AND consumes the approval
   const sent = await wa.sendMessage({
     to: '201055512345',
     templateKey: 'invoice_followup',
@@ -273,6 +303,16 @@ test('4. Strict consent default (false), opt-out blocks ALL messages, and verifi
     approvalId: req.approval.id,
   });
   assert.equal(sent.ok, true);
+
+  // Replaying the SAME approval ID is rejected!
+  const replay = await wa.sendMessage({
+    to: '201055512345',
+    templateKey: 'invoice_followup',
+    templateParams: ['INV-1'],
+    approvalId: req.approval.id,
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.code, 'APPROVAL_REQUIRED');
 
   // Customer sends STOP => blocks ALL messages immediately (even inside 24h)
   wa.ingestWebhook(
@@ -292,7 +332,7 @@ test('4. Strict consent default (false), opt-out blocks ALL messages, and verifi
   assert.equal(blockedAfterStop.code, 'OPTED_OUT');
 });
 
-test('5. Daily report matches ERP numbers digit-for-digit and Cairo scheduler identifies due windows', () => {
+test('5. Daily report matches ERP numbers digit-for-digit and Cairo scheduler catches up missed minutes', () => {
   const dataset = {
     sales: [
       { invoiceNo: 'INV-1', createdAt: '2026-12-30T09:00:00Z', status: 'completed', subtotal: 1000, discount: 200, total: 800, costTotal: 500, profit: 300, paidAmount: 500, walletName: 'خزينة المحل' },
@@ -314,19 +354,28 @@ test('5. Daily report matches ERP numbers digit-for-digit and Cairo scheduler id
   assert.equal(report.debts.paidToday, 250);
   assert.equal(report.debts.totalOutstandingCustomerDebt, 450);
 
-  // 2026-12-30 21:30 UTC === 2026-12-30 23:30 Africa/Cairo (UTC+2)
-  const due = getDueScheduledReport(new Date('2026-12-30T21:30:00Z'), { morningTime: '09:00', eveningTime: '23:30' });
+  // 2026-12-30 21:37 UTC === 2026-12-30 23:37 Africa/Cairo (7 min after 23:30) => still catches up!
+  const due = getDueScheduledReport(new Date('2026-12-30T21:37:00Z'), { morningTime: '09:00', eveningTime: '23:30' });
   assert.equal(due?.reportType, 'evening');
   assert.equal(due?.dedupKey, 'evening:2026-12-30');
+
+  // If already sent, returns null (no duplicate)
+  const sentSet = new Set(['evening:2026-12-30', 'morning:2026-12-29']);
+  const skipped = getDueScheduledReport(
+    new Date('2026-12-30T21:37:00Z'),
+    { morningTime: '09:00', eveningTime: '23:30' },
+    (k) => sentSet.has(k)
+  );
+  assert.equal(skipped, null);
 });
 
-test('6. Secret redaction, alert deduplication, and PII redaction in instant alerts', () => {
+test('6. Secret redaction, alert deduplication, PII redaction, and loud corrupt state quarantine', () => {
   const fakeMetaToken = 'EAAxxxxxxxxxxxxxxxx1234567890';
   assert.equal(redactSecrets(`Bearer ${fakeMetaToken}`).includes(fakeMetaToken), false);
 
   const wa = createWhatsAppService({ dryRun: true });
   assert.equal(wa.shouldEmitAlert('urgent_whatsapp:u1'), true);
-  assert.equal(wa.shouldEmitAlert('urgent_whatsapp:u1'), false); // cooldown prevents flooding
+  assert.equal(wa.shouldEmitAlert('urgent_whatsapp:u1'), false);
 
   const report = {
     dateKey: '2026-12-30',
@@ -336,4 +385,16 @@ test('6. Secret redaction, alert deduplication, and PII redaction in instant ale
   const redactedAlerts = evaluateInstantAlerts(report, { maxCashVariance: 50 }, { includeCustomerPii: false });
   assert.equal(redactedAlerts.some((a) => a.message.includes('2010999')), false);
   assert.equal(redactedAlerts.some((a) => a.message.includes('عميل (محمي)')), true);
+
+  // Corrupt state file MUST throw loudly and create a .corrupt-* backup copy
+  const corruptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-corrupt-'));
+  const corruptFile = path.join(corruptDir, 'state.json');
+  try {
+    fs.writeFileSync(corruptFile, '{not valid json', 'utf8');
+    assert.throws(() => createPersistentStore(corruptFile), /State file corrupted/);
+    const files = fs.readdirSync(corruptDir);
+    assert.equal(files.some((f) => f.includes('.corrupt-')), true);
+  } finally {
+    fs.rmSync(corruptDir, { recursive: true, force: true });
+  }
 });

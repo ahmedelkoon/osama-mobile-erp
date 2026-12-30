@@ -56,17 +56,32 @@ function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+function toMinutes(hm) {
+  const [h, m] = String(hm || '00:00').split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
 /**
  * Computes whether a morning or evening scheduled report is due in Africa/Cairo timezone.
+ * Uses a catch-up window (`>= scheduledTime` on that day) rather than exact minute equality,
+ * so a delayed/restarted process never silently misses a scheduled report.
  */
-export function getDueScheduledReport(now = new Date(), schedule = { morningTime: '09:00', eveningTime: '23:30' }) {
-  const hm = getCairoTimeHM(now);
+export function getDueScheduledReport(
+  now = new Date(),
+  schedule = { morningTime: '09:00', eveningTime: '23:30' },
+  alreadySentFn = () => false
+) {
+  const curMin = toMinutes(getCairoTimeHM(now));
   const todayKey = toCairoDateKey(now);
-  if (hm === schedule.morningTime) {
-    return { reportType: 'morning', dateKey: addDays(todayKey, -1), dedupKey: `morning:${addDays(todayKey, -1)}` };
+  const yesterdayKey = addDays(todayKey, -1);
+
+  const eveningKey = `evening:${todayKey}`;
+  if (curMin >= toMinutes(schedule.eveningTime) && !alreadySentFn(eveningKey)) {
+    return { reportType: 'evening', dateKey: todayKey, dedupKey: eveningKey };
   }
-  if (hm === schedule.eveningTime) {
-    return { reportType: 'evening', dateKey: todayKey, dedupKey: `evening:${todayKey}` };
+  const morningKey = `morning:${yesterdayKey}`;
+  if (curMin >= toMinutes(schedule.morningTime) && !alreadySentFn(morningKey)) {
+    return { reportType: 'morning', dateKey: yesterdayKey, dedupKey: morningKey };
   }
   return null;
 }
@@ -526,6 +541,15 @@ export function createAgentService(options = {}) {
       requestedByAgentId: auth.agent.id,
       requestedByName: auth.agent.name,
       actionType: String(payload.actionType || 'unknown'),
+      targetPhone: String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, ''),
+      templateKey: String(payload.templateKey || payload.payload?.templateKey || ''),
+      contentHash: hashKey(
+        String(
+          payload.contentToApprove ??
+            payload.payload?.text ??
+            (Array.isArray(payload.payload?.templateParams) ? payload.payload.templateParams.join('|') : '')
+        )
+      ),
       previewText: redactSecrets(String(payload.previewText || ''), Array.from(knownRawSecrets)),
       impactSummary: String(payload.impactSummary || ''),
       payload: payload.payload || {},
@@ -534,6 +558,8 @@ export function createAgentService(options = {}) {
       decidedBy: '',
       decidedAt: '',
       decisionNote: '',
+      consumedAt: '',
+      consumedMessageId: '',
       executionResult: '',
     };
     approvals[id] = record;
@@ -580,18 +606,51 @@ export function createAgentService(options = {}) {
   };
 
   /**
-   * Verifies that an explicit owner approval record exists and is in `approved` state.
+   * Verifies that an explicit, UNUSED owner approval record exists AND matches
+   * the exact target phone, templateKey, and content hash.
    */
-  const verifyApprovalRecord = (approvalId) => {
+  const verifyApprovalRecord = (approvalId, ctx = null) => {
     const record = approvalId ? approvals[approvalId] : null;
-    return Boolean(record && record.status === 'approved' && record.decidedBy);
+    if (!record || record.status !== 'approved' || !record.decidedBy || record.consumedAt) {
+      return false;
+    }
+    if (ctx) {
+      const reqPhone = String(ctx.phone || '').replace(/\D+/g, '');
+      if (record.targetPhone && reqPhone && record.targetPhone !== reqPhone) return false;
+      const reqTemplate = String(ctx.templateKey || '');
+      if (record.templateKey && record.templateKey !== reqTemplate) return false;
+      if (record.contentHash && ctx.content !== undefined) {
+        const reqHash = hashKey(String(ctx.content));
+        if (record.contentHash !== reqHash) return false;
+      }
+    }
+    return true;
+  };
+
+  /**
+   * Consumes an approval record immediately upon successful execution so it can NEVER be replayed.
+   */
+  const consumeApprovalRecord = (approvalId, messageId = '') => {
+    const record = approvalId ? approvals[approvalId] : null;
+    if (!record || record.status !== 'approved' || record.consumedAt) return false;
+    record.status = 'executed';
+    record.consumedAt = new Date(nowFn()).toISOString();
+    record.consumedMessageId = String(messageId || '');
+    record.executionResult = 'ok';
+    recordAudit({
+      agentId: record.requestedByAgentId,
+      action: 'approval_consumed',
+      detail: `${approvalId}:${messageId || 'executed'}`,
+    });
+    flush();
+    return true;
   };
 
   const executeWithApproval = (rawKey, approvalId, executor) => {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
     const record = approvalId ? approvals[approvalId] : null;
-    if (!record || record.status !== 'approved' || record.requestedByAgentId !== auth.agent.id) {
+    if (!record || record.status !== 'approved' || record.requestedByAgentId !== auth.agent.id || record.consumedAt) {
       recordAudit({
         agentId: auth.agent.id,
         action: 'write_blocked_no_approval',
@@ -601,11 +660,12 @@ export function createAgentService(options = {}) {
       return {
         ok: false,
         status: 403,
-        error: 'مرفوض: لا يستطيع الوكيل تعديل أو حذف أو إرسال أي شيء دون موافقة صريحة مسجلة من المالك.',
+        error: 'مرفوض: لا يستطيع الوكيل تعديل أو حذف أو إرسال أي شيء دون موافقة صريحة مسجلة وغير مستهلكة من المالك.',
       };
     }
     const res = typeof executor === 'function' ? executor(record) : { ok: true };
     record.status = 'executed';
+    record.consumedAt = new Date(nowFn()).toISOString();
     record.executionResult = res?.ok === false ? String(res.error || 'failed') : 'ok';
     recordAudit({ agentId: auth.agent.id, action: 'write_executed_approved', detail: approvalId });
     flush();
@@ -620,6 +680,7 @@ export function createAgentService(options = {}) {
     requestApproval,
     decideApproval,
     verifyApprovalRecord,
+    consumeApprovalRecord,
     executeWithApproval,
     getAgents: () =>
       Object.values(agents).map((a) => ({

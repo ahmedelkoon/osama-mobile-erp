@@ -220,6 +220,7 @@ export function createWhatsAppService(options = {}) {
   const phoneNumberId = options.phoneNumberId || '';
   const accessToken = options.accessToken || '';
   const approvalVerifier = typeof options.approvalVerifier === 'function' ? options.approvalVerifier : null;
+  const approvalConsumer = typeof options.approvalConsumer === 'function' ? options.approvalConsumer : null;
   const store = options.store || null;
 
   const extraSecrets = [accessToken].filter(Boolean);
@@ -507,8 +508,17 @@ export function createWhatsAppService(options = {}) {
     // Verifiable owner approval record (never trust a caller boolean!)
     const preApproved = Boolean(templateMeta?.ownerPreApproved);
     let approvalOk = preApproved;
+    const contentToVerify = templateMeta
+      ? templateParams.map((p) => String(p)).join('|')
+      : String(text);
     if (!approvalOk && approvalId && approvalVerifier) {
-      approvalOk = Boolean(approvalVerifier(approvalId, { phone, templateKey, text }));
+      approvalOk = Boolean(
+        approvalVerifier(approvalId, {
+          phone,
+          templateKey,
+          content: contentToVerify,
+        })
+      );
     }
     if (!approvalOk) {
       logAudit({ action: 'send_blocked_needs_approval', phone, actor, detail: templateKey || 'free_text' });
@@ -639,6 +649,9 @@ export function createWhatsAppService(options = {}) {
 
     if (reportDedupKey) {
       sentReports[reportDedupKey] = { at: conv.lastOutboundAt, messageId: msgId, dryRun };
+    }
+    if (!preApproved && approvalId && approvalConsumer) {
+      approvalConsumer(approvalId, msgId);
     }
 
     logAudit({

@@ -55,24 +55,35 @@ export function createPersistentStore(filePath = '') {
   const resolvedPath = filePath ? path.resolve(filePath) : '';
   let state = DEFAULT_STATE();
 
+  let loadError = null;
+
   const load = () => {
     if (!resolvedPath) return state;
+    if (!fs.existsSync(resolvedPath)) return state;
+    const raw = fs.readFileSync(resolvedPath, 'utf8');
     try {
-      if (fs.existsSync(resolvedPath)) {
-        const raw = fs.readFileSync(resolvedPath, 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          state = {
-            version: 1,
-            whatsapp: { ...DEFAULT_STATE().whatsapp, ...(parsed.whatsapp || {}) },
-            agent: { ...DEFAULT_STATE().agent, ...(parsed.agent || {}) },
-          };
-        }
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('State file root must be a JSON object');
       }
-    } catch {
-      state = DEFAULT_STATE();
+      state = {
+        version: 1,
+        whatsapp: { ...DEFAULT_STATE().whatsapp, ...(parsed.whatsapp || {}) },
+        agent: { ...DEFAULT_STATE().agent, ...(parsed.agent || {}) },
+      };
+      loadError = null;
+      return state;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid JSON';
+      const quarantinePath = `${resolvedPath}.corrupt-${Date.now()}`;
+      try {
+        fs.copyFileSync(resolvedPath, quarantinePath);
+      } catch {
+        // ignore copy error, still throw loudly below
+      }
+      loadError = `State file corrupted (${msg}); quarantined copy saved to ${quarantinePath}`;
+      throw new Error(loadError);
     }
-    return state;
   };
 
   const save = () => {
@@ -109,6 +120,7 @@ export function createPersistentStore(filePath = '') {
   return {
     filePath: resolvedPath,
     getState: () => state,
+    getLoadError: () => loadError,
     save,
     load,
     exportBackup,
