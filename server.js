@@ -16,11 +16,14 @@ import {
 import {
   createAgentService,
   ALL_AGENT_SCOPES,
+  ALLOWED_APPROVAL_ACTION_TYPES,
+  BANNED_APPROVAL_ACTION_TYPES,
   DEFAULT_CATCHUP_MAX_DAYS,
   buildDailyReport,
   buildScheduledReportSummary,
   getDueScheduledReports,
 } from './server/agentService.js';
+import { createPhase1Executor } from './server/phase1Executors.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,6 +67,10 @@ const whatsappService = createWhatsAppService({
   approvalVerifier: (approvalId, ctx) => agentService.verifyApprovalRecord(approvalId, ctx),
   approvalConsumer: (approvalId, messageId) => agentService.consumeApprovalRecord(approvalId, messageId),
   approvalReleaser: (approvalId, reason) => agentService.releaseApprovalReservationAsync(approvalId, reason),
+});
+const phase1Executor = createPhase1Executor({
+  store: persistentStore,
+  whatsappService,
 });
 
 // Fixed-length SHA-256 timing-safe compare so key length is NEVER leaked by early return
@@ -188,6 +195,52 @@ async function requireOwnerOrManagerAuth(req, res, next) {
     }
     req.authActor = String(userRoleInfo.displayName || userRoleInfo.uid || userRoleInfo.role);
     req.authRole = userRoleInfo.role;
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Authentication verification failed', code: 'UNAUTHORIZED' });
+  }
+}
+
+/**
+ * Strictly Owner-Only auth for personal agent approvals, notifications, and key revocation.
+ * Allows X-Owner-Admin-Key OR verified Firebase ID token with server-verified role === 'owner'.
+ */
+async function requireOwnerOnlyAuth(req, res, next) {
+  try {
+    const configuredOwnerKey = process.env.OWNER_ADMIN_KEY || '';
+    const providedOwnerKey = req.get('X-Owner-Admin-Key') || '';
+    if (configuredOwnerKey && providedOwnerKey && timingSafeEqualsStr(providedOwnerKey, configuredOwnerKey)) {
+      req.authActor = 'owner';
+      req.authRole = 'owner';
+      return next();
+    }
+
+    const authHeader = req.get('Authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearer) {
+      return res.status(401).json({ error: 'Authentication required', code: 'UNAUTHORIZED' });
+    }
+
+    const testUser = getTestAuthUser(bearer);
+    let userRoleInfo = null;
+    if (testUser) {
+      userRoleInfo = testUser;
+    } else {
+      const verified = await verifyFirebaseIdToken(bearer);
+      if (!verified) {
+        return res.status(401).json({ error: 'Invalid or expired authentication token', code: 'UNAUTHORIZED' });
+      }
+      userRoleInfo = await erpDataProvider.getAppUserRole(verified.uid);
+    }
+
+    if (!userRoleInfo || userRoleInfo.active === false || userRoleInfo.role !== 'owner') {
+      return res.status(403).json({
+        error: 'طلبات موافقة الوكيل مخصصة لمالك المؤسسة فقط في المرحلة الأولى.',
+        code: 'FORBIDDEN_OWNER_ONLY',
+      });
+    }
+    req.authActor = String(userRoleInfo.displayName || userRoleInfo.uid || 'owner');
+    req.authRole = 'owner';
     return next();
   } catch {
     return res.status(401).json({ error: 'Authentication verification failed', code: 'UNAUTHORIZED' });
@@ -548,7 +601,13 @@ app.post('/api/reports/seed', requireOwnerKey, requireHealthyStore, async (req, 
 
 // ================= Personal AI Agent (Read-Only by default, strict scopes, approval-gated writes) =================
 app.get('/api/agent/scopes', (_req, res) => {
-  res.json({ ok: true, scopes: ALL_AGENT_SCOPES, defaultMode: 'read_only' });
+  res.json({
+    ok: true,
+    scopes: ALL_AGENT_SCOPES,
+    allowedActions: ALLOWED_APPROVAL_ACTION_TYPES,
+    bannedActions: BANNED_APPROVAL_ACTION_TYPES,
+    defaultMode: 'read_only',
+  });
 });
 
 app.post('/api/agent/keys', requireOwnerKey, requireHealthyStore, async (req, res) => {
@@ -571,7 +630,7 @@ app.post('/api/agent/keys/:id/revoke', requireOwnerKey, requireHealthyStore, asy
 app.post('/api/agent/reports/daily', requireHealthyStore, async (req, res) => {
   try {
     const rawKey = req.get('X-Agent-Key') || '';
-    const auth = agentService.authenticate(rawKey);
+    const auth = await agentService.authenticateAsync(rawKey);
     if (!auth.ok) return res.status(auth.status || 401).json({ error: auth.error });
 
     const resolved = await resolveErpDataset(req);
@@ -583,7 +642,7 @@ app.post('/api/agent/reports/daily', requireHealthyStore, async (req, res) => {
     }
 
     const { dateKey, reportType } = req.body || {};
-    const result = agentService.readDailyReport(
+    const result = await agentService.readDailyReportAsync(
       rawKey,
       {
         ...resolved.dataset,
@@ -591,7 +650,7 @@ app.post('/api/agent/reports/daily', requireHealthyStore, async (req, res) => {
       },
       { dateKey, reportType }
     );
-    if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
+    if (!result.ok) return res.status(result.status || 401).json({ error: result.error, code: result.code });
     res.json({
       ...result,
       dataSource: resolved.source,
@@ -610,17 +669,85 @@ app.get('/api/agent/approvals', requireOwnerKey, requireHealthyStore, (_req, res
 app.post('/api/agent/approvals', requireHealthyStore, async (req, res) => {
   const rawKey = req.get('X-Agent-Key') || '';
   const result = await agentService.requestApprovalAsync(rawKey, req.body || {});
-  if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
-  return res.json(result);
+  if (!result.ok) return res.status(result.status || 401).json({ ok: false, code: result.code, error: result.error });
+  return res.status(201).json(result);
 });
 
 app.post('/api/agent/approvals/:id/decide', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const decision = req.body?.decision;
+  const note = req.body?.note || '';
+  const autoExecute = Boolean(req.body?.execute);
   const result = await agentService.decideApprovalAsync(req.params.id, {
-    decision: req.body?.decision,
+    decision,
     decidedBy: 'owner',
-    note: req.body?.note || '',
+    note,
   });
   if (!result.ok) return res.status(result.status || 400).json(result);
+  if (decision === 'approve' && autoExecute) {
+    const execRes = await agentService.executeApprovedByOwnerAsync(req.params.id, {
+      actor: 'owner',
+      executor: phase1Executor,
+    });
+    return res.status(execRes.status || 200).json(execRes);
+  }
+  res.json(result);
+});
+
+app.post('/api/agent/approvals/:id/execute', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const execRes = await agentService.executeApprovedByOwnerAsync(req.params.id, {
+    actor: 'owner',
+    executor: phase1Executor,
+  });
+  return res.status(execRes.status || 200).json(execRes);
+});
+
+// ================= Owner-Only Browser UI Endpoints (Firebase ID Token verified role === 'owner') =================
+app.get('/api/agent/owner/overview', requireOwnerOnlyAuth, requireHealthyStore, (_req, res) => {
+  res.json({
+    ok: true,
+    dryRun: process.env.WHATSAPP_DRY_RUN !== 'false',
+    agents: agentService.getAgents(),
+    approvals: agentService.getApprovals().sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || ''))),
+    notifications: agentService.getNotifications(),
+    draftPurchases: agentService.getDraftPurchases(),
+    tasks: agentService.getTasks(),
+    priceChangeLog: agentService.getPriceChangeLog().slice(0, 50),
+    auditLog: agentService.getAuditLog().slice(-100).reverse(),
+  });
+});
+
+app.post('/api/agent/owner/approvals/:id/decide', requireOwnerOnlyAuth, requireHealthyStore, async (req, res) => {
+  const decision = req.body?.decision;
+  const note = req.body?.note || '';
+  const autoExecute = req.body?.execute !== false;
+  const actor = req.authActor || 'owner';
+  const dec = await agentService.decideApprovalAsync(req.params.id, {
+    decision,
+    decidedBy: actor,
+    note,
+  });
+  if (!dec.ok) return res.status(dec.status || 400).json(dec);
+  if (decision === 'approve' && autoExecute) {
+    const execRes = await agentService.executeApprovedByOwnerAsync(req.params.id, {
+      actor,
+      executor: phase1Executor,
+    });
+    return res.status(execRes.status || 200).json(execRes);
+  }
+  res.json(dec);
+});
+
+app.post('/api/agent/owner/approvals/:id/execute', requireOwnerOnlyAuth, requireHealthyStore, async (req, res) => {
+  const execRes = await agentService.executeApprovedByOwnerAsync(req.params.id, {
+    actor: req.authActor || 'owner',
+    executor: phase1Executor,
+  });
+  return res.status(execRes.status || 200).json(execRes);
+});
+
+app.post('/api/agent/owner/keys/:id/revoke', requireOwnerOnlyAuth, requireHealthyStore, async (req, res) => {
+  const result = await agentService.revokeAgentKeyAsync(req.params.id, req.authActor || 'owner');
+  if (!result.ok) return res.status(result.status || 404).json(result);
   res.json(result);
 });
 

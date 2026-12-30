@@ -9,7 +9,8 @@
     "start": "node server.js",
     "lint:rules": "eslint firestore.rules",
     "test": "node --test tests/core-phase1.test.mjs",
-    "test:whatsapp": "node --test tests/whatsapp-agent.test.mjs"
+    "test:whatsapp": "node --test tests/whatsapp-agent.test.mjs",
+    "test:agent-rw": "node --test tests/agent-rw-confirmation.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",

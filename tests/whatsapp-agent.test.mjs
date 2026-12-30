@@ -491,9 +491,11 @@ test('7. Deep backup validation rejects nested bad types, prototype pollution, b
 test('8. Strict case-sensitive actionType allowlist & executeWithApproval binding enforcement', () => {
   assert.deepEqual([...ALLOWED_APPROVAL_ACTION_TYPES].sort(), [
     'create_draft_purchase',
+    'create_internal_task',
     'draft_whatsapp_reply',
     'send_template',
     'send_text',
+    'update_conversation_meta',
     'update_price',
   ]);
 

@@ -17,13 +17,15 @@ export const ALL_AGENT_SCOPES = Object.freeze([
   'customer_pii',
 ]);
 
-// Strict case-sensitive allowlist of approval action types
+// Strict case-sensitive allowlist of Phase 1 approval action types
 export const ALLOWED_APPROVAL_ACTION_TYPES = Object.freeze([
   'send_template',
   'send_text',
   'draft_whatsapp_reply',
   'update_price',
   'create_draft_purchase',
+  'create_internal_task',
+  'update_conversation_meta',
 ]);
 
 export const SEND_APPROVAL_ACTION_TYPES = Object.freeze([
@@ -32,8 +34,79 @@ export const SEND_APPROVAL_ACTION_TYPES = Object.freeze([
   'draft_whatsapp_reply',
 ]);
 
+// Explicitly banned Phase 1 operations (rejected even if proposed by an authenticated agent)
+export const BANNED_APPROVAL_ACTION_TYPES = Object.freeze([
+  'delete_record',
+  'delete_product',
+  'delete_customer',
+  'delete_invoice',
+  'void_invoice',
+  'void_return',
+  'void_voucher',
+  'adjust_balance',
+  'adjust_treasury',
+  'change_permissions',
+  'change_password',
+  'change_security',
+  'bulk_campaign',
+  'bulk_send',
+  'update_cost',
+  'approve_purchase',
+  'post_financial',
+  'raw_code',
+  'raw_sql',
+  'execute_command',
+]);
+
 const ALLOWED_ACTION_SET = new Set(ALLOWED_APPROVAL_ACTION_TYPES);
 const SEND_ACTION_SET = new Set(SEND_APPROVAL_ACTION_TYPES);
+const BANNED_ACTION_SET = new Set(BANNED_APPROVAL_ACTION_TYPES);
+
+const ALLOWED_PROPOSAL_TOP_KEYS = new Set([
+  'actionType',
+  'targetType',
+  'targetId',
+  'targetPhone',
+  'templateKey',
+  'templateParams',
+  'contentToApprove',
+  'previewText',
+  'impactSummary',
+  'impact',
+  'beforeValues',
+  'afterValues',
+  'reason',
+  'dataSource',
+  'expiresAt',
+  'expiresInMinutes',
+  'idempotencyKey',
+  'payload',
+]);
+
+const ALLOWED_ACTION_PAYLOAD_KEYS = Object.freeze({
+  send_template: new Set(['to', 'templateKey', 'templateParams', 'languageCode']),
+  send_text: new Set(['to', 'text']),
+  draft_whatsapp_reply: new Set(['to', 'text', 'conversationId']),
+  update_price: new Set(['productId', 'sku', 'productName', 'oldPrice', 'newPrice', 'items', 'note']),
+  create_draft_purchase: new Set(['supplierId', 'supplierName', 'items', 'expectedTotal', 'notes', 'warehouse']),
+  create_internal_task: new Set(['title', 'description', 'dueAt', 'priority', 'assignedTo', 'customerId', 'docRef', 'repairTicketId']),
+  update_conversation_meta: new Set(['phone', 'status', 'assignedTo', 'needsReply', 'linkedCustomerId']),
+});
+
+const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
+const MIN_APPROVAL_TTL_MS = 60 * 1000;
+const MAX_APPROVAL_TTL_MS = 72 * 60 * 60 * 1000;
+
+/**
+ * Deterministic canonical JSON stringify (sorted object keys recursively)
+ * so proposal fingerprints NEVER depend on property insertion order.
+ */
+export function stableStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+}
 
 /**
  * Unambiguous canonical encoding for approval content so parameter count and boundaries
@@ -49,6 +122,33 @@ export function canonicalizeApprovalContent({ isTemplate = false, text = '', tem
 
 function hashKey(rawKey) {
   return crypto.createHash('sha256').update(String(rawKey || ''), 'utf8').digest('hex');
+}
+
+/**
+ * Full unambiguous SHA-256 fingerprint binding EVERY decision-relevant proposal field.
+ */
+export function computeProposalFingerprint(record = {}) {
+  const envelope = {
+    actionType: String(record.actionType || ''),
+    targetType: String(record.targetType || ''),
+    targetId: String(record.targetId || ''),
+    targetPhone: String(record.targetPhone || ''),
+    templateKey: String(record.templateKey || ''),
+    contentHash: String(record.contentHash || ''),
+    beforeValues: record.beforeValues ?? null,
+    afterValues: record.afterValues ?? null,
+    impact: record.impact ?? null,
+    reason: String(record.reason || ''),
+    dataSource: String(record.dataSource || ''),
+    expiresAt: String(record.expiresAt || ''),
+    payload: record.payload && typeof record.payload === 'object' ? record.payload : {},
+  };
+  return hashKey(stableStringify(envelope));
+}
+
+function findUnknownKeys(obj, allowedSet) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
+  return Object.keys(obj).filter((k) => !allowedSet.has(k));
 }
 
 export function toCairoDateKey(isoOrDate = new Date()) {
@@ -440,6 +540,7 @@ export function buildDailyReport(dataset = {}, options = {}) {
       unansweredCount: safeUnanswered.length,
       unanswered: safeUnanswered,
     },
+    activityLog: (Array.isArray(dataset.activityLog) ? dataset.activityLog : []).slice(-100),
   };
 }
 
@@ -470,6 +571,7 @@ export function filterReportByScopes(fullReport, scopes = []) {
   if (scopeSet.has('repairs')) out.repairs = fullReport.repairs;
   if (scopeSet.has('installments')) out.installments = fullReport.installments;
   if (scopeSet.has('whatsapp')) out.whatsapp = fullReport.whatsapp;
+  if (scopeSet.has('activity_log')) out.activityLog = fullReport.activityLog || [];
   if (scopeSet.has('sales') || scopeSet.has('treasury')) {
     out.anomalies = {
       ...(scopeSet.has('sales') ? { voidedInvoices: fullReport.anomalies.voidedInvoices, largeDiscounts: fullReport.anomalies.largeDiscounts } : {}),
@@ -537,11 +639,25 @@ export function createAgentService(options = {}) {
 
   let backing = store
     ? store.getState().agent
-    : { agents: {}, approvals: {}, auditLog: [] };
+    : {
+        agents: {},
+        approvals: {},
+        auditLog: [],
+        draftPurchases: {},
+        tasks: {},
+        priceChangeLog: [],
+        notifications: [],
+        idempotencyKeys: {},
+      };
 
   let agents = backing.agents || {};
   let approvals = backing.approvals || {};
   let auditLog = backing.auditLog || [];
+  let draftPurchases = backing.draftPurchases || {};
+  let tasks = backing.tasks || {};
+  let priceChangeLog = backing.priceChangeLog || [];
+  let notifications = backing.notifications || [];
+  let idempotencyKeys = backing.idempotencyKeys || {};
 
   // Rebuild keyHash -> agentId index from persisted agents
   let keyIndex = new Map();
@@ -561,6 +677,11 @@ export function createAgentService(options = {}) {
     agents = backing.agents || {};
     approvals = backing.approvals || {};
     auditLog = backing.auditLog || [];
+    draftPurchases = backing.draftPurchases || {};
+    tasks = backing.tasks || {};
+    priceChangeLog = backing.priceChangeLog || [];
+    notifications = backing.notifications || [];
+    idempotencyKeys = backing.idempotencyKeys || {};
     rebuildKeyIndex();
   };
 
@@ -578,6 +699,11 @@ export function createAgentService(options = {}) {
     backing.agents = agents;
     backing.approvals = approvals;
     backing.auditLog = auditLog;
+    backing.draftPurchases = draftPurchases;
+    backing.tasks = tasks;
+    backing.priceChangeLog = priceChangeLog;
+    backing.notifications = notifications;
+    backing.idempotencyKeys = idempotencyKeys;
     const res = store.save();
     if (!res || typeof res.then === 'function') {
       console.error('[AGENT_STORE_SAVE_FAILED]', 'Unexpected async store.save() inside sync flush()');
@@ -601,6 +727,33 @@ export function createAgentService(options = {}) {
       ...entry,
       detail: cleanDetail.length > 2000 ? `${cleanDetail.slice(0, 1990)}…` : cleanDetail,
     });
+  };
+
+  const pushNotification = (list, { type, severity = 'info', title, message, approvalId = '', docRef = '' }) => {
+    const cleanMsg = redactSecrets(String(message || ''), Array.from(knownRawSecrets)).slice(0, 500);
+    list.push({
+      id: `ag_ntf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      at: new Date(nowFn()).toISOString(),
+      type: String(type || 'info'),
+      severity,
+      title: String(title || '').slice(0, 160),
+      message: cleanMsg,
+      approvalId: String(approvalId || ''),
+      docRef: String(docRef || ''),
+      read: false,
+    });
+    if (list.length > 200) list.splice(0, list.length - 200);
+  };
+
+  const isExpiredRecord = (rec) => {
+    if (!rec?.expiresAt) return false;
+    const expMs = Date.parse(rec.expiresAt);
+    return Number.isFinite(expMs) && nowFn() > expMs;
+  };
+
+  const isFingerprintValid = (rec) => {
+    if (!rec?.proposalFingerprint) return true; // legacy pre-spec records without fingerprint
+    return rec.proposalFingerprint === computeProposalFingerprint(rec);
   };
 
   const registerAgent = ({ id, name, scopes = ['sales', 'inventory'], role = 'read_only' }) => {
@@ -676,39 +829,133 @@ export function createAgentService(options = {}) {
     return { ok: true, agent };
   };
 
+  const authenticateAsync = async (rawKey, requiredScope) => {
+    if (isAsyncStore && typeof store.load === 'function') {
+      await store.load();
+      reload();
+    }
+    return authenticate(rawKey, requiredScope);
+  };
+
   const readDailyReport = (rawKey, dataset, opts = {}) => {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
     const includeCostsProfit = auth.agent.scopes.includes('costs_profit');
     const includeCustomerPii = auth.agent.scopes.includes('customer_pii');
-    const full = buildDailyReport(dataset, { ...opts, includeCostsProfit, includeCustomerPii });
+    const full = buildDailyReport(
+      {
+        ...dataset,
+        ...(auth.agent.scopes.includes('activity_log') ? { activityLog: auditLog.slice(-100) } : {}),
+      },
+      { ...opts, includeCostsProfit, includeCustomerPii }
+    );
     const scoped = filterReportByScopes(full, auth.agent.scopes);
     recordAudit({
       agentId: auth.agent.id,
       action: 'read_daily_report',
       detail: `date:${full.dateKey} scopes:${auth.agent.scopes.join(',')} costs:${includeCostsProfit} pii:${includeCustomerPii}`,
     });
-    flush();
+    const saveRes = flush();
+    if (!saveRes?.ok && !isAsyncStore) {
+      return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ سجل التدقيق — أُوقفت القراءة التزاماً بمبدأ الفشل الآمن.' };
+    }
     return { ok: true, report: scoped };
   };
 
-  const requestApproval = (rawKey, payload = {}) => {
-    const auth = authenticate(rawKey);
+  const readDailyReportAsync = async (rawKey, dataset, opts = {}) => {
+    if (!isAsyncStore) return readDailyReport(rawKey, dataset, opts);
+    const auth = await authenticateAsync(rawKey);
     if (!auth.ok) return auth;
+    const includeCostsProfit = auth.agent.scopes.includes('costs_profit');
+    const includeCustomerPii = auth.agent.scopes.includes('customer_pii');
+    const full = buildDailyReport(
+      {
+        ...dataset,
+        ...(auth.agent.scopes.includes('activity_log') ? { activityLog: auditLog.slice(-100) } : {}),
+      },
+      { ...opts, includeCostsProfit, includeCustomerPii }
+    );
+    const scoped = filterReportByScopes(full, auth.agent.scopes);
+    const auditRes = await store.runAtomic((working) => {
+      working.agent.auditLog = working.agent.auditLog || [];
+      working.agent.auditLog.push({
+        id: `ag_audit_${working.agent.auditLog.length + 1}`,
+        at: new Date(nowFn()).toISOString(),
+        agentId: auth.agent.id,
+        action: 'read_daily_report',
+        detail: `date:${full.dateKey} scopes:${auth.agent.scopes.join(',')} costs:${includeCostsProfit} pii:${includeCustomerPii}`,
+      });
+      return { ok: true };
+    });
+    if (!auditRes?.ok) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'SAVE_FAILED',
+        error: 'تعذر حفظ سجل الوصول والتدقيق — أُوقفت القراءة التزاماً بمبدأ الفشل الآمن.',
+      };
+    }
+    reload();
+    return { ok: true, report: scoped };
+  };
+
+  const buildProposalFromValidated = (auth, payload = {}) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, status: 400, code: 'INVALID_PAYLOAD', error: 'جسم طلب الموافقة يجب أن يكون كائناً صالحاً.' };
+    }
+    const extraTop = findUnknownKeys(payload, ALLOWED_PROPOSAL_TOP_KEYS);
+    if (extraTop.length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'EXTRA_FIELDS_NOT_ALLOWED',
+        error: `حقول زائدة غير معرفة مرفوضة: ${extraTop.join(', ')}`,
+      };
+    }
     const rawAction = typeof payload.actionType === 'string' ? payload.actionType : '';
+    if (BANNED_ACTION_SET.has(rawAction)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BANNED_ACTION_TYPE',
+        banned: true,
+        rawAction,
+        error: `عملية ممنوعة على الوكيل في المرحلة الأولى (${rawAction}).`,
+      };
+    }
     // Exact case-sensitive allowlist: reject empty, unknown, whitespace-padded, or wrong-case types
     if (!ALLOWED_ACTION_SET.has(rawAction)) {
-      recordAudit({ agentId: auth.agent.id, action: 'approval_rejected_invalid_type', detail: rawAction || '(empty)' });
-      flush();
       return {
         ok: false,
         status: 400,
         code: 'INVALID_ACTION_TYPE',
+        rawAction,
         error: `نوع الإجراء غير مسموح به (${rawAction || 'فارغ'}). الأنواع المسموحة فقط: ${ALLOWED_APPROVAL_ACTION_TYPES.join(', ')}`,
       };
     }
 
     const actionType = rawAction;
+    const actionPayload = payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload)
+      ? payload.payload
+      : {};
+    const extraPayloadKeys = findUnknownKeys(actionPayload, ALLOWED_ACTION_PAYLOAD_KEYS[actionType]);
+    if (extraPayloadKeys.length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'EXTRA_FIELDS_NOT_ALLOWED',
+        error: `حقول زائدة غير مسموحة داخل تفاصيل العملية (${actionType}): ${extraPayloadKeys.join(', ')}`,
+      };
+    }
+    // Extra safety: update_price can NEVER mutate costPrice
+    if (actionType === 'update_price' && ('costPrice' in actionPayload || 'cost' in actionPayload)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BANNED_ACTION_TYPE',
+        error: 'تغيير سعر التكلفة ممنوع على الوكيل في المرحلة الأولى.',
+      };
+    }
     const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
     const templateKey = typeof (payload.templateKey ?? payload.payload?.templateKey) === 'string'
       ? String(payload.templateKey ?? payload.payload?.templateKey)
@@ -765,30 +1012,107 @@ export function createAgentService(options = {}) {
       previewFallback = textContent;
     }
 
-    const id = `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    // Compute bounded expiry time
+    const nowMs = nowFn();
+    let expMs = nowMs + DEFAULT_APPROVAL_TTL_MS;
+    if (payload.expiresAt) {
+      const parsedExp = Date.parse(String(payload.expiresAt));
+      if (!Number.isFinite(parsedExp)) {
+        return { ok: false, status: 400, code: 'INVALID_EXPIRES_AT', error: 'صيغة وقت انتهاء الطلب غير صالحة.' };
+      }
+      expMs = parsedExp;
+    } else if (payload.expiresInMinutes !== undefined) {
+      const mins = Number(payload.expiresInMinutes);
+      if (!Number.isFinite(mins) || mins < 1 || mins > 72 * 60) {
+        return { ok: false, status: 400, code: 'INVALID_EXPIRES_AT', error: 'مدة صلاحية الطلب يجب أن تكون بين 1 دقيقة و72 ساعة.' };
+      }
+      expMs = nowMs + mins * 60_000;
+    }
+    if (expMs < nowMs + MIN_APPROVAL_TTL_MS && !payload.expiresAt) {
+      expMs = nowMs + MIN_APPROVAL_TTL_MS;
+    }
+    if (expMs > nowMs + MAX_APPROVAL_TTL_MS) {
+      return { ok: false, status: 400, code: 'INVALID_EXPIRES_AT', error: 'الحد الأقصى لصلاحية الطلب 72 ساعة.' };
+    }
+
+    const beforeValues = payload.beforeValues && typeof payload.beforeValues === 'object' && !Array.isArray(payload.beforeValues)
+      ? payload.beforeValues
+      : null;
+    const afterValues = payload.afterValues && typeof payload.afterValues === 'object' && !Array.isArray(payload.afterValues)
+      ? payload.afterValues
+      : null;
+    const impact = payload.impact && typeof payload.impact === 'object' && !Array.isArray(payload.impact)
+      ? payload.impact
+      : undefined;
+
+    const id = `apr_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
     const record = {
       id,
       requestedByAgentId: auth.agent.id,
       requestedByName: auth.agent.name,
       actionType,
+      targetType: String(payload.targetType || '').slice(0, 64),
+      targetId: String(payload.targetId || actionPayload.productId || actionPayload.sku || actionPayload.supplierId || targetPhone || '').slice(0, 160),
       targetPhone,
       templateKey: isTemplate ? templateKey : '',
       contentHash: hashKey(canonicalContent),
+      proposalFingerprint: '',
       previewText: redactSecrets(String(payload.previewText || previewFallback), Array.from(knownRawSecrets)).slice(0, 5000),
       impactSummary: String(payload.impactSummary || '').slice(0, 1000),
-      payload: payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload) ? payload.payload : {},
+      ...(impact ? { impact } : {}),
+      beforeValues,
+      afterValues,
+      reason: redactSecrets(String(payload.reason || ''), Array.from(knownRawSecrets)).slice(0, 1000),
+      dataSource: String(payload.dataSource || 'server_erp_readonly').slice(0, 200),
+      expiresAt: new Date(expMs).toISOString(),
+      idempotencyKey: String(payload.idempotencyKey || `${id}:exec`).slice(0, 160),
+      payload: actionPayload,
       status: 'pending',
-      requestedAt: new Date(nowFn()).toISOString(),
+      requestedAt: new Date(nowMs).toISOString(),
       decidedBy: '',
       decidedAt: '',
       decisionNote: '',
       consumedAt: '',
       consumedMessageId: '',
       executionResult: '',
+      resultDocRef: '',
     };
-    approvals[id] = record;
-    recordAudit({ agentId: auth.agent.id, action: 'approval_requested', detail: `${id}:${record.actionType}` });
-    flush();
+    record.proposalFingerprint = computeProposalFingerprint(record);
+    return { ok: true, approval: record };
+  };
+
+  const requestApproval = (rawKey, payload = {}) => {
+    const auth = authenticate(rawKey);
+    if (!auth.ok) return auth;
+    const built = buildProposalFromValidated(auth, payload);
+    if (!built.ok) {
+      recordAudit({
+        agentId: auth.agent.id,
+        action: built.banned ? 'approval_rejected_banned_type' : 'approval_rejected_invalid_type',
+        detail: `${built.code || 'ERROR'}:${built.rawAction || ''}`,
+      });
+      flush();
+      return { ok: false, status: built.status, code: built.code, error: built.error };
+    }
+    const record = built.approval;
+    approvals[record.id] = record;
+    recordAudit({
+      agentId: auth.agent.id,
+      action: 'approval_requested',
+      detail: `${record.id}:${record.actionType}:fp=${record.proposalFingerprint.slice(0, 12)}`,
+    });
+    pushNotification(notifications, {
+      type: 'proposal_created',
+      severity: 'info',
+      title: `طلب موافقة جديد (${record.actionType})`,
+      message: `${record.previewText || record.actionType}`.slice(0, 240),
+      approvalId: record.id,
+    });
+    const saveRes = flush();
+    if (!saveRes?.ok && !isAsyncStore) {
+      delete approvals[record.id];
+      return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ طلب الموافقة — لم يُقبل الطلب.' };
+    }
     return { ok: true, approval: record };
   };
 
@@ -800,6 +1124,24 @@ export function createAgentService(options = {}) {
     }
     if (record.status !== 'pending') {
       return { ok: false, status: 409, error: 'تم البت في هذا الطلب مسبقاً' };
+    }
+    if (isExpiredRecord(record)) {
+      record.status = 'expired';
+      recordAudit({ agentId: record.requestedByAgentId, action: 'approval_expired', actor: decidedBy, detail: approvalId });
+      pushNotification(notifications, {
+        type: 'proposal_expired',
+        severity: 'warning',
+        title: 'انتهت صلاحية طلب موافقة',
+        message: `انتهى الطلب ${approvalId} (${record.actionType}) قبل القرار.`,
+        approvalId,
+      });
+      flush();
+      return { ok: false, status: 409, code: 'APPROVAL_EXPIRED', error: 'انتهت صلاحية هذا الطلب — يلزم طلب موافقة جديد.' };
+    }
+    if (!isFingerprintValid(record)) {
+      recordAudit({ agentId: record.requestedByAgentId, action: 'approval_fingerprint_mismatch', actor: decidedBy, detail: approvalId });
+      flush();
+      return { ok: false, status: 409, code: 'FINGERPRINT_MISMATCH', error: 'تغيّر محتوى الطلب بعد إنشائه — تم رفض الموافقة ويلزم طلب جديد.' };
     }
     // Validate decision BEFORE mutating any record field so invalid decisions never pollute state
     if (decision !== 'approve' && decision !== 'reject') {
@@ -842,6 +1184,8 @@ export function createAgentService(options = {}) {
     if (!record || record.status !== 'approved' || !record.decidedBy || record.consumedAt) {
       return false;
     }
+    if (isExpiredRecord(record)) return false;
+    if (!isFingerprintValid(record)) return false;
     if (!ALLOWED_ACTION_SET.has(record.actionType)) return false;
     if (!record.contentHash) return false;
 
@@ -918,6 +1262,17 @@ export function createAgentService(options = {}) {
     const auth = authenticate(rawKey);
     if (!auth.ok) return auth;
     const record = approvalId ? approvals[approvalId] : null;
+    if (record && isExpiredRecord(record)) {
+      record.status = 'expired';
+      recordAudit({ agentId: auth.agent.id, action: 'write_blocked_expired', detail: approvalId });
+      flush();
+      return { ok: false, status: 403, code: 'APPROVAL_EXPIRED', error: 'مرفوض: انتهت صلاحية طلب الموافقة.' };
+    }
+    if (record && !isFingerprintValid(record)) {
+      recordAudit({ agentId: auth.agent.id, action: 'write_blocked_fingerprint_mismatch', detail: approvalId });
+      flush();
+      return { ok: false, status: 403, code: 'FINGERPRINT_MISMATCH', error: 'مرفوض: تم تعديل محتوى الطلب بعد موافقة المالك.' };
+    }
     if (!record || record.status !== 'approved' || record.requestedByAgentId !== auth.agent.id || record.consumedAt) {
       recordAudit({
         agentId: auth.agent.id,
@@ -946,6 +1301,9 @@ export function createAgentService(options = {}) {
         error: `نوع الإجراء غير مسموح به للتنفيذ (${record.actionType}).`,
       };
     }
+    if (record.idempotencyKey && idempotencyKeys[record.idempotencyKey]) {
+      return { ok: false, status: 409, code: 'IDEMPOTENCY_DUPLICATE', error: 'مرفوض: تم تنفيذ هذه العملية مسبقاً بنفس مفتاح منع التكرار.' };
+    }
     // Enforce exact binding verification during execution too (ctx is mandatory — never skip binding check!)
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx) || !verifyApprovalRecord(approvalId, ctx)) {
       recordAudit({
@@ -970,11 +1328,13 @@ export function createAgentService(options = {}) {
     record.status = 'executed';
     record.consumedAt = new Date(nowFn()).toISOString();
     record.executionResult = 'reserved';
+    if (record.idempotencyKey) idempotencyKeys[record.idempotencyKey] = record.id;
     const preSave = flush();
     if (!preSave || preSave.ok !== true) {
       record.status = prevSnapshot.status;
       record.consumedAt = prevSnapshot.consumedAt;
       record.executionResult = prevSnapshot.executionResult;
+      if (record.idempotencyKey) delete idempotencyKeys[record.idempotencyKey];
       return {
         ok: false,
         status: 503,
@@ -1021,7 +1381,7 @@ export function createAgentService(options = {}) {
         error: 'تم إيقاف تنفيذ الموافقات مؤقتاً بسبب تدهور أو فشل حفظ الحالة — أعد المحاولة بعد التعافي.',
       };
     }
-    const auth = authenticate(rawKey);
+    const auth = await authenticateAsync(rawKey);
     if (!auth.ok) return auth;
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
       return {
@@ -1036,8 +1396,19 @@ export function createAgentService(options = {}) {
     const reserveRes = await store.runAtomic((working) => {
       const ag = working.agent;
       const rec = approvalId ? ag.approvals?.[approvalId] : null;
+      if (rec && isExpiredRecord(rec)) {
+        rec.status = 'expired';
+        return { abort: false, ok: false, status: 403, code: 'APPROVAL_EXPIRED', error: 'مرفوض: انتهت صلاحية طلب الموافقة.' };
+      }
+      if (rec && !isFingerprintValid(rec)) {
+        return { abort: true, ok: false, status: 403, code: 'FINGERPRINT_MISMATCH', error: 'مرفوض: تم تعديل محتوى الطلب بعد موافقة المالك.' };
+      }
       if (!rec || rec.status !== 'approved' || !rec.decidedBy || rec.requestedByAgentId !== auth.agent.id || rec.consumedAt) {
         return { abort: true, ok: false, status: 403, code: 'APPROVAL_REQUIRED', error: 'مرفوض: الموافقة غير صالحة أو مستهلكة مسبقاً.' };
+      }
+      ag.idempotencyKeys = ag.idempotencyKeys || {};
+      if (rec.idempotencyKey && ag.idempotencyKeys[rec.idempotencyKey]) {
+        return { abort: true, ok: false, status: 409, code: 'IDEMPOTENCY_DUPLICATE', error: 'مرفوض: تم تنفيذ هذه العملية مسبقاً بنفس مفتاح منع التكرار.' };
       }
       if (!ALLOWED_ACTION_SET.has(rec.actionType)) {
         return { abort: true, ok: false, status: 400, code: 'INVALID_ACTION_TYPE', error: 'نوع الإجراء غير مسموح به للتنفيذ.' };
@@ -1062,6 +1433,7 @@ export function createAgentService(options = {}) {
       rec.status = 'executed';
       rec.consumedAt = new Date(nowFn()).toISOString();
       rec.executionResult = 'reserved';
+      if (rec.idempotencyKey) ag.idempotencyKeys[rec.idempotencyKey] = rec.id;
       reservedRecord = { ...rec };
       return { ok: true };
     });
@@ -1218,12 +1590,24 @@ export function createAgentService(options = {}) {
 
   const requestApprovalAsync = async (rawKey, payload = {}) => {
     if (!isAsyncStore) return requestApproval(rawKey, payload);
-    const auth = authenticate(rawKey);
+    const auth = await authenticateAsync(rawKey);
     if (!auth.ok) return auth;
-    // Reuse validation logic via temporary record build on a shallow snapshot
-    const temp = requestApproval(rawKey, payload);
-    if (!temp.ok) return temp;
-    const rec = temp.approval;
+    const built = buildProposalFromValidated(auth, payload);
+    if (!built.ok) {
+      await store.runAtomic((working) => {
+        working.agent.auditLog = working.agent.auditLog || [];
+        working.agent.auditLog.push({
+          id: `ag_audit_${working.agent.auditLog.length + 1}`,
+          at: new Date(nowFn()).toISOString(),
+          agentId: auth.agent.id,
+          action: built.banned ? 'approval_rejected_banned_type' : 'approval_rejected_invalid_type',
+          detail: `${built.code || 'ERROR'}:${built.rawAction || ''}`,
+        });
+        return { ok: true };
+      });
+      return { ok: false, status: built.status, code: built.code, error: built.error };
+    }
+    const rec = built.approval;
     const commitRes = await store.runAtomic((working) => {
       working.agent.approvals[rec.id] = rec;
       working.agent.auditLog = working.agent.auditLog || [];
@@ -1232,7 +1616,15 @@ export function createAgentService(options = {}) {
         at: rec.requestedAt,
         agentId: auth.agent.id,
         action: 'approval_requested',
-        detail: `${rec.id}:${rec.actionType}`,
+        detail: `${rec.id}:${rec.actionType}:fp=${rec.proposalFingerprint.slice(0, 12)}`,
+      });
+      working.agent.notifications = working.agent.notifications || [];
+      pushNotification(working.agent.notifications, {
+        type: 'proposal_created',
+        severity: 'info',
+        title: `طلب موافقة جديد (${rec.actionType})`,
+        message: `${rec.previewText || rec.actionType}`.slice(0, 240),
+        approvalId: rec.id,
       });
       return { ok: true };
     });
@@ -1256,6 +1648,22 @@ export function createAgentService(options = {}) {
       if (rec.status !== 'pending') {
         return { abort: true, ok: false, status: 409, error: 'تم البت في هذا الطلب مسبقاً' };
       }
+      if (isExpiredRecord(rec)) {
+        rec.status = 'expired';
+        working.agent.auditLog = working.agent.auditLog || [];
+        working.agent.auditLog.push({
+          id: `ag_audit_${working.agent.auditLog.length + 1}`,
+          at: new Date(nowFn()).toISOString(),
+          agentId: rec.requestedByAgentId,
+          action: 'approval_expired',
+          actor: String(decidedBy).slice(0, 120),
+          detail: approvalId,
+        });
+        return { abort: false, ok: false, status: 409, code: 'APPROVAL_EXPIRED', error: 'انتهت صلاحية هذا الطلب — يلزم طلب موافقة جديد.' };
+      }
+      if (!isFingerprintValid(rec)) {
+        return { abort: true, ok: false, status: 409, code: 'FINGERPRINT_MISMATCH', error: 'تغيّر محتوى الطلب بعد إنشائه — تم رفض القرار.' };
+      }
       rec.decidedBy = String(decidedBy).slice(0, 120);
       rec.decidedAt = new Date(nowFn()).toISOString();
       rec.decisionNote = String(note || '').slice(0, 1000);
@@ -1277,6 +1685,140 @@ export function createAgentService(options = {}) {
     return { ok: true, approval: updated };
   };
 
+  /**
+   * Owner-approved atomic Phase 1 executor for ALL 7 allowed action types.
+   * Re-checks status, expiry, full proposalFingerprint, and idempotencyKey fresh from store
+   * BEFORE executing any write or outbound send.
+   */
+  const executeApprovedByOwnerAsync = async (approvalId, { actor = 'owner', executor }) => {
+    const reserve = async (working) => {
+      const ag = working.agent;
+      const rec = approvalId ? ag.approvals?.[approvalId] : null;
+      if (!rec) return { abort: true, ok: false, status: 404, code: 'NOT_FOUND', error: 'طلب الموافقة غير موجود.' };
+      if (rec.status === 'rejected') return { abort: true, ok: false, status: 403, code: 'APPROVAL_REJECTED', error: 'مرفوض: هذا الطلب تم رفضه مسبقاً.' };
+      if (rec.status === 'executed' || rec.consumedAt) return { abort: true, ok: false, status: 409, code: 'IDEMPOTENCY_DUPLICATE', error: 'مرفوض: تم تنفيذ هذا الطلب مسبقاً.' };
+      if (isExpiredRecord(rec)) {
+        rec.status = 'expired';
+        return { abort: false, ok: false, status: 403, code: 'APPROVAL_EXPIRED', error: 'مرفوض: انتهت صلاحية هذا الطلب.' };
+      }
+      if (rec.status !== 'approved' || !rec.decidedBy) {
+        return { abort: true, ok: false, status: 403, code: 'APPROVAL_REQUIRED', error: 'مرفوض: يجب تأكيد المالك للطلب أولاً.' };
+      }
+      if (!ALLOWED_ACTION_SET.has(rec.actionType)) {
+        return { abort: true, ok: false, status: 400, code: 'INVALID_ACTION_TYPE', error: 'نوع العملية غير مسموح به.' };
+      }
+      if (!isFingerprintValid(rec)) {
+        return { abort: true, ok: false, status: 403, code: 'FINGERPRINT_MISMATCH', error: 'مرفوض: تغيرت بيانات الطلب بعد الموافقة.' };
+      }
+      ag.idempotencyKeys = ag.idempotencyKeys || {};
+      if (rec.idempotencyKey && ag.idempotencyKeys[rec.idempotencyKey]) {
+        return { abort: true, ok: false, status: 409, code: 'IDEMPOTENCY_DUPLICATE', error: 'مرفوض: تم تنفيذ العملية مسبقاً بنفس مفتاح منع التكرار.' };
+      }
+      if (!SEND_ACTION_SET.has(rec.actionType)) {
+        rec.status = 'executed';
+        rec.consumedAt = new Date(nowFn()).toISOString();
+        rec.executionResult = 'reserved';
+        if (rec.idempotencyKey) ag.idempotencyKeys[rec.idempotencyKey] = rec.id;
+      }
+      return { ok: true, reserved: { ...rec } };
+    };
+
+    let reservedRecord = null;
+    if (isAsyncStore) {
+      const r = await store.runAtomic(reserve);
+      if (!r?.ok) {
+        return { ok: false, status: r?.status || 503, code: r?.code || 'SAVE_FAILED', error: r?.error || 'فشل حجز التنفيذ سحابياً.' };
+      }
+      reservedRecord = r.reserved;
+      reload();
+    } else {
+      const r = await reserve({ agent: backing });
+      if (!r?.ok) {
+        flush();
+        return { ok: false, status: r?.status || 400, code: r?.code || 'ERROR', error: r?.error };
+      }
+      reservedRecord = r.reserved;
+      const preSave = flush();
+      if (!preSave?.ok) {
+        return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'فشل حفظ استهلاك الموافقة قبل التنفيذ.' };
+      }
+    }
+
+    const execOut = typeof executor === 'function' ? await executor(reservedRecord) : { ok: true, docRef: '' };
+    const okExec = execOut?.ok !== false;
+    const resultStr = (okExec ? 'ok' : String(execOut?.error || 'failed')).slice(0, 500);
+    const docRef = String(execOut?.docRef || execOut?.messageId || '').slice(0, 160);
+
+    const finalize = (working) => {
+      const ag = working.agent;
+      const rec = ag.approvals?.[approvalId];
+      if (rec) {
+        rec.executionResult = resultStr;
+        rec.resultDocRef = docRef;
+        if (!okExec) rec.status = 'failed';
+      }
+      ag.auditLog = ag.auditLog || [];
+      ag.auditLog.push({
+        id: `ag_audit_${ag.auditLog.length + 1}`,
+        at: new Date(nowFn()).toISOString(),
+        agentId: reservedRecord.requestedByAgentId,
+        actor: String(actor).slice(0, 120),
+        action: okExec ? 'phase1_executed_ok' : 'phase1_executed_failed',
+        detail: `${approvalId}:${reservedRecord.actionType}:${docRef || resultStr}:fp=${String(reservedRecord.proposalFingerprint || '').slice(0, 12)}`,
+      });
+      ag.notifications = ag.notifications || [];
+      pushNotification(ag.notifications, {
+        type: okExec ? 'execution_succeeded' : 'execution_failed',
+        severity: okExec ? 'success' : 'error',
+        title: okExec ? `نجح تنفيذ ${reservedRecord.actionType}` : `فشل تنفيذ ${reservedRecord.actionType}`,
+        message: okExec ? (docRef ? `المرجع: ${docRef}` : 'تم التنفيذ وحفظ السجل بنجاح.') : resultStr,
+        approvalId,
+        docRef,
+      });
+      return { ok: true };
+    };
+
+    if (isAsyncStore) {
+      const f = await store.runAtomic(finalize);
+      if (!f?.ok) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'EXECUTED_SAVE_FAILED',
+          executed: true,
+          persisted: false,
+          retryable: false,
+          result: execOut,
+          error: 'تم تنفيذ العملية، لكن تعذر حفظ النتيجة النهائية والتدقيق — لا تُعد التنفيذ تلقائياً.',
+        };
+      }
+      reload();
+    } else {
+      finalize({ agent: backing });
+      const f = flush();
+      if (!f?.ok) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'EXECUTED_SAVE_FAILED',
+          executed: true,
+          persisted: false,
+          retryable: false,
+          result: execOut,
+          error: 'تم تنفيذ العملية، لكن تعذر حفظ النتيجة النهائية والتدقيق — لا تُعد التنفيذ تلقائياً.',
+        };
+      }
+    }
+
+    return {
+      ok: okExec,
+      status: okExec ? 200 : Number(execOut?.status) || 400,
+      ...(okExec ? {} : { code: execOut?.code || 'EXECUTION_FAILED', error: execOut?.error || 'فشل التنفيذ' }),
+      approval: approvals[approvalId] || reservedRecord,
+      result: execOut,
+    };
+  };
+
   return {
     reload,
     registerAgent,
@@ -1284,7 +1826,9 @@ export function createAgentService(options = {}) {
     revokeAgentKey,
     revokeAgentKeyAsync,
     authenticate,
+    authenticateAsync,
     readDailyReport,
+    readDailyReportAsync,
     requestApproval,
     requestApprovalAsync,
     decideApproval,
@@ -1295,6 +1839,7 @@ export function createAgentService(options = {}) {
     releaseApprovalReservationAsync,
     executeWithApproval,
     executeWithApprovalAsync,
+    executeApprovedByOwnerAsync,
     getAgents: () =>
       Object.values(agents).map((a) => ({
         id: a.id,
@@ -1305,7 +1850,11 @@ export function createAgentService(options = {}) {
         createdAt: a.createdAt,
         revokedAt: a.revokedAt,
       })),
-    getApprovals: () => Object.values(approvals),
+    getApprovals: () => Object.values(approvals).map((a) => ({ ...a })),
     getAuditLog: () => [...auditLog],
+    getNotifications: () => [...notifications].reverse(),
+    getDraftPurchases: () => Object.values(draftPurchases),
+    getTasks: () => Object.values(tasks),
+    getPriceChangeLog: () => [...priceChangeLog].reverse(),
   };
 }

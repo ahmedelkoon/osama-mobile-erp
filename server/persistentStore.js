@@ -18,6 +18,11 @@ export const DEFAULT_STATE = () => ({
     agents: {},
     approvals: {},
     auditLog: [],
+    draftPurchases: {},
+    tasks: {},
+    priceChangeLog: [],
+    notifications: [],
+    idempotencyKeys: {},
   },
 });
 
@@ -38,7 +43,7 @@ const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_CONV_STATUSES = new Set(['open', 'pending', 'handoff', 'closed']);
 const VALID_MSG_DIRECTIONS = new Set(['in', 'out']);
 const VALID_AGENT_ROLES = new Set(['read_only', 'propose_only']);
-const VALID_APPROVAL_STATUSES = new Set(['pending', 'approved', 'rejected', 'executed']);
+const VALID_APPROVAL_STATUSES = new Set(['pending', 'approved', 'rejected', 'executed', 'expired', 'failed']);
 const VALID_AGENT_SCOPES = new Set([
   'sales',
   'purchases',
@@ -59,6 +64,8 @@ const VALID_APPROVAL_ACTION_TYPES = new Set([
   'draft_whatsapp_reply',
   'update_price',
   'create_draft_purchase',
+  'create_internal_task',
+  'update_conversation_meta',
 ]);
 const HEX_64_RE = /^[0-9a-f]{64}$/i;
 
@@ -385,7 +392,19 @@ export function validateBackupSchema(obj) {
 
   // ---- Validate agent section ----
   if (!isPlainObject(obj.agent)) return fail('قسم agent مفقود أو غير صالح');
-  const agKeys = hasOnlyAllowedKeys(obj.agent, new Set(['agents', 'approvals', 'auditLog']));
+  const agKeys = hasOnlyAllowedKeys(
+    obj.agent,
+    new Set([
+      'agents',
+      'approvals',
+      'auditLog',
+      'draftPurchases',
+      'tasks',
+      'priceChangeLog',
+      'notifications',
+      'idempotencyKeys',
+    ])
+  );
   if (!agKeys.ok) return fail(`حقل غير معروف في agent: ${agKeys.key}`);
 
   if (!isPlainObject(obj.agent.agents)) return fail('حقل agent.agents يجب أن يكون كائناً');
@@ -424,11 +443,21 @@ export function validateBackupSchema(obj) {
     'requestedByAgentId',
     'requestedByName',
     'actionType',
+    'targetType',
+    'targetId',
     'targetPhone',
     'templateKey',
     'contentHash',
+    'proposalFingerprint',
     'previewText',
     'impactSummary',
+    'impact',
+    'beforeValues',
+    'afterValues',
+    'reason',
+    'dataSource',
+    'expiresAt',
+    'idempotencyKey',
     'payload',
     'status',
     'requestedAt',
@@ -438,6 +467,7 @@ export function validateBackupSchema(obj) {
     'consumedAt',
     'consumedMessageId',
     'executionResult',
+    'resultDocRef',
   ]);
   for (const [pk, apr] of aprEntries) {
     if (!isBoundedString(pk, 128, false) || !isPlainObject(apr)) return fail(`طلب موافقة غير صالح: ${pk}`);
@@ -449,6 +479,12 @@ export function validateBackupSchema(obj) {
     if (!isBoundedString(apr.actionType, 80, false) || !VALID_APPROVAL_ACTION_TYPES.has(apr.actionType)) {
       return fail(`نوع إجراء الموافقة غير مسموح به: ${pk}`);
     }
+    if (apr.targetType !== undefined && !isBoundedString(apr.targetType, 64)) {
+      return fail(`نوع الهدف في الموافقة غير صالح: ${pk}`);
+    }
+    if (apr.targetId !== undefined && !isBoundedString(apr.targetId, 160)) {
+      return fail(`معرف الهدف في الموافقة غير صالح: ${pk}`);
+    }
     if (apr.targetPhone !== undefined && !isBoundedString(apr.targetPhone, 40)) {
       return fail(`رقم الهاتف في الموافقة غير صالح: ${pk}`);
     }
@@ -458,11 +494,35 @@ export function validateBackupSchema(obj) {
     if (apr.contentHash !== undefined && apr.contentHash !== '' && (typeof apr.contentHash !== 'string' || !HEX_64_RE.test(apr.contentHash))) {
       return fail(`بصمة المحتوى في الموافقة غير صالحة: ${pk}`);
     }
+    if (apr.proposalFingerprint !== undefined && apr.proposalFingerprint !== '' && (typeof apr.proposalFingerprint !== 'string' || !HEX_64_RE.test(apr.proposalFingerprint))) {
+      return fail(`بصمة الطلب في الموافقة غير صالحة: ${pk}`);
+    }
     if (apr.previewText !== undefined && !isBoundedString(apr.previewText, 5_000)) {
       return fail(`نص المعاينة في الموافقة غير صالح: ${pk}`);
     }
     if (apr.impactSummary !== undefined && !isBoundedString(apr.impactSummary, 1_000)) {
       return fail(`ملخص الأثر في الموافقة غير صالح: ${pk}`);
+    }
+    if (apr.impact !== undefined && !isPlainObject(apr.impact)) {
+      return fail(`تفاصيل الأثر في الموافقة غير صالحة: ${pk}`);
+    }
+    if (apr.beforeValues !== undefined && apr.beforeValues !== null && !isPlainObject(apr.beforeValues)) {
+      return fail(`قيم ما قبل التنفيذ غير صالحة: ${pk}`);
+    }
+    if (apr.afterValues !== undefined && apr.afterValues !== null && !isPlainObject(apr.afterValues)) {
+      return fail(`قيم ما بعد التنفيذ غير صالحة: ${pk}`);
+    }
+    if (apr.reason !== undefined && !isBoundedString(apr.reason, 1_000)) {
+      return fail(`سبب الاقتراح غير صالح: ${pk}`);
+    }
+    if (apr.dataSource !== undefined && !isBoundedString(apr.dataSource, 200)) {
+      return fail(`مصدر البيانات غير صالح: ${pk}`);
+    }
+    if (apr.expiresAt !== undefined && !isBoundedString(apr.expiresAt, 64)) {
+      return fail(`وقت انتهاء الطلب غير صالح: ${pk}`);
+    }
+    if (apr.idempotencyKey !== undefined && !isBoundedString(apr.idempotencyKey, 160)) {
+      return fail(`مفتاح منع التكرار غير صالح: ${pk}`);
     }
     if (apr.payload !== undefined && !isPlainObject(apr.payload)) {
       return fail(`حمولة طلب الموافقة غير صالحة: ${pk}`);
@@ -479,11 +539,30 @@ export function validateBackupSchema(obj) {
     if (apr.executionResult !== undefined && !isBoundedString(apr.executionResult, 500)) {
       return fail(`حقل executionResult غير صالح: ${pk}`);
     }
+    if (apr.resultDocRef !== undefined && !isBoundedString(apr.resultDocRef, 160)) {
+      return fail(`مرجع المستند الناتج غير صالح: ${pk}`);
+    }
   }
 
   if (obj.agent.auditLog !== undefined) {
     const res = validateAuditArray(obj.agent.auditLog, 'agent.auditLog');
     if (!res.ok) return res;
+  }
+
+  if (obj.agent.draftPurchases !== undefined && !isPlainObject(obj.agent.draftPurchases)) {
+    return fail('حقل agent.draftPurchases يجب أن يكون كائناً');
+  }
+  if (obj.agent.tasks !== undefined && !isPlainObject(obj.agent.tasks)) {
+    return fail('حقل agent.tasks يجب أن يكون كائناً');
+  }
+  if (obj.agent.priceChangeLog !== undefined && (!Array.isArray(obj.agent.priceChangeLog) || obj.agent.priceChangeLog.length > MAX_AUDIT_ENTRIES)) {
+    return fail('حقل agent.priceChangeLog غير صالح');
+  }
+  if (obj.agent.notifications !== undefined && (!Array.isArray(obj.agent.notifications) || obj.agent.notifications.length > 1_000)) {
+    return fail('حقل agent.notifications غير صالح');
+  }
+  if (obj.agent.idempotencyKeys !== undefined && !isPlainObject(obj.agent.idempotencyKeys)) {
+    return fail('حقل agent.idempotencyKeys يجب أن يكون كائناً');
   }
 
   return { ok: true };
