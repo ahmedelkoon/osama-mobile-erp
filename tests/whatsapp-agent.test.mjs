@@ -168,7 +168,7 @@ test('2. Persistent restart preserves state, revocation, STOP, approvals, and re
       approvalConsumer: (id, msgId) => ag1.consumeApprovalRecord(id, msgId),
     });
 
-    const { agent, apiKey } = ag1.registerAgent({ name: 'وكيل 1', scopes: ['sales'] });
+    const { agent, apiKey } = ag1.registerAgent({ name: 'وكيل 1', role: 'propose_only', scopes: ['sales', 'whatsapp'] });
     const apr = ag1.requestApproval(apiKey, {
       actionType: 'draft_whatsapp_reply',
       targetPhone: '201001234567',
@@ -273,7 +273,7 @@ test('4. Strict approval binding rejects missing phone/template/content at creat
     approvalVerifier: (id, ctx) => ag.verifyApprovalRecord(id, ctx),
     approvalConsumer: (id, msgId) => ag.consumeApprovalRecord(id, msgId),
   });
-  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['whatsapp'] });
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['whatsapp'] });
 
   // Missing phone/template/content MUST be rejected at creation
   assert.equal(ag.requestApproval(apiKey, { actionType: 'send_template', templateKey: 'invoice_followup', contentToApprove: 'INV-1' }).ok, false);
@@ -500,7 +500,7 @@ test('8. Strict case-sensitive actionType allowlist & executeWithApproval bindin
   ]);
 
   const ag = createAgentService();
-  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['sales', 'whatsapp'] });
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['sales', 'whatsapp', 'inventory'] });
 
   // Unknown, empty, wrong-case, and whitespace-padded types MUST be rejected at creation
   for (const badType of ['', 'delete_all', 'SEND_TEMPLATE', ' send_template ', 'send_Template', null, 123]) {
@@ -606,7 +606,7 @@ test('9. Unambiguous canonical template param encoding prevents collision (["a|b
     approvalConsumer: (id, msgId) => ag.consumeApprovalRecord(id, msgId),
   });
   wa.recordConsent('201055512345', true, 'owner');
-  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['whatsapp'] });
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['whatsapp'] });
 
   // Approval for 1 param ['a|b'] MUST reject 2 params ['a', 'b']
   const apr1 = ag.requestApproval(apiKey, {
@@ -713,7 +713,7 @@ test('10. After-midnight catch-up sends missed yesterday evening report ONCE, an
     },
   });
   waApr.recordConsent('201055512345', true, 'owner');
-  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['whatsapp'] });
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['whatsapp'] });
   const apr = ag.requestApproval(apiKey, {
     actionType: 'send_template',
     targetPhone: '201055512345',
@@ -1071,7 +1071,7 @@ test('14. Evening first tick captures BOTH missed morning report and evening rep
 
 test('15. Invalid decideApproval does NOT pollute pending approval metadata', () => {
   const ag = createAgentService();
-  const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['sales'] });
+  const { apiKey } = ag.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['sales', 'inventory'] });
   const req = ag.requestApproval(apiKey, {
     actionType: 'update_price',
     contentToApprove: 'SKU-5:10->20',
@@ -1145,7 +1145,7 @@ test('17. During save_failed, NO send and NO approval execution occur; after rec
       },
     });
     wa.approveTemplate('owner_evening_report', 'ahmed');
-    const { apiKey } = ag.registerAgent({ name: 'وكيل', scopes: ['sales'] });
+    const { apiKey } = ag.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['sales', 'inventory'] });
     const apr = ag.requestApproval(apiKey, { actionType: 'update_price', contentToApprove: 'SKU-9:10->15' });
     ag.decideApproval(apr.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
 
@@ -1250,7 +1250,7 @@ test('18. Restart after send preserves report dedup, consumed approval, AND pers
     });
     wa1.approveTemplate('owner_evening_report', 'ahmed');
     wa1.recordConsent('201055512345', true, 'ahmed');
-    const { apiKey } = ag1.registerAgent({ name: 'وكيل', scopes: ['whatsapp'] });
+    const { apiKey } = ag1.registerAgent({ name: 'وكيل', role: 'propose_only', scopes: ['whatsapp'] });
     const apr = ag1.requestApproval(apiKey, {
       actionType: 'send_template',
       targetPhone: '201055512345',
@@ -1713,7 +1713,7 @@ test('23. Async cloud store commit failure blocks executeWithApproval AND execut
   await cloudStore.load();
   const ag = createAgentService({ store: cloudStore });
 
-  const reg = await ag.registerAgentAsync({ name: 'وكيل سحابي', scopes: ['sales'] });
+  const reg = await ag.registerAgentAsync({ name: 'وكيل سحابي', role: 'propose_only', scopes: ['sales', 'inventory'] });
   assert.equal(reg.ok, true);
   const req = await ag.requestApprovalAsync(reg.apiKey, { actionType: 'update_price', contentToApprove: 'SKU-1:10->20' });
   assert.equal(req.ok, true);
@@ -2120,7 +2120,7 @@ test('28. Final commit failure AFTER dispatch/execution returns explicit degrade
 
   // Part B: executeWithApprovalAsync final commit fails
   const ag = createAgentService({ store: storeWA });
-  const reg = await ag.registerAgentAsync({ name: 'وكيل', scopes: ['sales'] });
+  const reg = await ag.registerAgentAsync({ name: 'وكيل', role: 'propose_only', scopes: ['sales', 'inventory'] });
   const apr = await ag.requestApprovalAsync(reg.apiKey, { actionType: 'update_price', contentToApprove: 'P1:10->12' });
   await ag.decideApprovalAsync(apr.approval.id, { decision: 'approve', decidedBy: 'owner' });
 

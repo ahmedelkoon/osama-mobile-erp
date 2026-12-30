@@ -75,7 +75,15 @@ export function createPhase1Executor({
         return { ok: true, docRef, draft };
       });
       if (!saved?.ok) return saved;
-      return { ok: true, docRef, draft, affectsInventory: false, affectsAccounts: false };
+      return {
+        ok: true,
+        docRef,
+        draft,
+        storageTarget: 'agent_state_staging',
+        syncedToErp: false,
+        affectsInventory: false,
+        affectsAccounts: false,
+      };
     }
 
     // 2. Update selling price (single item or bounded batch — NEVER touches costPrice!)
@@ -106,26 +114,34 @@ export function createPhase1Executor({
         }
       }
 
+      // NEVER report executed/ok when no real server ERP price writer is connected!
+      if (typeof erpPriceWriter !== 'function') {
+        return {
+          ok: false,
+          status: 503,
+          code: 'ERP_PRICE_WRITER_NOT_CONFIGURED',
+          appliedLive: false,
+          error: 'كاتب أسعار البيع الخادمي داخل ERP غير مفعّل بعد — لم يُطبَّق التعديل ولم يُسجَّل كمنفّذ.',
+        };
+      }
+
       const docRef = `PRC-${now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-      let appliedLive = false;
-      if (typeof erpPriceWriter === 'function') {
-        const writeRes = await erpPriceWriter(normalizedItems, rec);
-        if (!writeRes?.ok) {
-          return {
-            ok: false,
-            status: Number(writeRes?.status) || 500,
-            code: writeRes?.code || 'ERP_PRICE_WRITE_FAILED',
-            error: writeRes?.error || 'تعذر تطبيق تعديل السعر على نظام المحل.',
-          };
-        }
-        appliedLive = true;
+      const writeRes = await erpPriceWriter(normalizedItems, rec);
+      if (!writeRes?.ok) {
+        return {
+          ok: false,
+          status: Number(writeRes?.status) || 500,
+          code: writeRes?.code || 'ERP_PRICE_WRITE_FAILED',
+          appliedLive: false,
+          error: writeRes?.error || 'تعذر تطبيق تعديل السعر على نظام المحل.',
+        };
       }
 
       const logEntry = {
         id: docRef,
         docRef,
         approvalId: rec.id,
-        appliedLive,
+        appliedLive: true,
         itemCount: normalizedItems.length,
         beforeValues: rec.beforeValues || Object.fromEntries(normalizedItems.map((i) => [i.productId, i.oldPrice])),
         afterValues: rec.afterValues || Object.fromEntries(normalizedItems.map((i) => [i.productId, i.newPrice])),
@@ -140,7 +156,7 @@ export function createPhase1Executor({
         return { ok: true, docRef, logEntry };
       });
       if (!saved?.ok) return saved;
-      return { ok: true, docRef, appliedLive, itemCount: normalizedItems.length, logEntry };
+      return { ok: true, docRef, appliedLive: true, itemCount: normalizedItems.length, logEntry };
     }
 
     // 3. Create internal task / reminder linked to customer, document, or repair ticket
@@ -174,7 +190,7 @@ export function createPhase1Executor({
         return { ok: true, docRef, task };
       });
       if (!saved?.ok) return saved;
-      return { ok: true, docRef, task };
+      return { ok: true, docRef, task, storageTarget: 'agent_state_staging', syncedToErp: false };
     }
 
     // 4. Update non-financial WhatsApp follow-up metadata (NEVER opt-in override!)

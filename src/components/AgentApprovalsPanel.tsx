@@ -449,6 +449,9 @@ export function AgentApprovalsPanel() {
             <Bell className="w-4 h-4 text-amber-500" />
             <span>إشعارات الوكيل ({notifications.length})</span>
           </h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            القناة الحالية في مرحلة الاختبار: داخل لوحة المالك فقط. كما تُحفظ مسودات الشراء والمهام حالياً داخل حالة الوكيل المعزولة (<code className="font-mono">agent_state_staging</code>) إلى حين تفعيل محوّل الكتابة السحابي داخل ERP.
+          </p>
           {notifications.length === 0 ? (
             <p className="text-[11px] text-slate-400">لا توجد إشعارات بعد.</p>
           ) : (

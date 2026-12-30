@@ -93,6 +93,20 @@ const ALLOWED_ACTION_PAYLOAD_KEYS = Object.freeze({
   update_conversation_meta: new Set(['phone', 'status', 'assignedTo', 'needsReply', 'linkedCustomerId']),
 });
 
+const ALLOWED_PRICE_ITEM_KEYS = new Set(['productId', 'sku', 'productName', 'oldPrice', 'newPrice']);
+const ALLOWED_DRAFT_PO_ITEM_KEYS = new Set(['productId', 'sku', 'name', 'qty', 'unitPrice']);
+const ALLOWED_CONV_META_STATUSES = new Set(['open', 'pending', 'handoff', 'closed']);
+
+export const ACTION_REQUIREMENTS = Object.freeze({
+  send_template: { requiredRole: 'propose_only', requiredScope: 'whatsapp' },
+  send_text: { requiredRole: 'propose_only', requiredScope: 'whatsapp' },
+  draft_whatsapp_reply: { requiredRole: 'propose_only', requiredScope: 'whatsapp' },
+  update_conversation_meta: { requiredRole: 'propose_only', requiredScope: 'whatsapp' },
+  update_price: { requiredRole: 'propose_only', requiredScope: 'inventory' },
+  create_draft_purchase: { requiredRole: 'propose_only', requiredScope: 'purchases' },
+  create_internal_task: { requiredRole: 'propose_only', requiredScope: null },
+});
+
 const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 const MIN_APPROVAL_TTL_MS = 60 * 1000;
 const MAX_APPROVAL_TTL_MS = 72 * 60 * 60 * 1000;
@@ -135,6 +149,8 @@ export function computeProposalFingerprint(record = {}) {
     targetPhone: String(record.targetPhone || ''),
     templateKey: String(record.templateKey || ''),
     contentHash: String(record.contentHash || ''),
+    previewText: String(record.previewText || ''),
+    impactSummary: String(record.impactSummary || ''),
     beforeValues: record.beforeValues ?? null,
     afterValues: record.afterValues ?? null,
     impact: record.impact ?? null,
@@ -752,7 +768,7 @@ export function createAgentService(options = {}) {
   };
 
   const isFingerprintValid = (rec) => {
-    if (!rec?.proposalFingerprint) return true; // legacy pre-spec records without fingerprint
+    if (!rec?.proposalFingerprint || typeof rec.proposalFingerprint !== 'string') return false;
     return rec.proposalFingerprint === computeProposalFingerprint(rec);
   };
 
@@ -772,12 +788,20 @@ export function createAgentService(options = {}) {
       createdAt: new Date(nowFn()).toISOString(),
       revokedAt: '',
     };
+    const prevAuditLen = auditLog.length;
     agents[cleanId] = agent;
     keyIndex.set(keyHash, cleanId);
     recordAudit({ agentId: cleanId, action: 'agent_registered', detail: `scopes:${agent.scopes.join(',')}` });
-    flush();
+    const regSave = flush();
+    if (!regSave?.ok && !isAsyncStore) {
+      delete agents[cleanId];
+      keyIndex.delete(keyHash);
+      auditLog.splice(prevAuditLen);
+      return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ هوية الوكيل — لم يُسجَّل المفتاح.' };
+    }
 
     return {
+      ok: true,
       agent: { id: agent.id, name: agent.name, role: agent.role, scopes: agent.scopes, active: agent.active },
       apiKey: rawKey,
     };
@@ -786,11 +810,21 @@ export function createAgentService(options = {}) {
   const revokeAgentKey = (agentId, actor = 'owner') => {
     const agent = agents[agentId];
     if (!agent) return { ok: false, error: 'الوكيل غير موجود' };
+    const prevActive = agent.active;
+    const prevRevokedAt = agent.revokedAt;
+    const prevAuditLen = auditLog.length;
     agent.active = false;
     agent.revokedAt = new Date(nowFn()).toISOString();
     keyIndex.delete(agent.keyHash);
     recordAudit({ agentId, action: 'key_revoked', actor, detail: 'immediate revocation' });
-    flush();
+    const revSave = flush();
+    if (!revSave?.ok && !isAsyncStore) {
+      agent.active = prevActive;
+      agent.revokedAt = prevRevokedAt;
+      if (prevActive && agent.keyHash) keyIndex.set(agent.keyHash, agent.id);
+      auditLog.splice(prevAuditLen);
+      return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ إلغاء المفتاح — أعد المحاولة.' };
+    }
     return { ok: true, agentId, revokedAt: agent.revokedAt };
   };
 
@@ -947,14 +981,95 @@ export function createAgentService(options = {}) {
         error: `حقول زائدة غير مسموحة داخل تفاصيل العملية (${actionType}): ${extraPayloadKeys.join(', ')}`,
       };
     }
-    // Extra safety: update_price can NEVER mutate costPrice
-    if (actionType === 'update_price' && ('costPrice' in actionPayload || 'cost' in actionPayload)) {
+    // Strict proposal role & scope check per action type
+    const reqPolicy = ACTION_REQUIREMENTS[actionType];
+    if (auth.agent.role !== reqPolicy.requiredRole) {
       return {
         ok: false,
         status: 403,
-        code: 'BANNED_ACTION_TYPE',
-        error: 'تغيير سعر التكلفة ممنوع على الوكيل في المرحلة الأولى.',
+        code: 'ROLE_CANNOT_PROPOSE',
+        rawAction,
+        error: `وكيل القراءة فقط (${auth.agent.role}) لا يستطيع اقتراح أي عملية كتابة أو إرسال.`,
       };
+    }
+    if (reqPolicy.requiredScope && !auth.agent.scopes.includes(reqPolicy.requiredScope)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'SCOPE_DENIED',
+        rawAction,
+        error: `الوكيل لا يملك النطاق المطلوب لاقتراح هذه العملية (${reqPolicy.requiredScope}).`,
+      };
+    }
+
+    // Deep nested validation per action type (reject extra fields & costPrice anywhere nested!)
+    if (actionType === 'update_price') {
+      if ('costPrice' in actionPayload || 'cost' in actionPayload) {
+        return { ok: false, status: 403, code: 'BANNED_ACTION_TYPE', error: 'تغيير سعر التكلفة ممنوع على الوكيل في المرحلة الأولى.' };
+      }
+      if (actionPayload.items !== undefined) {
+        if (!Array.isArray(actionPayload.items) || actionPayload.items.length === 0 || actionPayload.items.length > 100) {
+          return { ok: false, status: 400, code: 'INVALID_PRICE_ITEMS', error: 'قائمة الأصناف لتعديل السعر غير صالحة.' };
+        }
+        for (const it of actionPayload.items) {
+          if (!it || typeof it !== 'object' || Array.isArray(it)) {
+            return { ok: false, status: 400, code: 'INVALID_PRICE_ITEMS', error: 'عنصر تعديل السعر غير صالح.' };
+          }
+          if ('costPrice' in it || 'cost' in it) {
+            return { ok: false, status: 403, code: 'BANNED_ACTION_TYPE', error: 'تغيير سعر التكلفة ممنوع داخل عناصر تعديل السعر.' };
+          }
+          const extraItemKeys = findUnknownKeys(it, ALLOWED_PRICE_ITEM_KEYS);
+          if (extraItemKeys.length > 0) {
+            return { ok: false, status: 400, code: 'EXTRA_FIELDS_NOT_ALLOWED', error: `حقول زائدة غير مسموحة داخل عنصر السعر: ${extraItemKeys.join(', ')}` };
+          }
+          if (!Number.isFinite(Number(it.newPrice)) || Number(it.newPrice) <= 0) {
+            return { ok: false, status: 400, code: 'INVALID_SELLING_PRICE', error: 'سعر البيع الجديد يجب أن يكون أكبر من صفر.' };
+          }
+        }
+      } else if (actionPayload.newPrice !== undefined && (!Number.isFinite(Number(actionPayload.newPrice)) || Number(actionPayload.newPrice) <= 0)) {
+        return { ok: false, status: 400, code: 'INVALID_SELLING_PRICE', error: 'سعر البيع الجديد يجب أن يكون أكبر من صفر.' };
+      }
+      // Display vs payload consistency check (prevents misleading owner!)
+      if (payload.beforeValues?.retailPrice !== undefined && actionPayload.oldPrice !== undefined && Number(payload.beforeValues.retailPrice) !== Number(actionPayload.oldPrice)) {
+        return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'السعر المعروض قبل التعديل لا يطابق قيمة payload.oldPrice.' };
+      }
+      if (payload.afterValues?.retailPrice !== undefined && actionPayload.newPrice !== undefined && Number(payload.afterValues.retailPrice) !== Number(actionPayload.newPrice)) {
+        return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'السعر المعروض بعد التعديل لا يطابق قيمة payload.newPrice.' };
+      }
+    }
+
+    if (actionType === 'create_draft_purchase') {
+      if (!Array.isArray(actionPayload.items) || actionPayload.items.length === 0 || actionPayload.items.length > 200) {
+        return { ok: false, status: 400, code: 'INVALID_PURCHASE_ITEMS', error: 'مسودة الشراء تتطلب بنداً واحداً على الأقل.' };
+      }
+      let calcTotal = 0;
+      for (const it of actionPayload.items) {
+        if (!it || typeof it !== 'object' || Array.isArray(it)) {
+          return { ok: false, status: 400, code: 'INVALID_PURCHASE_ITEMS', error: 'بند مسودة الشراء غير صالح.' };
+        }
+        const extraItemKeys = findUnknownKeys(it, ALLOWED_DRAFT_PO_ITEM_KEYS);
+        if (extraItemKeys.length > 0) {
+          return { ok: false, status: 400, code: 'EXTRA_FIELDS_NOT_ALLOWED', error: `حقول زائدة داخل بند مسودة الشراء: ${extraItemKeys.join(', ')}` };
+        }
+        const qty = Number(it.qty);
+        const unitPrice = Number(it.unitPrice);
+        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0) {
+          return { ok: false, status: 400, code: 'INVALID_PURCHASE_ITEMS', error: 'الكمية يجب أن تكون > 0 وسعر الوحدة >= 0.' };
+        }
+        calcTotal += qty * unitPrice;
+      }
+      if (actionPayload.expectedTotal !== undefined && Math.abs(Number(actionPayload.expectedTotal) - calcTotal) > 0.05) {
+        return { ok: false, status: 400, code: 'DISPLAY_PAYLOAD_MISMATCH', error: 'الإجمالي المتوقع في مسودة الشراء لا يطابق مجموع البنود.' };
+      }
+    }
+
+    if (actionType === 'update_conversation_meta') {
+      if (actionPayload.status !== undefined && !ALLOWED_CONV_META_STATUSES.has(String(actionPayload.status))) {
+        return { ok: false, status: 400, code: 'INVALID_CONV_STATUS', error: 'حالة متابعة المحادثة غير مسموح بها.' };
+      }
+      if (actionPayload.needsReply !== undefined && typeof actionPayload.needsReply !== 'boolean') {
+        return { ok: false, status: 400, code: 'INVALID_PAYLOAD', error: 'قيمة needsReply يجب أن تكون منطقية.' };
+      }
     }
     const targetPhone = String(payload.targetPhone || payload.payload?.to || '').replace(/\D+/g, '');
     const templateKey = typeof (payload.templateKey ?? payload.payload?.templateKey) === 'string'
@@ -1095,6 +1210,8 @@ export function createAgentService(options = {}) {
       return { ok: false, status: built.status, code: built.code, error: built.error };
     }
     const record = built.approval;
+    const prevAuditLen = auditLog.length;
+    const prevNotifLen = notifications.length;
     approvals[record.id] = record;
     recordAudit({
       agentId: auth.agent.id,
@@ -1111,6 +1228,8 @@ export function createAgentService(options = {}) {
     const saveRes = flush();
     if (!saveRes?.ok && !isAsyncStore) {
       delete approvals[record.id];
+      auditLog.splice(prevAuditLen);
+      notifications.splice(prevNotifLen);
       return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ طلب الموافقة — لم يُقبل الطلب.' };
     }
     return { ok: true, approval: record };
@@ -1148,6 +1267,15 @@ export function createAgentService(options = {}) {
       return { ok: false, status: 400, code: 'INVALID_DECISION', error: 'قرار غير صالح' };
     }
 
+    const prevRecSnap = {
+      status: record.status,
+      decidedBy: record.decidedBy,
+      decidedAt: record.decidedAt,
+      decisionNote: record.decisionNote,
+      executionResult: record.executionResult,
+    };
+    const prevAuditLen = auditLog.length;
+
     record.decidedBy = String(decidedBy).slice(0, 120);
     record.decidedAt = new Date(nowFn()).toISOString();
     record.decisionNote = String(note || '').slice(0, 1000);
@@ -1155,7 +1283,12 @@ export function createAgentService(options = {}) {
     if (decision === 'reject') {
       record.status = 'rejected';
       recordAudit({ agentId: record.requestedByAgentId, action: 'approval_rejected', actor: decidedBy, detail: approvalId });
-      flush();
+      const rejSave = flush();
+      if (!rejSave?.ok && !isAsyncStore) {
+        Object.assign(record, prevRecSnap);
+        auditLog.splice(prevAuditLen);
+        return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ قرار الرفض — أعد المحاولة.' };
+      }
       return { ok: true, approval: record };
     }
 
@@ -1171,7 +1304,12 @@ export function createAgentService(options = {}) {
       actor: decidedBy,
       detail: `${approvalId}:${record.executionResult || 'recorded'}`,
     });
-    flush();
+    const appSave = flush();
+    if (!appSave?.ok && !isAsyncStore) {
+      Object.assign(record, prevRecSnap);
+      auditLog.splice(prevAuditLen);
+      return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'تعذر حفظ قرار الموافقة — أعد المحاولة.' };
+    }
     return { ok: true, approval: record };
   };
 
@@ -1186,6 +1324,8 @@ export function createAgentService(options = {}) {
     }
     if (isExpiredRecord(record)) return false;
     if (!isFingerprintValid(record)) return false;
+    const reqAgent = agents[record.requestedByAgentId];
+    if (!reqAgent || !reqAgent.active) return false;
     if (!ALLOWED_ACTION_SET.has(record.actionType)) return false;
     if (!record.contentHash) return false;
 
@@ -1708,7 +1848,11 @@ export function createAgentService(options = {}) {
         return { abort: true, ok: false, status: 400, code: 'INVALID_ACTION_TYPE', error: 'نوع العملية غير مسموح به.' };
       }
       if (!isFingerprintValid(rec)) {
-        return { abort: true, ok: false, status: 403, code: 'FINGERPRINT_MISMATCH', error: 'مرفوض: تغيرت بيانات الطلب بعد الموافقة.' };
+        return { abort: true, ok: false, status: 403, code: 'FINGERPRINT_MISMATCH', error: 'مرفوض: تغيرت بيانات الطلب أو تنقصه بصمة محتوى كاملة.' };
+      }
+      const reqAgent = ag.agents?.[rec.requestedByAgentId];
+      if (!reqAgent || !reqAgent.active) {
+        return { abort: true, ok: false, status: 403, code: 'AGENT_KEY_REVOKED', error: 'مرفوض: مفتاح الوكيل الطالب موقوف أو مُلغى — يُمنع تنفيذ الطلبات المعلقة.' };
       }
       ag.idempotencyKeys = ag.idempotencyKeys || {};
       if (rec.idempotencyKey && ag.idempotencyKeys[rec.idempotencyKey]) {
@@ -1732,6 +1876,13 @@ export function createAgentService(options = {}) {
       reservedRecord = r.reserved;
       reload();
     } else {
+      const targetRec = approvalId ? backing.approvals?.[approvalId] : null;
+      const prevSnap = targetRec
+        ? { status: targetRec.status, consumedAt: targetRec.consumedAt, executionResult: targetRec.executionResult }
+        : null;
+      const prevIdemKey = targetRec?.idempotencyKey || '';
+      const hadIdem = Boolean(prevIdemKey && backing.idempotencyKeys?.[prevIdemKey]);
+
       const r = await reserve({ agent: backing });
       if (!r?.ok) {
         flush();
@@ -1740,11 +1891,25 @@ export function createAgentService(options = {}) {
       reservedRecord = r.reserved;
       const preSave = flush();
       if (!preSave?.ok) {
-        return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'فشل حفظ استهلاك الموافقة قبل التنفيذ.' };
+        // Roll back in-memory reservation so memory is NEVER polluted and retry works cleanly!
+        if (targetRec && prevSnap) Object.assign(targetRec, prevSnap);
+        if (prevIdemKey && !hadIdem && backing.idempotencyKeys) delete backing.idempotencyKeys[prevIdemKey];
+        return { ok: false, status: 503, code: 'SAVE_FAILED', error: 'فشل حفظ استهلاك الموافقة قبل التنفيذ — لم يُنفذ الإجراء.' };
       }
     }
 
-    const execOut = typeof executor === 'function' ? await executor(reservedRecord) : { ok: true, docRef: '' };
+    let execOut;
+    try {
+      execOut = typeof executor === 'function' ? await executor(reservedRecord) : { ok: true, docRef: '' };
+    } catch (err) {
+      const safeErr = redactSecrets(err instanceof Error ? err.message : 'executor_exception', Array.from(knownRawSecrets));
+      execOut = {
+        ok: false,
+        status: 500,
+        code: 'EXECUTOR_EXCEPTION',
+        error: safeErr || 'حدث استثناء غير متوقع أثناء تنفيذ العملية.',
+      };
+    }
     const okExec = execOut?.ok !== false;
     const resultStr = (okExec ? 'ok' : String(execOut?.error || 'failed')).slice(0, 500);
     const docRef = String(execOut?.docRef || execOut?.messageId || '').slice(0, 160);
@@ -1764,7 +1929,21 @@ export function createAgentService(options = {}) {
         agentId: reservedRecord.requestedByAgentId,
         actor: String(actor).slice(0, 120),
         action: okExec ? 'phase1_executed_ok' : 'phase1_executed_failed',
-        detail: `${approvalId}:${reservedRecord.actionType}:${docRef || resultStr}:fp=${String(reservedRecord.proposalFingerprint || '').slice(0, 12)}`,
+        detail: redactSecrets(
+          JSON.stringify({
+            approvalId,
+            actionType: reservedRecord.actionType,
+            requestedByAgentId: reservedRecord.requestedByAgentId,
+            decidedBy: reservedRecord.decidedBy,
+            decidedAt: reservedRecord.decidedAt,
+            fp: String(reservedRecord.proposalFingerprint || '').slice(0, 16),
+            before: reservedRecord.beforeValues ?? null,
+            after: reservedRecord.afterValues ?? null,
+            result: resultStr,
+            docRef,
+          }),
+          Array.from(knownRawSecrets)
+        ).slice(0, 1990),
       });
       ag.notifications = ag.notifications || [];
       pushNotification(ag.notifications, {
