@@ -1050,13 +1050,23 @@ export function PosPage({
       return;
     }
     if (status === 'completed' && hasLossItem) {
-      if (!isOwner && (!canSellBelowCost || settings.lossSalePolicy === 'block')) {
-        pushToast('صلاحيتك أو سياسة المحل تمنع البيع بسعر أقل من سعر الشراء!', 'error');
-        return;
-      }
-      if (isOwner && settings.lossSalePolicy === 'block') {
+      const policy = settings.lossSalePolicy || 'warn';
+      if (policy === 'block') {
+        if (!isOwner) {
+          pushToast('سياسة المحل تمنع البيع بسعر أقل من سعر الشراء!', 'error');
+          return;
+        }
         const ok = window.confirm(
-          'تنبيه: الفاتورة تحتوي على صنف بسعر أقل من سعر التكلفة/الشراء (أو بخسارة). هل تريد المتابعة وحفظ الفاتورة كمالك؟'
+          'تحذير: الفاتورة تحتوي على صنف بسعر أقل من سعر الشراء (التكلفة) أو بخسارة.\nهل تريد متابعة البيع كمالك رغم سياسة المنع؟'
+        );
+        if (!ok) return;
+      } else if (policy === 'warn') {
+        const lossItems = cart.filter((i) => !i.isService && i.unitPrice < i.costPrice);
+        const list = lossItems.length > 0
+          ? lossItems.map((i) => `• ${i.name} (البيع: ${i.unitPrice} / التكلفة: ${i.costPrice})`).join('\n')
+          : `• صافي الربح المتوقع سالب (${formatEGP(expectedProfit)})`;
+        const ok = window.confirm(
+          `تحذير بيع بأقل من سعر الشراء (سياسة المحل: مسموح مع تحذير):\n${list}\n\nاضغط «موافق» لمتابعة البيع أو «إلغاء» للتعديل.`
         );
         if (!ok) return;
       }

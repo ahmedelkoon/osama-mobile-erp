@@ -235,6 +235,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     setEditing(null);
     setForm(next);
     setAutoCalcPriceFromCost(false);
+    setProductSaveError(null);
     setItemCardTab('basic');
     setItemCardSnapshot(JSON.stringify(next));
     setShowModal(true);
@@ -272,6 +273,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     setEditing(p);
     setForm(next);
     setAutoCalcPriceFromCost(false);
+    setProductSaveError(null);
     setItemCardTab(initialTab);
     setItemCardSnapshot(JSON.stringify(next));
     setShowModal(true);
@@ -316,19 +318,26 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   };
 
   const [savingProduct, setSavingProduct] = useState(false);
+  const [productSaveError, setProductSaveError] = useState<string | null>(null);
   const [barcodeSettingsOpen, setBarcodeSettingsOpen] = useState(false);
   const [barcodePrintProduct, setBarcodePrintProduct] = useState<Product | null>(null);
 
   const saveProductWithMode = async (after: 'close' | 'new' | 'duplicate') => {
     if (savingProduct) return;
+    setProductSaveError(null);
     if (!form.name.trim()) {
-      pushToast('يرجى إدخال اسم الصنف أولاً', 'error');
+      const msg = 'يرجى إدخال اسم الصنف أولاً قبل الحفظ.';
+      setProductSaveError(msg);
+      pushToast(msg, 'error');
       return;
     }
     setSavingProduct(true);
     try {
       const ok = editing ? await updateProduct(editing.id, form) : await addProduct(form);
-      if (!ok) return;
+      if (!ok) {
+        setProductSaveError('تعذّر حفظ بيانات الصنف — لم يتم تأكيد الحفظ من قاعدة البيانات. راجع الصلاحيات أو البيانات وأعد المحاولة.');
+        return;
+      }
 
       if (after === 'close') {
         setShowModal(false);
@@ -349,6 +358,14 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
           imei: '',
         }));
       }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      const isPerm = /permission|insufficient|unauthorized/i.test(raw);
+      const msg = isPerm
+        ? 'فشل حفظ الصنف: صلاحية الحساب غير كافية لتعديل هذا الصنف في قاعدة البيانات (Missing or insufficient permissions).'
+        : `فشل حفظ الصنف: ${raw.slice(0, 180) || 'حدث خطأ غير متوقع، أعد المحاولة.'}`;
+      setProductSaveError(msg);
+      pushToast(msg, 'error');
     } finally {
       setSavingProduct(false);
     }
@@ -2513,6 +2530,21 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                   </div>
                 )}
               </div>
+
+              {/* Persistent Save Error Banner (never fail silently) */}
+              {productSaveError && (
+                <div className="mx-6 mb-3 px-4 py-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-start justify-between gap-3">
+                  <span>{productSaveError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setProductSaveError(null)}
+                    className="shrink-0 p-1 rounded-lg hover:bg-rose-500/20 text-rose-300"
+                    aria-label="إغلاق رسالة الخطأ"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
 
               {/* Clean Footer: Last Updated + ONLY 3 Buttons (إلغاء / حفظ / حفظ وجديد) */}
               <div className="px-5 sm:px-7 py-3.5 bg-[#0b172a] border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">

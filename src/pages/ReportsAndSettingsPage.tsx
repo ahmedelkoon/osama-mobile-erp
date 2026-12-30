@@ -47,6 +47,7 @@ import {
   DEFAULT_WALLETS_LIST,
   formatEGP,
   OSAMA_PROJECT_PRESET,
+  toLocalDateKey,
 } from '../utils/format';
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
 import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
@@ -161,7 +162,7 @@ export function ReportsAndSettingsPage({
     'daily' | 'pnl' | 'analysis' | 'purchases' | 'vat' | 'reorder' | 'shifts' | 'aging' | 'dead_stock' | 'audit'
   >('daily');
   const [dailySubTab, setDailySubTab] = useState<'summary' | 'sales' | 'returns' | 'purchases' | 'receipts' | 'disbursements'>('summary');
-  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportDate, setReportDate] = useState(() => toLocalDateKey(new Date()));
   const [settingsTab, setSettingsTab] = useState<
     'general' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
   >('general');
@@ -317,8 +318,10 @@ export function ReportsAndSettingsPage({
 
   // Daily Movement Z-Report (matches Sahl's Daily Movement Report with inner sub-tabs)
   const dailySummary = useMemo(() => {
-    const isSameDay = (iso: string) => iso && iso.slice(0, 10) === reportDate;
-    const daySales = sales.filter((s) => s.status === 'completed' && isSameDay(s.createdAt));
+    const isSameDay = (iso: string) => Boolean(iso) && toLocalDateKey(iso) === reportDate;
+    const daySales = sales.filter(
+      (s) => (s.status === 'completed' || s.status === 'partial_returned') && isSameDay(s.createdAt)
+    );
     const dayReturns = sales.filter((s) => s.status === 'returned' && isSameDay(s.createdAt));
     const dayTx = transactions.filter((t) => isSameDay(t.createdAt));
 
@@ -349,7 +352,7 @@ export function ReportsAndSettingsPage({
     );
     const walletReconciliation = walletNames.map((name) => {
       const priorTx = transactions.filter(
-        (t) => t.walletName === name && t.createdAt && t.createdAt.slice(0, 10) < reportDate
+        (t) => t.walletName === name && t.createdAt && toLocalDateKey(t.createdAt) < reportDate
       );
       const todayTxW = dayTx.filter((t) => t.walletName === name);
       const opening =
@@ -1793,6 +1796,10 @@ export function ReportsAndSettingsPage({
                     <div
                       onClick={() => setSelUserId('owner-admin')}
                       onDoubleClick={() => {
+                        if (!isOwner) {
+                          pushToast('عرض أو تعديل حساب المالك متاح فقط لمالك المؤسسة', 'error');
+                          return;
+                        }
                         setSelUserId('owner-admin');
                         setEditingUser(null);
                         setViewingAdminModal(true);
@@ -1874,8 +1881,12 @@ export function ReportsAndSettingsPage({
                     </button>
                     <button
                       type="button"
-                      disabled={!selUserId || (!isOwner && selUserId !== 'owner-admin')}
+                      disabled={!isOwner || !selUserId}
                       onClick={() => {
+                        if (!isOwner) {
+                          pushToast('تعديل حساب المالك أو المستخدمين متاح فقط لمالك المؤسسة', 'error');
+                          return;
+                        }
                         if (selUserId === 'owner-admin') {
                           setEditingUser(null);
                           setViewingAdminModal(true);
@@ -1899,6 +1910,13 @@ export function ReportsAndSettingsPage({
                       onClick={async () => {
                         const target = orderedAppUsers.find((u) => u.id === selUserId);
                         if (!target) return;
+                        if (
+                          !window.confirm(
+                            `تحذير: هل أنت متأكد من حذف حساب المستخدم «${target.displayName || target.username}» نهائياً؟`
+                          )
+                        ) {
+                          return;
+                        }
                         await deleteAppUser(target.id);
                         setSelUserId('owner-admin');
                       }}

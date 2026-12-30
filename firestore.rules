@@ -723,7 +723,9 @@ service cloud.firestore {
     match /appUsers/{userId} {
       allow get: if isSelf(userId) || isDocOwner();
       allow list: if isDocOwner();
-      allow delete: if isDocOwner();
+      allow delete: if isGoogleOwner()
+        && request.auth.uid == resource.data.ownerId
+        && userId != resource.data.ownerId;
       allow create: if isGoogleOwner()
         && request.resource.data.ownerId == request.auth.uid
         && request.resource.data.uid == userId
@@ -731,7 +733,9 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/settings/$(userId))
         && !exists(/databases/$(database)/documents/publicStoreInfo/$(userId))
         && isValidAppUser(request.resource.data);
-      allow update: if isDocOwner()
+      allow update: if isGoogleOwner()
+        && request.auth.uid == resource.data.ownerId
+        && userId != resource.data.ownerId
         && areImmutableFieldsUnchanged(['ownerId', 'uid', 'username', 'email', 'createdAt'])
         && isValidAppUser(request.resource.data);
     }

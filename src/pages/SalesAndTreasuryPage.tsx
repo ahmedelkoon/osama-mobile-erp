@@ -18,7 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { formatDateTimeAr, formatEGP } from '../utils/format';
+import { formatDateTimeAr, formatEGP, toLocalDateKey } from '../utils/format';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerField, ProductPickerModal } from '../components/ProductPickerModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
@@ -190,16 +190,16 @@ export function SalesAndTreasuryPage({
 
   const completedAndReturned = useMemo(() => {
     const now = new Date();
-    const todayIso = now.toISOString().slice(0, 10);
-    const yest = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
-    const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10);
+    const todayIso = toLocalDateKey(now);
+    const yest = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+    const weekAgo = toLocalDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7));
     const monthPrefix = todayIso.slice(0, 7);
     const q = saleSearch.trim().toLowerCase();
 
     return sales
-      .filter((s) => s.status === 'completed' || s.status === 'returned')
+      .filter((s) => s.status === 'completed' || s.status === 'partial_returned' || s.status === 'returned')
       .filter((s) => {
-        const d = (s.createdAt || '').slice(0, 10);
+        const d = toLocalDateKey(s.createdAt);
         if (effectivePeriod === 'today' && d !== todayIso) return false;
         if (effectivePeriod === 'yesterday' && d !== yest) return false;
         if (effectivePeriod === 'week' && d < weekAgo) return false;

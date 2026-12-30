@@ -215,6 +215,19 @@ export function isoToLocalDate(iso: string): string {
   return getLocalDateIso(d);
 }
 
+/** Converts any ISO timestamp or date string to local YYYY-MM-DD (avoids UTC vs Egypt midnight mismatch). */
+export function toLocalDateKey(input?: Date | string): string {
+  if (!input) return '';
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(d.getTime())) {
+    return typeof input === 'string' ? input.slice(0, 10) : '';
+  }
+  return getLocalDateIso(d);
+}
+
 export function addMonthsClamped(baseDate: Date | string, monthsToAdd: number): string {
   let y: number;
   let m: number;

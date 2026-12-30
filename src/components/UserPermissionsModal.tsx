@@ -234,6 +234,7 @@ export function UserPermissionsModal({
 }) {
   const {
     user,
+    isOwner,
     staff,
     settings,
     allActiveWallets,
@@ -390,7 +391,7 @@ export function UserPermissionsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingUser?.id, readOnlyAdmin, initialStaffId, initialDisplayName]);
 
-  if (!open) return null;
+  if (!open || !isOwner) return null;
 
   const isLocked = readOnlyAdmin;
 
