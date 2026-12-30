@@ -803,13 +803,20 @@ export function SalesAndTreasuryPage({
                     {s.status === 'completed' && (
                       <button
                         onClick={async () => {
+                          if (
+                            !window.confirm(
+                              `تأكيد مرتجع كامل للفاتورة ${s.invoiceNo}؟\nالعميل: ${s.customerName}\nالقيمة: ${formatEGP(s.total)}\nسيتم إرجاع الأصناف للمخزن وعكس الأثر المالي.`
+                            )
+                          ) {
+                            return;
+                          }
                           const retTx = await returnSale(s);
                           if (retTx) setPrintTx(retTx);
                         }}
-                        className="p-1.5 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20"
-                        title="مرتجع كامل وإصدار فاتورة مرتجع"
+                        className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/15 text-slate-600 dark:text-slate-300 hover:text-rose-500 border border-slate-200 dark:border-slate-700 text-[10px] font-bold inline-flex items-center gap-1"
+                        title="مرتجع كامل وإصدار فاتورة مرتجع (يتطلب تأكيد)"
                       >
-                        <RotateCcw className="w-4 h-4" />
+                        <RotateCcw className="w-3 h-3" /> مرتجع
                       </button>
                     )}
                   </div>
@@ -821,7 +828,8 @@ export function SalesAndTreasuryPage({
                         <div className="font-mono text-[11px] font-bold text-cyan-500">{s.invoiceNo}</div>
                         <div className="font-extrabold text-sm">{s.customerName}</div>
                         <div className="text-[11px] text-slate-500">
-                          {formatDateTimeAr(s.createdAt)} • {s.paymentMethod} ({s.walletName})
+                          {formatDateTimeAr(s.createdAt)} • {s.paymentMethod}
+                          {s.paidAmount > 0 ? ` (${s.walletName})` : ' (بدون خزينة)'}
                         </div>
                       </div>
                       <span
@@ -854,11 +862,18 @@ export function SalesAndTreasuryPage({
                         {s.status === 'completed' && (
                           <button
                             onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  `تأكيد مرتجع كامل للفاتورة ${s.invoiceNo}؟\nالعميل: ${s.customerName}\nالقيمة: ${formatEGP(s.total)}`
+                                )
+                              ) {
+                                return;
+                              }
                               const retTx = await returnSale(s);
                               if (retTx) setPrintTx(retTx);
                             }}
-                            className="p-2 rounded-xl bg-rose-500/10 text-rose-500"
-                            title="مرتجع كامل وإصدار فاتورة مرتجع"
+                            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-rose-500 border border-slate-200 dark:border-slate-700"
+                            title="مرتجع كامل وإصدار فاتورة مرتجع (يتطلب تأكيد)"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                           </button>
@@ -1097,8 +1112,17 @@ export function SalesAndTreasuryPage({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => returnSale(s)}
-                                className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 font-bold"
+                                onClick={() => {
+                                  if (
+                                    !window.confirm(
+                                      `تأكيد مرتجع كامل للفاتورة ${s.invoiceNo}؟\nالعميل: ${s.customerName}\nالقيمة: ${formatEGP(s.total)}`
+                                    )
+                                  ) {
+                                    return;
+                                  }
+                                  void returnSale(s);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/15 text-slate-600 dark:text-slate-300 hover:text-rose-500 border border-slate-200 dark:border-slate-700 font-bold"
                               >
                                 مرتجع كامل للفاتورة
                               </button>

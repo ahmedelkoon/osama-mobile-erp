@@ -99,6 +99,7 @@ service cloud.firestore {
       let shopCap = settingsDiscountCap(data.ownerId);
       let userCap = memberDoc().get('maxDiscountPercent', 0);
       let effectiveCap = userCap > 0 && userCap < shopCap ? userCap : shopCap;
+      let totalReduction = data.discount + data.tradeInCredit;
       return isWorkspaceOwner(data.ownerId)
         || memberDoc().role == 'manager'
         || (
@@ -106,12 +107,12 @@ service cloud.firestore {
           && (
             memberDoc().get('perms', {}).get('allowInvoiceDiscount', true) == true
               ? (data.subtotal == 0
-                  ? data.discount == 0
-                  : data.discount < data.subtotal
-                    && data.discount * 100 <= data.subtotal * (effectiveCap + 0.01))
+                  ? totalReduction == 0
+                  : totalReduction < data.subtotal
+                    && totalReduction * 100 <= data.subtotal * (effectiveCap + 0.01))
                 && (memberDoc().get('maxDiscountAmount', 0) == 0
-                  || data.discount <= memberDoc().get('maxDiscountAmount', 0))
-              : data.discount == 0
+                  || totalReduction <= memberDoc().get('maxDiscountAmount', 0))
+              : totalReduction == 0
           )
         );
     }
@@ -216,7 +217,7 @@ service cloud.firestore {
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
           'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total', 'costTotal',
-          'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'createdByName', 'createdAt'
+          'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'internalNote', 'customFields', 'createdByName', 'createdAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.invoiceNo, 64)
@@ -247,6 +248,7 @@ service cloud.firestore {
         && isNonEmptyString(data.walletName, 80)
         && data.status in ['completed', 'held', 'partial_returned', 'returned', 'quote']
         && isOptionalString(data.note, 500)
+        && (!('internalNote' in data) || isOptionalString(data.internalNote, 500))
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
         && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
         && isNonEmptyString(data.createdAt, 64);

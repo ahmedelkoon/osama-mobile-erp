@@ -1,5 +1,7 @@
 import type { ManagedListItem, RepairStatus, ShopSettings } from '../types';
 
+export const APP_VERSION = 'v2.46';
+
 export const WALLETS = [
   'خزينة المحل',
   'فودافون كاش',

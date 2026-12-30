@@ -179,6 +179,7 @@ export function PosPage({
   );
   const [paidOverride, setPaidOverride] = useState<string>('');
   const [note, setNote] = useState('');
+  const [internalNote, setInternalNote] = useState('');
   const [invoiceCustomFields, setInvoiceCustomFields] = useState<Record<string, string>>({});
   const [saleCalcOverrides, setSaleCalcOverrides] = useState<[string, string]>(['', '']);
   const [printedSale, setPrintedSale] = useState<Sale | null>(null);
@@ -777,6 +778,7 @@ export function PosPage({
     setTradeInDevice('');
     setPaidOverride('');
     setNote('');
+    setInternalNote('');
     setInvoiceCustomFields({});
     setSaleCalcOverrides(['', '']);
     setCartMoreOpen(false);
@@ -904,6 +906,7 @@ export function PosPage({
     setWalletName(sale.walletName || currentAppUser?.defaultWallet || activeWallets[0] || 'خزينة المحل');
     setPaidOverride(sale.status === 'completed' ? String(sale.paidAmount) : '');
     setNote(sale.note || '');
+    setInternalNote(sale.internalNote || '');
     setInvoiceCustomFields({ ...(sale.customFields || {}) });
     const c0 = sale.extraCharges?.[0];
     const c1 = sale.extraCharges?.[1];
@@ -1016,30 +1019,26 @@ export function PosPage({
       pushToast('صلاحية حسابك لا تسمح بإضافة خصم على الفاتورة!', 'error');
       return;
     }
-    if (
-      status === 'completed' &&
-      !isManagerOrOwner &&
-      subtotal > 0 &&
-      discountAmount >= subtotal
-    ) {
-      pushToast('لا يمكن أن يساوي الخصم إجمالي الفاتورة أو يتجاوزه دون مدير أو مالك!', 'error');
+    if (status === 'completed' && !isManagerOrOwner && subtotal > 0 && discountAmount + activeTradeIn >= subtotal) {
+      pushToast('لا يمكن تصفير الفاتورة بالخصم أو الاستبدال دون موافقة مدير أو مالك!', 'error');
       return;
     }
+    const totalReductionPct = subtotal > 0 ? ((discountAmount + activeTradeIn) / subtotal) * 100 : 0;
     if (
       status === 'completed' &&
       !isManagerOrOwner &&
-      effectiveDiscountPct > maxDiscountPct + 0.01
+      totalReductionPct > maxDiscountPct + 0.01
     ) {
       pushToast(
         maxDiscountPct > 0
-          ? `تجاوزت أعلى نسبة خصم مسموحة لحسابك (${maxDiscountPct}%)!`
-          : 'الخصم غير مسموح لحسابك حسب إعدادات المحل!',
+          ? `إجمالي الخصم والاستبدال (${totalReductionPct.toFixed(1)}%) يتجاوز الحد المسموح لحسابك (${maxDiscountPct}%)!`
+          : 'الخصم أو الاستبدال غير مسموح لحسابك حسب إعدادات المحل!',
         'error'
       );
       return;
     }
-    if (status === 'completed' && !isOwner && maxDiscountAmt > 0 && discountAmount > maxDiscountAmt) {
-      pushToast(`تجاوزت أعلى قيمة خصم مسموحة لحسابك (${formatEGP(maxDiscountAmt)})!`, 'error');
+    if (status === 'completed' && !isOwner && maxDiscountAmt > 0 && discountAmount + activeTradeIn > maxDiscountAmt) {
+      pushToast(`إجمالي الخصم والاستبدال يتجاوز أعلى قيمة مسموحة لحسابك (${formatEGP(maxDiscountAmt)})!`, 'error');
       return;
     }
     if (status === 'completed' && !canSellCredit && effectivePaid < total) {
@@ -1115,6 +1114,7 @@ export function PosPage({
         paymentMethod,
         walletName,
         note,
+        internalNote,
         customFields: invoiceCustomFields,
         status,
         ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
@@ -2199,8 +2199,14 @@ export function PosPage({
                 <input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="ملاحظة الفاتورة..."
+                  placeholder="ملاحظة الفاتورة (تظهر في الطباعة)..."
                   className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                />
+                <input
+                  value={internalNote}
+                  onChange={(e) => setInternalNote(e.target.value)}
+                  placeholder="ملاحظة داخلية (للمحل فقط — لا تُطبع للعميل)..."
+                  className="w-full h-9 px-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 placeholder:text-amber-600/70 dark:placeholder:text-amber-400/60"
                 />
                 <label className="flex items-center justify-between font-bold cursor-pointer">
                   <span>استبدال جهاز مستعمل (Trade-in)</span>

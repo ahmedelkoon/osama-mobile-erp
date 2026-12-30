@@ -41,6 +41,7 @@ import { useStore } from '../context/StoreContext';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
 import { EnterpriseReportsPanel } from '../components/EnterpriseReportsPanel';
 import {
+  APP_VERSION,
   DEFAULT_BRANCHES,
   DEFAULT_CUSTOM_FIELDS,
   DEFAULT_WALLETS_LIST,
@@ -1088,7 +1089,7 @@ export function ReportsAndSettingsPage({
               />
             </div>
             <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-black text-slate-500 dark:text-slate-300 font-mono">
-              v2.43
+              {APP_VERSION}
             </span>
           </div>
         </div>

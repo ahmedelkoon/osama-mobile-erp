@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { APP_VERSION } from '../utils/format';
 import type { NavSection, UiMode } from '../types';
 import type { SalesSubTab } from '../pages/SalesAndTreasuryPage';
 
@@ -779,7 +780,7 @@ export function Layout({
             </div>
             <div className="flex items-center gap-2">
               <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-black text-slate-600 dark:text-slate-300 font-mono">
-                v2.43
+                {APP_VERSION}
               </span>
               <span>•</span>
               <span>{displayName} ({roleSubtitle})</span>

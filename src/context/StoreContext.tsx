@@ -163,6 +163,7 @@ interface StoreContextValue {
     paymentMethod: string;
     walletName: string;
     note: string;
+    internalNote?: string;
     customFields?: Record<string, string>;
     status?: 'completed' | 'held' | 'quote';
     createdAt?: string;
@@ -185,6 +186,7 @@ interface StoreContextValue {
     paymentMethod: string;
     walletName: string;
     note: string;
+    internalNote?: string;
     customFields?: Record<string, string>;
     status?: 'completed' | 'held' | 'quote';
     createdAt?: string;
@@ -1190,9 +1192,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const completeSale: StoreContextValue['completeSale'] = async (payload) => {
     const u = await ensureUser();
     if (!u) return null;
+    if (!Array.isArray(payload.cart) || payload.cart.length === 0) {
+      pushToast('السلة فارغة — أضف صنفاً واحداً على الأقل قبل الحفظ!', 'error');
+      return null;
+    }
+    for (const item of payload.cart) {
+      const price = Number(item.unitPrice);
+      const qty = Number(item.qty);
+      if (!Number.isFinite(price) || price <= 0) {
+        pushToast(`سعر الصنف "${item.name || 'غير معروف'}" غير صالح (لا يقبل صفر أو قيمة سالبة)!`, 'error');
+        return null;
+      }
+      if (!Number.isFinite(qty) || qty <= 0) {
+        pushToast(`كمية الصنف "${item.name || 'غير معروف'}" غير صالحة (لا تقبل صفر أو قيمة سالبة)!`, 'error');
+        return null;
+      }
+      if (!item.isService && !Number.isInteger(qty)) {
+        pushToast(`كمية الصنف "${item.name || 'غير معروف'}" يجب أن تكون عدداً صحيحاً (بدون كسور)!`, 'error');
+        return null;
+      }
+    }
     const subtotal = payload.cart.reduce((s, i) => s + Math.max(0, Number(i.unitPrice) || 0) * Math.max(0, Number(i.qty) || 0), 0);
     const costTotal = payload.cart.reduce((s, i) => s + Math.max(0, Number(i.costPrice) || 0) * Math.max(0, Number(i.qty) || 0), 0);
-    const cleanDiscount = Math.min(subtotal, Math.max(0, Number(payload.discount) || 0));
+    const rawDiscount = Number(payload.discount) || 0;
+    if (rawDiscount < 0 || rawDiscount > subtotal) {
+      pushToast('قيمة الخصم لا يمكن أن تكون سالبة أو أكبر من إجمالي الفاتورة!', 'error');
+      return null;
+    }
+    const cleanDiscount = Math.min(subtotal, Math.max(0, rawDiscount));
     const taxAmount = Math.max(0, Number(payload.taxAmount) || 0);
     const deliveryFee = Math.max(0, Number(payload.deliveryFee) || 0);
     const cleanExtraCharges = Array.isArray(payload.extraCharges)
@@ -1215,12 +1242,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const shopCap = settings.maxCashierDiscountPercent ?? 15;
       const userCap = currentAppUser?.maxDiscountPercent ?? 0;
       const effectiveCap = userCap > 0 ? Math.min(userCap, shopCap) : shopCap;
-      if (subtotal > 0 && cleanDiscount >= subtotal) {
-        pushToast('لا يمكن أن يساوي الخصم إجمالي الفاتورة أو يتجاوزه دون مدير أو مالك!', 'error');
+      const totalReduction = cleanDiscount + tradeInCredit;
+      if (subtotal > 0 && totalReduction >= subtotal) {
+        pushToast('لا يمكن تصفير الفاتورة بالخصم أو الاستبدال دون موافقة مدير أو مالك!', 'error');
         return null;
       }
-      if (subtotal > 0 && cleanDiscount * 100 > subtotal * (effectiveCap + 0.01)) {
-        pushToast(`تجاوزت أعلى نسبة خصم مسموحة لحسابك (${effectiveCap}%)!`, 'error');
+      if (subtotal > 0 && totalReduction * 100 > subtotal * (effectiveCap + 0.01)) {
+        pushToast(`إجمالي الخصم والاستبدال يتجاوز الحد المسموح لحسابك (${effectiveCap}%)!`, 'error');
         return null;
       }
     }
@@ -1253,6 +1281,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               .map(([k, v]) => [k.trim(), String(v).trim().slice(0, 160)])
           )
         : undefined;
+    const cleanInternalNote = String(payload.internalNote || '').trim().slice(0, 490);
     const saleData: Omit<Sale, 'id'> = {
       ownerId: u.uid,
       invoiceNo,
@@ -1280,6 +1309,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       walletName: String(payload.walletName || activeWallets[0] || 'خزينة المحل').slice(0, 78),
       status,
       note: String(payload.note || '').trim().slice(0, 490),
+      ...(cleanInternalNote ? { internalNote: cleanInternalNote } : {}),
       ...(cleanCustomFields && Object.keys(cleanCustomFields).length > 0 ? { customFields: cleanCustomFields } : {}),
       createdByName: actorName,
       createdAt: ts,
@@ -1505,6 +1535,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       walletName: String(payload.walletName || activeWallets[0] || 'خزينة المحل').slice(0, 78),
       status: nextStatus,
       note: String(payload.note || '').trim().slice(0, 490),
+      internalNote: String(payload.internalNote || '').trim().slice(0, 490),
       customFields: cleanCustomFields,
     };
 
@@ -2777,8 +2808,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const u = await ensureUser();
     if (!u) return null;
+    if (!isOwner && currentAppUser?.role !== 'manager') {
+      pushToast('مرتجع البيع الحر بسعر يدوي متاح للمدير أو المالك فقط — اربط المرتجع بفاتورة بيع أصلية!', 'error');
+      return null;
+    }
     const prod = products.find((p) => p.id === productId);
-    if (!prod || qty <= 0) return null;
+    if (!prod || !Number.isFinite(qty) || qty <= 0) {
+      pushToast('الكمية غير صالحة للمرتجع', 'error');
+      return null;
+    }
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+      pushToast('سعر المرتجع غير صالح (لا يقبل صفر أو قيمة سالبة)', 'error');
+      return null;
+    }
     const isCredit = refundMode === 'credit';
     const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
     if (isCredit && !cust) {
@@ -3233,6 +3275,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         if (orig.reversesRefNo) {
           throw new Error('لا يمكن إلغاء قيد عكسي.');
+        }
+        if (['sale', 'purchase', 'sale_return', 'purchase_return', 'installment'].includes(orig.type)) {
+          throw new Error(
+            'لا يمكن إلغاء هذه الحركة من الخزينة وحدها لأنها مرتبطة بمخزون أو رصيد عميل/مورد أو حالة فاتورة. نفّذ المرتجع أو التعديل من شاشة الفواتير/الأقساط لعكس جميع الآثار معاً.'
+          );
         }
 
         const pairRef = pairLocal ? doc(db, 'transactions', pairLocal.id) : null;

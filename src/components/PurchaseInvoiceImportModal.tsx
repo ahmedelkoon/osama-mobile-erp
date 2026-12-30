@@ -204,8 +204,8 @@ export function PurchaseInvoiceImportModal({
     }
     const defaultSupName = customers.find((c) => c.id === defaultSupplierId)?.name || 'مورد نقدي';
     const existingNotes = transactions
-      .filter((t) => t.type === 'purchase')
-      .map((t) => `${t.note || ''} ${t.id || ''}`.toLowerCase());
+      .filter((t) => t.type === 'purchase' && !t.voided)
+      .map((t) => `${t.refNo || ''} ${t.originalRefNo || ''} ${t.note || ''} ${t.id || ''}`.toLowerCase());
 
     return Array.from(map.entries()).map(([invNo, rows]) => {
       const matchedRows = rows.filter((r) => Boolean(r.matchedProductId));
@@ -482,6 +482,11 @@ export function PurchaseInvoiceImportModal({
                       ))}
                     </tbody>
                   </table>
+                  {rawRows.length > 150 && (
+                    <div className="px-3 py-2 text-[11px] font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-t border-amber-200 dark:border-amber-800">
+                      المعاينة تعرض أول 150 سطراً من أصل {rawRows.length} سطراً (وجميع البنود المطابقة البالغ عددها {totalMatched} سيتم استيرادها بالكامل بدون بتر).
+                    </div>
+                  )}
                 </div>
               </div>
             </>

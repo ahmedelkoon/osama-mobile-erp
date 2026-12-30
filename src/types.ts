@@ -115,6 +115,7 @@ export interface Sale {
   walletName: string;
   status: 'completed' | 'held' | 'partial_returned' | 'returned' | 'quote';
   note: string;
+  internalNote?: string;
   customFields?: Record<string, string>;
   createdByName?: string;
   createdAt: string;
