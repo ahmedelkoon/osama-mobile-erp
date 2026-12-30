@@ -1626,26 +1626,51 @@ test('22. Live HTTP inbox RBAC allows Owner & Manager, blocks Cashier (403) and 
       200
     );
 
-    // Manager -> 200 on GET and PATCH, records actor in audit log
+    // Manager -> 200 on GET and metadata PATCH (status/assignedTo), records actor in audit log
     assert.equal(
       (await fetch(`${baseUrl}/api/whatsapp/inbox`, { headers: { Authorization: 'Bearer tok_mgr' } })).status,
       200
     );
+    const mgrConsentBlocked = await fetch(`${baseUrl}/api/whatsapp/conversations/201055512345`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_mgr' },
+      body: JSON.stringify({ optedIn: true, consentProof: 'محاولة مشرف' }),
+    });
+    assert.equal(mgrConsentBlocked.status, 403);
+    assert.equal((await mgrConsentBlocked.json()).code, 'OWNER_ONLY_CONSENT');
+
     const patchResp = await fetch(`${baseUrl}/api/whatsapp/conversations/201055512345`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_mgr' },
-      body: JSON.stringify({ status: 'handoff', assignedTo: 'سارة', optedIn: true }),
+      body: JSON.stringify({ status: 'handoff', assignedTo: 'سارة' }),
     });
     assert.equal(patchResp.status, 200);
     const patched = await patchResp.json();
     assert.equal(patched.conversation.status, 'handoff');
-    assert.equal(patched.conversation.optedIn, true);
+
+    // Owner cannot enable consent without proof (400), succeeds WITH consentProof (200)
+    const ownerNoProof = await fetch(`${baseUrl}/api/whatsapp/conversations/201055512345`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_owner' },
+      body: JSON.stringify({ optedIn: true }),
+    });
+    assert.equal(ownerNoProof.status, 400);
+    assert.equal((await ownerNoProof.json()).code, 'CONSENT_PROOF_REQUIRED');
+
+    const ownerWithProof = await fetch(`${baseUrl}/api/whatsapp/conversations/201055512345`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_owner' },
+      body: JSON.stringify({ optedIn: true, consentProof: 'طلب كتابي بالمحل' }),
+    });
+    assert.equal(ownerWithProof.status, 200);
+    assert.equal((await ownerWithProof.json()).conversation.optedIn, true);
 
     const auditResp = await fetch(`${baseUrl}/api/agent/audit`, {
       headers: { 'X-Owner-Admin-Key': ownerKey },
     });
     const auditText = await auditResp.text();
     assert.match(auditText, /أحمد المشرف/);
+    assert.match(auditText, /طلب كتابي بالمحل/);
     assert.equal(auditText.includes(ownerKey), false);
     assert.equal(auditText.includes('tok_mgr'), false);
   } finally {
@@ -1653,6 +1678,277 @@ test('22. Live HTTP inbox RBAC allows Owner & Manager, blocks Cashier (403) and 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('23. Async cloud store commit failure blocks executeWithApproval AND executeWithApprovalAsync (0 executions)', async () => {
+  let remoteDoc = null;
+  let ver = 0;
+  let failCommits = false;
+
+  const mockFetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'GET' && !url.includes(':commit')) {
+      if (!remoteDoc) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => remoteDoc };
+    }
+    if (method === 'POST' && url.includes(':commit')) {
+      if (failCommits) return { ok: false, status: 503, json: async () => ({ error: { message: 'unavailable' } }) };
+      const { writes } = JSON.parse(init.body);
+      const w = writes[0];
+      ver += 1;
+      const ut = `2026-12-30T16:00:${String(ver).padStart(2, '0')}.000Z`;
+      remoteDoc = { name: w.update.name, updateTime: ut, fields: w.update.fields };
+      return { ok: true, status: 200, json: async () => ({ writeResults: [{ updateTime: ut }] }) };
+    }
+    return { ok: false, status: 400, json: async () => ({}) };
+  };
+
+  const cloudStore = createFirestoreStore({
+    projectId: 'p',
+    databaseId: 'd',
+    tokenProvider: async () => 'tok',
+    fetchImpl: mockFetch,
+  });
+  await cloudStore.load();
+  const ag = createAgentService({ store: cloudStore });
+
+  const reg = await ag.registerAgentAsync({ name: 'وكيل سحابي', scopes: ['sales'] });
+  assert.equal(reg.ok, true);
+  const req = await ag.requestApprovalAsync(reg.apiKey, { actionType: 'update_price', contentToApprove: 'SKU-1:10->20' });
+  assert.equal(req.ok, true);
+  const dec = await ag.decideApprovalAsync(req.approval.id, { decision: 'approve', decidedBy: 'owner' });
+  assert.equal(dec.ok, true);
+
+  let runs = 0;
+  // Sync executeWithApproval MUST refuse async cloud store loudly
+  const syncAttempt = ag.executeWithApproval(
+    reg.apiKey,
+    req.approval.id,
+    () => {
+      runs += 1;
+      return { ok: true };
+    },
+    { actionType: 'update_price', content: 'SKU-1:10->20' }
+  );
+  assert.equal(syncAttempt.ok, false);
+  assert.equal(syncAttempt.code, 'ASYNC_STORE_REQUIRES_AWAIT');
+  assert.equal(runs, 0);
+
+  // Failing cloud commit MUST block executeWithApprovalAsync (executor NEVER runs!)
+  failCommits = true;
+  const failAttempt = await ag.executeWithApprovalAsync(
+    reg.apiKey,
+    req.approval.id,
+    () => {
+      runs += 1;
+      return { ok: true };
+    },
+    { actionType: 'update_price', content: 'SKU-1:10->20' }
+  );
+  assert.equal(failAttempt.ok, false);
+  assert.equal(runs, 0);
+
+  // Once cloud commits succeed again, save() clears lastSaveError and executeWithApprovalAsync runs ONCE
+  failCommits = false;
+  assert.equal((await cloudStore.save()).ok, true);
+  assert.equal(cloudStore.isDegraded(), false);
+  const okExec = await ag.executeWithApprovalAsync(
+    reg.apiKey,
+    req.approval.id,
+    () => {
+      runs += 1;
+      return { ok: true };
+    },
+    { actionType: 'update_price', content: 'SKU-1:10->20' }
+  );
+  assert.equal(okExec.ok, true);
+  assert.equal(runs, 1);
+
+  const replay = await ag.executeWithApprovalAsync(
+    reg.apiKey,
+    req.approval.id,
+    () => {
+      runs += 1;
+      return { ok: true };
+    },
+    { actionType: 'update_price', content: 'SKU-1:10->20' }
+  );
+  assert.equal(replay.ok, false);
+  assert.equal(replay.code, 'APPROVAL_REQUIRED');
+  assert.equal(runs, 1);
+});
+
+test('24. Async cloud mutations await commit and surface SAVE_FAILED; cloud store enforces 900KB size cap', async () => {
+  let failCommits = true;
+  let remoteDoc = null;
+  const mockFetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'GET' && !url.includes(':commit')) {
+      if (!remoteDoc) return { ok: false, status: 404, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => remoteDoc };
+    }
+    if (method === 'POST' && url.includes(':commit')) {
+      if (failCommits) return { ok: false, status: 503, json: async () => ({}) };
+      const { writes } = JSON.parse(init.body);
+      const w = writes[0];
+      const ut = '2026-12-30T16:10:00.000Z';
+      remoteDoc = { name: w.update.name, updateTime: ut, fields: w.update.fields };
+      return { ok: true, status: 200, json: async () => ({ writeResults: [{ updateTime: ut }] }) };
+    }
+    return { ok: false, status: 400, json: async () => ({}) };
+  };
+
+  const cloudStore = createFirestoreStore({
+    projectId: 'p',
+    databaseId: 'd',
+    tokenProvider: async () => 'tok',
+    fetchImpl: mockFetch,
+  });
+  await cloudStore.load();
+  const wa = createWhatsAppService({ store: cloudStore, dryRun: true });
+
+  // While cloud fails, approveTemplateAsync & updateConversationMetaAsync & ingestWebhookAsync MUST return ok:false!
+  assert.equal((await wa.approveTemplateAsync('owner_morning_report', 'owner')).ok, false);
+  assert.equal((await wa.updateConversationMetaAsync('201055512345', { assignedTo: 'علي' }, 'owner')).ok, false);
+  assert.equal(
+    (await wa.ingestWebhookAsync(makeInboundWebhook({ id: 'w1', from: '201055512345', text: 'مرحبا', timestampSec: 1735560000 }))).ok,
+    false
+  );
+
+  // Oversized cloud state (> 900KB) is explicitly refused with CLOUD_STATE_TOO_LARGE
+  failCommits = false;
+  await cloudStore.load();
+  for (let i = 0; i < 200; i += 1) {
+    cloudStore.getState().whatsapp.conversations[`20100000${String(i).padStart(4, '0')}`] = {
+      id: `c_${i}`,
+      phone: `20100000${String(i).padStart(4, '0')}`,
+      contactName: 'عميل',
+      status: 'open',
+      assignedTo: '',
+      linkedCustomerId: '',
+      optedIn: false,
+      optedOut: false,
+      needsReply: false,
+      urgent: false,
+      matchedUrgentKeywords: [],
+      messages: [
+        {
+          id: `m_${i}`,
+          direction: 'in',
+          type: 'text',
+          text: 'س'.repeat(2500),
+          status: 'received',
+          at: '2026-12-30T10:00:00Z',
+        },
+      ],
+    };
+  }
+  const bigSave = await cloudStore.save();
+  assert.equal(bigSave.ok, false);
+  assert.equal(bigSave.code, 'CLOUD_STATE_TOO_LARGE', `Got error: ${bigSave.error}`);
+  assert.equal(cloudStore.isDegraded(), true);
+});
+
+test('25. First scheduled-tick skips historical burst (SCHEDULER_NEEDS_SEED) until POST /api/reports/seed runs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-seed-gate-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const ownerKey = 'owner_seed_gate_key_123';
+  const port = 39300 + Math.floor(Math.random() * 200);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      WA_AGENT_STATE_FILE: stateFile,
+      OWNER_ADMIN_KEY: ownerKey,
+      WHATSAPP_DRY_RUN: 'true',
+      WHATSAPP_RECIPIENT_PHONE: '201080130059',
+      ALLOW_TEST_CLOCK: 'true',
+      ALLOW_TEST_DATASET: 'true',
+      WA_REPORT_CATCHUP_DAYS: '3',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    await waitForServer(baseUrl);
+    const first = await fetch(`${baseUrl}/api/reports/scheduled-tick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Owner-Admin-Key': ownerKey },
+      body: JSON.stringify({ nowIso: '2026-12-30T21:45:00Z' }),
+    });
+    assert.equal(first.status, 200);
+    const firstJson = await first.json();
+    assert.equal(firstJson.skipped, true);
+    assert.equal(firstJson.code, 'SCHEDULER_NEEDS_SEED');
+    assert.ok(firstJson.pendingCount >= 5);
+
+    const seed = await fetch(`${baseUrl}/api/reports/seed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Owner-Admin-Key': ownerKey },
+      body: JSON.stringify({ nowIso: '2026-12-30T21:45:00Z' }),
+    });
+    assert.equal(seed.status, 200);
+    assert.ok((await seed.json()).seededCount >= 5);
+
+    const afterSeed = await fetch(`${baseUrl}/api/reports/scheduled-tick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Owner-Admin-Key': ownerKey },
+      body: JSON.stringify({ nowIso: '2026-12-30T21:45:00Z' }),
+    });
+    assert.equal((await afterSeed.json()).skipped, true);
+  } finally {
+    child.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('26. Read-only ERP provider paginates past pageSize (2000) without silently truncating at 5000', async () => {
+  const queries = [];
+  const totalSales = 5200;
+  const fakeFetch = async (url, init = {}) => {
+    if (url.endsWith(':runQuery')) {
+      const body = JSON.parse(init.body);
+      const col = body.structuredQuery.from[0].collectionId;
+      queries.push({ col, startAt: body.structuredQuery.startAt || null });
+      if (col !== 'sales') return { ok: true, status: 200, json: async () => [] };
+      const limit = body.structuredQuery.limit;
+      const startIdx = body.structuredQuery.startAt
+        ? Number(body.structuredQuery.startAt.values[0].referenceValue.split('/').pop().slice(1)) + 1
+        : 0;
+      const endIdx = Math.min(totalSales, startIdx + limit);
+      const rows = [];
+      for (let i = startIdx; i < endIdx; i += 1) {
+        rows.push({
+          document: {
+            name: `projects/p/databases/d/documents/sales/s${i}`,
+            fields: {
+              invoiceNo: { stringValue: `INV-${i}` },
+              createdAt: { stringValue: '2026-12-30T10:00:00Z' },
+              status: { stringValue: 'completed' },
+              total: { integerValue: '1' },
+            },
+          },
+        });
+      }
+      return { ok: true, status: 200, json: async () => rows };
+    }
+    return { ok: true, status: 404, json: async () => ({}) };
+  };
+
+  const provider = createFirestoreErpDataProvider({
+    projectId: 'p',
+    databaseId: 'd',
+    ownerId: 'owner_1',
+    tokenProvider: async () => 'tok',
+    fetchImpl: fakeFetch,
+  });
+  const ds = await provider.fetchDataset();
+  assert.equal(ds.sales.length, 5200);
+  assert.equal(ds._meta.truncated, false);
+  assert.deepEqual(ds._meta.truncatedCollections, []);
+  assert.equal(queries.filter((q) => q.col === 'sales').length, 3);
+});
+
 
 
 

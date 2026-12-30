@@ -24,11 +24,14 @@ function loadFirebaseConfig() {
   }
 }
 
+export const MAX_CLOUD_STATE_BYTES = 900_000;
+
 /**
  * Multi-instance-safe Firestore persistent state store using Firestore REST transactions
  * and optimistic concurrency (`updateTime` preconditions).
  * - Implements the same interface as `createPersistentStore` PLUS async `runAtomic(mutator)`.
  * - Reuses `validateBackupSchema` and `stripSecretsDeep` so corrupt state is never saved.
+ * - Enforces explicit 900KB document size cap so writes never silently exceed Firestore 1MiB limit.
  * - Never leaks secrets or internal paths in `getPublicHealthReason()`.
  */
 export function createFirestoreStore(options = {}) {
@@ -78,19 +81,36 @@ export function createFirestoreStore(options = {}) {
     };
   };
 
+  let lastStateBytes = 0;
+
   const buildWritePayload = (candidate, updateTime) => {
     const clean = stripSecretsDeep(candidate);
+    if (clean?.whatsapp && Array.isArray(clean.whatsapp.sendTimestamps)) {
+      const cutoff = Date.now() - 5 * 60_000;
+      clean.whatsapp.sendTimestamps = clean.whatsapp.sendTimestamps.filter((t) => typeof t === 'number' && t >= cutoff);
+    }
     const valid = validateBackupSchema(clean);
     if (!valid.ok) {
       return { ok: false, error: valid.error };
     }
+    const serialized = JSON.stringify(clean);
+    const bytes = Buffer.byteLength(serialized, 'utf8');
+    if (bytes > MAX_CLOUD_STATE_BYTES) {
+      return {
+        ok: false,
+        code: 'CLOUD_STATE_TOO_LARGE',
+        error: `حجم الحالة السحابية (${bytes} بايت) تجاوز الحد الآمن (${MAX_CLOUD_STATE_BYTES} بايت) — يلزم أرشفة السجلات القديمة أو تقسيم التخزين.`,
+      };
+    }
+    lastStateBytes = bytes;
     const write = {
       update: {
         name: docPath,
         fields: {
           version: encodeFirestoreValue(1),
           updatedAt: encodeFirestoreValue(new Date().toISOString()),
-          stateJson: encodeFirestoreValue(JSON.stringify(clean)),
+          stateBytes: encodeFirestoreValue(bytes),
+          stateJson: encodeFirestoreValue(serialized),
         },
       },
     };
@@ -99,7 +119,7 @@ export function createFirestoreStore(options = {}) {
     } else {
       write.currentDocument = { exists: false };
     }
-    return { ok: true, write, clean };
+    return { ok: true, write, clean, bytes };
   };
 
   const readRemote = async (token, transactionId = '') => {
@@ -141,7 +161,7 @@ export function createFirestoreStore(options = {}) {
     const built = buildWritePayload(candidate, expectedUpdateTime);
     if (!built.ok) {
       lastSaveError = built.error;
-      return { ok: false, error: built.error };
+      return { ok: false, ...(built.code ? { code: built.code } : {}), error: built.error };
     }
     try {
       const token = await tokenProvider();
@@ -265,6 +285,11 @@ export function createFirestoreStore(options = {}) {
     hasLoadError: () => Boolean(loadError),
     getPublicHealthReason: () => (loadError ? 'state_corrupted' : lastSaveError ? 'save_failed' : null),
     isDegraded: () => Boolean(loadError || lastSaveError),
+    getSizeInfo: () => ({
+      bytes: lastStateBytes,
+      maxBytes: MAX_CLOUD_STATE_BYTES,
+      pct: Math.round((lastStateBytes / MAX_CLOUD_STATE_BYTES) * 1000) / 10,
+    }),
     load,
     save,
     runAtomic,

@@ -275,8 +275,17 @@ export function createWhatsAppService(options = {}) {
     sendTimestamps = Array.isArray(backing.sendTimestamps) ? [...backing.sendTimestamps] : [];
   };
 
+  const isAsyncStore = Boolean(store && typeof store.runAtomic === 'function');
+
   const flush = () => {
     if (!store) return { ok: true };
+    if (isAsyncStore) {
+      return {
+        ok: false,
+        code: 'ASYNC_STORE_REQUIRES_AWAIT',
+        error: 'المخزن السحابي غير متزامن — يجب انتظار الالتزام عبر runAtomic.',
+      };
+    }
     backing.seenMessageIds = Array.from(seenMessageIds);
     backing.conversations = conversations;
     backing.auditLog = auditLog;
@@ -286,10 +295,13 @@ export function createWhatsAppService(options = {}) {
     backing.ownerApprovedTemplates = ownerApprovedTemplates;
     backing.sendTimestamps = sendTimestamps;
     const res = store.save();
-    if (res && typeof res.then === 'function') {
-      // Async cloud store save; log rejection cleanly without crashing
-      res.catch((err) => console.error('[WA_STORE_SAVE_FAILED]', err instanceof Error ? err.message : 'unknown'));
-      return { ok: true, pending: res };
+    if (!res || typeof res.then === 'function') {
+      console.error('[WA_STORE_SAVE_FAILED]', 'Unexpected async store.save() inside sync flush()');
+      return {
+        ok: false,
+        code: 'ASYNC_STORE_REQUIRES_AWAIT',
+        error: 'المخزن السحابي غير متزامن — تعذر التأكد من الحفظ متزامناً.',
+      };
     }
     if (!res.ok) {
       console.error('[WA_STORE_SAVE_FAILED]', res.error);
@@ -684,9 +696,24 @@ export function createWhatsAppService(options = {}) {
         }
       }
 
+    const releaseReservationsAsync = async (reason = '') => {
+      releaseReportReservation();
+      if (isAsyncStore && reportDedupKey && !hadPriorReport) {
+        await store.runAtomic((working) => {
+          if (working.whatsapp?.sentReports?.[reportDedupKey]?.status === 'reserved') {
+            delete working.whatsapp.sentReports[reportDedupKey];
+          }
+          return { ok: true };
+        });
+        reload();
+      }
+      if (reservedApproval && approvalReleaser) {
+        await approvalReleaser(approvalId, reason);
+      }
+    };
+
       if (simulateFailure) {
-        releaseReportReservation();
-        if (reservedApproval && approvalReleaser) approvalReleaser(approvalId, 'simulated_send_failure');
+        await releaseReservationsAsync('simulated_send_failure');
         const failId = `wa_fail_${nowMs}`;
         if (isOwnerReport) {
           ownerFallbackReports.push({
@@ -698,7 +725,7 @@ export function createWhatsAppService(options = {}) {
           });
         }
         logAudit({ action: 'send_failed_fallback', phone, actor, detail: failId });
-        flush();
+        if (!isAsyncStore) flush();
         return { ok: false, code: 'SEND_FAILED', fallbackSaved: isOwnerReport, error: 'فشل الإرسال وحُفظت نسخة احتياطية' };
       }
 
@@ -706,10 +733,9 @@ export function createWhatsAppService(options = {}) {
       let remoteMessageId = '';
       if (!dryRun) {
         if (!phoneNumberId || !accessToken) {
-          releaseReportReservation();
-          if (reservedApproval && approvalReleaser) approvalReleaser(approvalId, 'missing_meta_config');
+          await releaseReservationsAsync('missing_meta_config');
           logAudit({ action: 'send_failed_missing_config', phone, actor, detail: 'missing meta creds' });
-          flush();
+          if (!isAsyncStore) flush();
           return {
             ok: false,
             code: 'META_NOT_CONFIGURED',
@@ -749,48 +775,66 @@ export function createWhatsAppService(options = {}) {
             body: JSON.stringify(metaBody),
           });
           const data = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            const errCode = resp.status === 401 ? 'TOKEN_EXPIRED' : resp.status === 429 ? 'META_RATE_LIMIT' : 'META_HTTP_ERROR';
-            const errMsg = redactSecrets(data?.error?.message || `HTTP ${resp.status}`, extraSecrets);
-            // Unambiguous HTTP rejection from Meta -> safe to release reservation for retry
-            if (resp.status >= 400 && resp.status < 500) {
-              releaseReportReservation();
-              if (reservedApproval && approvalReleaser) approvalReleaser(approvalId, errCode);
+          const persistFailureAsync = async (action, detail, fallbackReason) => {
+            if (isAsyncStore) {
+              await store.runAtomic((working) => {
+                const wa = working.whatsapp;
+                if (isOwnerReport && fallbackReason) {
+                  wa.ownerFallbackReports = wa.ownerFallbackReports || [];
+                  wa.ownerFallbackReports.push({
+                    id: `wa_fail_${nowMs}`,
+                    at: new Date(nowMs).toISOString(),
+                    templateKey: String(templateKey || '').slice(0, 128),
+                    params: safeFallbackParams,
+                    reason: clampText(fallbackReason, 500),
+                  });
+                }
+                wa.auditLog = wa.auditLog || [];
+                wa.auditLog.push({
+                  id: `wa_audit_${wa.auditLog.length + 1}`,
+                  at: new Date(nowMs).toISOString(),
+                  action,
+                  phone,
+                  actor: String(actor).slice(0, 120),
+                  detail: clampText(detail, 2000),
+                });
+                return { ok: true };
+              });
+              reload();
+              return;
             }
-            if (isOwnerReport) {
+            if (isOwnerReport && fallbackReason) {
               ownerFallbackReports.push({
                 id: `wa_fail_${nowMs}`,
                 at: new Date(nowMs).toISOString(),
                 templateKey: String(templateKey || '').slice(0, 128),
                 params: safeFallbackParams,
-                reason: clampText(`${errCode}: ${errMsg}`, 500),
+                reason: clampText(fallbackReason, 500),
               });
             }
-            logAudit({ action: 'send_failed_meta', phone, actor, detail: `${errCode}: ${errMsg}` });
+            logAudit({ action, phone, actor, detail });
             flush();
+          };
+          if (!resp.ok) {
+            const errCode = resp.status === 401 ? 'TOKEN_EXPIRED' : resp.status === 429 ? 'META_RATE_LIMIT' : 'META_HTTP_ERROR';
+            const errMsg = redactSecrets(data?.error?.message || `HTTP ${resp.status}`, extraSecrets);
+            // Unambiguous HTTP rejection from Meta -> safe to release reservation for retry (committed atomically on cloud store!)
+            if (resp.status >= 400 && resp.status < 500) {
+              await releaseReservationsAsync(errCode);
+            }
+            await persistFailureAsync('send_failed_meta', `${errCode}: ${errMsg}`, `${errCode}: ${errMsg}`);
             return { ok: false, code: errCode, status: resp.status, error: errMsg, fallbackSaved: isOwnerReport };
           }
           remoteMessageId = String(data?.messages?.[0]?.id || '').trim();
           if (!remoteMessageId) {
             // Ambiguous outcome (HTTP 200 without message ID) -> keep reservation locked (fail closed!)
-            logAudit({ action: 'send_failed_no_meta_id', phone, actor, detail: 'missing messages[0].id' });
-            flush();
+            await persistFailureAsync('send_failed_no_meta_id', 'missing messages[0].id', '');
             return { ok: false, code: 'NO_META_MESSAGE_ID', error: 'لم تُعد Meta معرف رسالة صالحاً (wamid)؛ لم تُعلّم الرسالة كمرسلة.' };
           }
         } catch (err) {
           // Ambiguous network error -> keep reservation locked so retries never duplicate-send
           const errMsg = redactSecrets(err instanceof Error ? err.message : 'network error', extraSecrets);
-          if (isOwnerReport) {
-            ownerFallbackReports.push({
-              id: `wa_fail_${nowMs}`,
-              at: new Date(nowMs).toISOString(),
-              templateKey: String(templateKey || '').slice(0, 128),
-              params: safeFallbackParams,
-              reason: clampText(`NETWORK_ERROR: ${errMsg}`, 500),
-            });
-          }
-          logAudit({ action: 'send_failed_network', phone, actor, detail: errMsg });
-          flush();
+          await persistFailureAsync('send_failed_network', errMsg, `NETWORK_ERROR: ${errMsg}`);
           return { ok: false, code: 'NETWORK_ERROR', error: errMsg, fallbackSaved: isOwnerReport };
         }
       }
@@ -952,18 +996,272 @@ export function createWhatsAppService(options = {}) {
     return { ok: true, templateKey };
   };
 
+  const applyConversationPatch = (conv, patch, actor, nowIso) => {
+    if (patch.assignedTo !== undefined) conv.assignedTo = clampText(patch.assignedTo, 200);
+    if (patch.linkedCustomerId !== undefined) conv.linkedCustomerId = clampText(patch.linkedCustomerId, 128);
+    if (patch.status !== undefined && ['open', 'pending', 'handoff', 'closed'].includes(String(patch.status))) {
+      conv.status = String(patch.status);
+    }
+    let consentDetail = '';
+    if (patch.optedIn !== undefined) {
+      conv.optedIn = Boolean(patch.optedIn);
+      conv.optedOut = !patch.optedIn;
+      conv.consentUpdatedAt = nowIso;
+      conv.consentActor = String(actor).slice(0, 120);
+      const proof = clampText(patch.consentProof || patch.consentNote || '', 300).trim();
+      consentDetail = proof ? ` | proof:${proof}` : '';
+      if (patch.overrideStop) consentDetail += ' | stop_override:true';
+    }
+    return `fields:${Object.keys(patch).join(',')}${consentDetail}`;
+  };
+
+  const approveTemplateAsync = async (templateKey, actor = 'owner') => {
+    if (!APPROVED_TEMPLATES[templateKey]) {
+      return { ok: false, error: 'القالب غير موجود ضمن القائمة المعتمدة' };
+    }
+    if (!isAsyncStore) return approveTemplate(templateKey, actor);
+    const approvedAt = new Date(nowFn()).toISOString();
+    const approval = { approved: true, approvedBy: String(actor).slice(0, 120), approvedAt };
+    const res = await store.runAtomic((working) => {
+      working.whatsapp.ownerApprovedTemplates[templateKey] = approval;
+      working.whatsapp.auditLog = working.whatsapp.auditLog || [];
+      working.whatsapp.auditLog.push({
+        id: `wa_audit_${working.whatsapp.auditLog.length + 1}`,
+        at: approvedAt,
+        action: 'template_approved',
+        actor: String(actor).slice(0, 120),
+        detail: String(templateKey).slice(0, 200),
+      });
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر حفظ اعتماد القالب سحابياً.' };
+    reload();
+    return { ok: true, templateKey, approval };
+  };
+
+  const revokeTemplateApprovalAsync = async (templateKey, actor = 'owner') => {
+    if (!isAsyncStore) return revokeTemplateApproval(templateKey, actor);
+    const at = new Date(nowFn()).toISOString();
+    const res = await store.runAtomic((working) => {
+      delete working.whatsapp.ownerApprovedTemplates[templateKey];
+      working.whatsapp.auditLog = working.whatsapp.auditLog || [];
+      working.whatsapp.auditLog.push({
+        id: `wa_audit_${working.whatsapp.auditLog.length + 1}`,
+        at,
+        action: 'template_approval_revoked',
+        actor: String(actor).slice(0, 120),
+        detail: String(templateKey).slice(0, 200),
+      });
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر إلغاء اعتماد القالب سحابياً.' };
+    reload();
+    return { ok: true, templateKey };
+  };
+
+  const updateConversationMetaAsync = async (phone, patch = {}, actor = 'staff') => {
+    const key = normalizePhoneDigits(phone).slice(0, 40);
+    if (!key) return { ok: false, status: 400, error: 'رقم الهاتف غير صالح' };
+    if (!isAsyncStore) {
+      const conv = getOrCreateConv(key);
+      const detail = applyConversationPatch(conv, patch, actor, new Date(nowFn()).toISOString());
+      logAudit({ action: 'conversation_updated', phone: conv.phone, actor, detail });
+      const saveRes = flush();
+      if (saveRes && saveRes.ok === false) {
+        return { ok: false, status: 503, code: 'SAVE_FAILED', error: saveRes.error || 'تعذر حفظ تحديث المحادثة.' };
+      }
+      return { ok: true, conversation: conv };
+    }
+    let updatedConv = null;
+    const nowIso = new Date(nowFn()).toISOString();
+    const res = await store.runAtomic((working) => {
+      const wa = working.whatsapp;
+      if (!wa.conversations[key]) {
+        wa.conversations[key] = {
+          id: `conv_${key}`,
+          phone: key,
+          contactName: key,
+          status: 'open',
+          assignedTo: '',
+          linkedCustomerId: '',
+          optedIn: false,
+          optedOut: false,
+          consentUpdatedAt: '',
+          consentActor: '',
+          lastInboundAt: '',
+          lastOutboundAt: '',
+          needsReply: false,
+          urgent: false,
+          matchedUrgentKeywords: [],
+          messages: [],
+        };
+      }
+      const conv = wa.conversations[key];
+      const detail = applyConversationPatch(conv, patch, actor, nowIso);
+      wa.auditLog = wa.auditLog || [];
+      wa.auditLog.push({
+        id: `wa_audit_${wa.auditLog.length + 1}`,
+        at: nowIso,
+        action: patch.overrideStop ? 'consent_stop_override' : 'conversation_updated',
+        phone: key,
+        actor: String(actor).slice(0, 120),
+        detail: clampText(detail, 2000),
+      });
+      updatedConv = { ...conv };
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر حفظ تحديث المحادثة سحابياً.' };
+    reload();
+    return { ok: true, conversation: updatedConv };
+  };
+
+  const ingestWebhookAsync = async (payload) => {
+    if (!isAsyncStore) {
+      return { ok: true, ...ingestWebhook(payload) };
+    }
+    const { messages, statuses } = normalizeWebhookPayload(payload);
+    const nowIso = new Date(nowFn()).toISOString();
+    let ingestedMessages = 0;
+    let duplicateMessages = 0;
+    let updatedStatuses = 0;
+    const res = await store.runAtomic((working) => {
+      const wa = working.whatsapp;
+      const seen = new Set(wa.seenMessageIds || []);
+      for (const msg of messages) {
+        if (seen.has(msg.id)) {
+          duplicateMessages += 1;
+          continue;
+        }
+        seen.add(msg.id);
+        ingestedMessages += 1;
+        const key = normalizePhoneDigits(msg.from).slice(0, 40);
+        if (!wa.conversations[key]) {
+          wa.conversations[key] = {
+            id: `conv_${key}`,
+            phone: key,
+            contactName: clampText(msg.contactName || key, 200),
+            status: 'open',
+            assignedTo: '',
+            linkedCustomerId: '',
+            optedIn: false,
+            optedOut: false,
+            consentUpdatedAt: '',
+            consentActor: '',
+            lastInboundAt: '',
+            lastOutboundAt: '',
+            needsReply: false,
+            urgent: false,
+            matchedUrgentKeywords: [],
+            messages: [],
+          };
+        }
+        const conv = wa.conversations[key];
+        const lowerText = msg.text.trim().toLowerCase();
+        if (['stop', 'إيقاف', 'ايقاف', 'الغاء الاشتراك', 'إلغاء الاشتراك'].includes(lowerText)) {
+          conv.optedIn = false;
+          conv.optedOut = true;
+          conv.consentUpdatedAt = nowIso;
+          conv.consentActor = 'customer_stop';
+        }
+        const matched = urgentKeywords.filter((kw) => lowerText.includes(kw));
+        if (matched.length > 0) {
+          conv.urgent = true;
+          conv.matchedUrgentKeywords = Array.from(new Set([...conv.matchedUrgentKeywords, ...matched]));
+        }
+        conv.lastInboundAt = msg.timestampIso;
+        conv.needsReply = true;
+        conv.status = conv.status === 'closed' ? 'open' : conv.status;
+        conv.messages.push({ id: msg.id, direction: 'in', type: msg.type, text: msg.text, status: 'received', at: msg.timestampIso });
+        wa.auditLog = wa.auditLog || [];
+        wa.auditLog.push({
+          id: `wa_audit_${wa.auditLog.length + 1}`,
+          at: nowIso,
+          action: 'webhook_inbound',
+          phone: key,
+          messageId: msg.id,
+          detail: matched.length > 0 ? `urgent keywords: ${matched.join(', ')}` : 'received',
+        });
+      }
+      for (const st of statuses) {
+        const conv = wa.conversations[normalizePhoneDigits(st.recipientId)];
+        if (!conv) continue;
+        const target = conv.messages.find((m) => m.id === st.messageId);
+        if (target && target.status !== st.status) {
+          target.status = st.status;
+          target.statusUpdatedAt = st.timestampIso;
+          if (st.errorTitle) target.errorTitle = st.errorTitle;
+          updatedStatuses += 1;
+        }
+      }
+      wa.seenMessageIds = Array.from(seen);
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر حفظ رسائل الويب هوك سحابياً.' };
+    reload();
+    return { ok: true, ingestedMessages, duplicateMessages, updatedStatuses };
+  };
+
+  /**
+   * Seeds prior scheduled report dedup keys (without sending) to prevent first-boot backfill bursts.
+   */
+  const seedSentReportsAsync = async (dedupKeys = [], actor = 'owner') => {
+    const cleanKeys = Array.from(new Set(dedupKeys.map((k) => String(k || '').trim()).filter((k) => k && k.length <= 128)));
+    const at = new Date(nowFn()).toISOString();
+    if (!isAsyncStore) {
+      let seededCount = 0;
+      for (const k of cleanKeys) {
+        if (!sentReports[k]) {
+          sentReports[k] = { at, messageId: 'seeded', dryRun: true, status: 'sent' };
+          seededCount += 1;
+        }
+      }
+      logAudit({ action: 'scheduler_seeded', actor, detail: `count:${seededCount}` });
+      const saveRes = flush();
+      if (saveRes && saveRes.ok === false) return { ok: false, status: 503, code: 'SAVE_FAILED', error: saveRes.error };
+      return { ok: true, seededCount };
+    }
+    let seededCount = 0;
+    const res = await store.runAtomic((working) => {
+      const wa = working.whatsapp;
+      wa.sentReports = wa.sentReports || {};
+      for (const k of cleanKeys) {
+        if (!wa.sentReports[k]) {
+          wa.sentReports[k] = { at, messageId: 'seeded', dryRun: true, status: 'sent' };
+          seededCount += 1;
+        }
+      }
+      wa.auditLog = wa.auditLog || [];
+      wa.auditLog.push({
+        id: `wa_audit_${wa.auditLog.length + 1}`,
+        at,
+        action: 'scheduler_seeded',
+        actor: String(actor).slice(0, 120),
+        detail: `count:${seededCount}`,
+      });
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر بذر مفاتيح الجدولة.' };
+    reload();
+    return { ok: true, seededCount };
+  };
+
   return {
     dryRun,
     APPROVED_TEMPLATES,
     reload,
     ingestWebhook,
+    ingestWebhookAsync,
     sendMessage,
     recordConsent,
     approveTemplate,
+    approveTemplateAsync,
     revokeTemplateApproval,
+    revokeTemplateApprovalAsync,
     getOwnerApprovedTemplates: () => ({ ...ownerApprovedTemplates }),
     shouldEmitAlert,
     hasSentReport: (dedupKey) => Boolean(sentReports[dedupKey]),
+    hasAnySentReport: () => Object.keys(sentReports).length > 0,
+    seedSentReportsAsync,
     evaluateLimitedAutomation,
     getUnansweredConversations,
     searchConversations,
@@ -972,18 +1270,11 @@ export function createWhatsAppService(options = {}) {
     getAuditLog: () => [...auditLog],
     updateConversationMeta: (phone, patch = {}, actor = 'staff') => {
       const conv = getOrCreateConv(phone);
-      if (patch.assignedTo !== undefined) conv.assignedTo = String(patch.assignedTo);
-      if (patch.linkedCustomerId !== undefined) conv.linkedCustomerId = String(patch.linkedCustomerId);
-      if (patch.status !== undefined) conv.status = String(patch.status);
-      if (patch.optedIn !== undefined) {
-        conv.optedIn = Boolean(patch.optedIn);
-        conv.optedOut = !patch.optedIn;
-        conv.consentUpdatedAt = new Date(nowFn()).toISOString();
-        conv.consentActor = String(actor);
-      }
-      logAudit({ action: 'conversation_updated', phone: conv.phone, actor, detail: Object.keys(patch).join(',') });
+      const detail = applyConversationPatch(conv, patch, actor, new Date(nowFn()).toISOString());
+      logAudit({ action: patch.overrideStop ? 'consent_stop_override' : 'conversation_updated', phone: conv.phone, actor, detail });
       flush();
       return conv;
     },
+    updateConversationMetaAsync,
   };
 }

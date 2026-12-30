@@ -177,38 +177,64 @@ export function createFirestoreErpDataProvider(options = {}) {
 
   const isConfigured = () => Boolean(projectId && databaseId && ownerId);
 
-  const queryByOwner = async (collectionId, maxDocs = 5000) => {
+  const queryByOwner = async (collectionId, pageSize = 2000, hardMaxDocs = 25_000) => {
     const token = await tokenProvider();
-    const resp = await fetchImpl(`${baseUrl}:runQuery`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'ownerId' },
-              op: 'EQUAL',
-              value: { stringValue: ownerId },
-            },
-          },
-          limit: maxDocs,
-        },
-      }),
-    });
-    if (!resp.ok) {
-      throw new Error(`Read-only Firestore query failed on ${collectionId} (HTTP ${resp.status})`);
-    }
-    const rows = await resp.json();
-    if (!Array.isArray(rows)) return [];
     const docs = [];
-    for (const row of rows) {
-      if (row && row.document) docs.push(decodeFirestoreDoc(row.document));
+    let lastDocName = '';
+    let truncated = false;
+
+    while (docs.length < hardMaxDocs) {
+      const remaining = hardMaxDocs - docs.length;
+      const limit = Math.min(pageSize, remaining);
+      const structuredQuery = {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'ownerId' },
+            op: 'EQUAL',
+            value: { stringValue: ownerId },
+          },
+        },
+        orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+        limit,
+      };
+      if (lastDocName) {
+        structuredQuery.startAt = {
+          values: [{ referenceValue: lastDocName }],
+          before: false,
+        };
+      }
+
+      const resp = await fetchImpl(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ structuredQuery }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Read-only Firestore query failed on ${collectionId} (HTTP ${resp.status})`);
+      }
+      const rows = await resp.json();
+      if (!Array.isArray(rows)) break;
+      const pageDocs = [];
+      for (const row of rows) {
+        if (row && row.document) {
+          pageDocs.push(row.document);
+          docs.push(decodeFirestoreDoc(row.document));
+        }
+      }
+      if (pageDocs.length < limit) break;
+      const nextCursor = pageDocs[pageDocs.length - 1]?.name || '';
+      if (!nextCursor || nextCursor === lastDocName) break;
+      lastDocName = nextCursor;
+      if (docs.length >= hardMaxDocs) {
+        truncated = true;
+        console.error(`[ERP_QUERY_TRUNCATED] collection=${collectionId} hardMaxDocs=${hardMaxDocs}`);
+      }
     }
-    return docs;
+    return { docs, truncated };
   };
 
   const getDocument = async (collectionId, docId) => {
@@ -229,13 +255,14 @@ export function createFirestoreErpDataProvider(options = {}) {
 
   /**
    * Fetches the full read-only ERP dataset for the configured workspace ownerId.
+   * Paginates past 5000 docs and reports any collection hitting the hard ceiling via `_meta.truncatedCollections`.
    * Never mutates any ERP document.
    */
   const fetchDataset = async () => {
     if (!isConfigured()) {
       throw new Error('ERP_DATA_PROVIDER_NOT_CONFIGURED');
     }
-    const [sales, transactions, customers, products, repairs, installments, settingsDoc] =
+    const [salesR, txR, custR, prodR, repR, instR, settingsDoc] =
       await Promise.all([
         queryByOwner('sales'),
         queryByOwner('transactions'),
@@ -246,14 +273,26 @@ export function createFirestoreErpDataProvider(options = {}) {
         getDocument('settings', ownerId),
       ]);
 
+    const truncatedCollections = [];
+    if (salesR.truncated) truncatedCollections.push('sales');
+    if (txR.truncated) truncatedCollections.push('transactions');
+    if (custR.truncated) truncatedCollections.push('customers');
+    if (prodR.truncated) truncatedCollections.push('products');
+    if (repR.truncated) truncatedCollections.push('repairs');
+    if (instR.truncated) truncatedCollections.push('installments');
+
     return {
-      sales,
-      transactions,
-      customers,
-      products,
-      repairs,
-      installments,
+      sales: salesR.docs,
+      transactions: txR.docs,
+      customers: custR.docs,
+      products: prodR.docs,
+      repairs: repR.docs,
+      installments: instR.docs,
       settings: settingsDoc || {},
+      _meta: {
+        truncatedCollections,
+        truncated: truncatedCollections.length > 0,
+      },
     };
   };
 

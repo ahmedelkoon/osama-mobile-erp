@@ -245,19 +245,51 @@ export function WhatsAppInboxPanel({
                   ))}
                 </select>
 
-                <button
-                  type="button"
-                  disabled={savingPhone === selected.phone}
-                  onClick={() => onUpdateConversation?.(selected.phone, { optedIn: !selected.optedIn })}
-                  className={`h-7 px-2 rounded-lg font-bold text-[10px] inline-flex items-center gap-1 border disabled:opacity-50 ${
-                    selected.optedIn
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
-                      : 'bg-slate-200/70 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'
-                  }`}
-                >
-                  {selected.optedIn ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
-                  {selected.optedIn ? 'موافق' : 'تفعيل الموافقة'}
-                </button>
+                {isOwner ? (
+                  <button
+                    type="button"
+                    disabled={savingPhone === selected.phone}
+                    onClick={() => {
+                      if (!selected.optedIn) {
+                        const proof = window.prompt(
+                          selected.optedOut
+                            ? 'هذا العميل أرسل إيقاف مسبقاً! أدخل إثبات موافقته الجديدة الصريحة:'
+                            : 'أدخل إثبات/مصدر موافقة العميل الصريحة (مثال: طلب في المحل / رسالة واتساب):'
+                        );
+                        if (!proof || !proof.trim()) return;
+                        onUpdateConversation?.(selected.phone, {
+                          optedIn: true,
+                          consentProof: proof.trim(),
+                          ...(selected.optedOut ? { overrideStop: true } : {}),
+                        } as Partial<InboxConversationItem>);
+                      } else {
+                        onUpdateConversation?.(selected.phone, { optedIn: false });
+                      }
+                    }}
+                    className={`h-7 px-2 rounded-lg font-bold text-[10px] inline-flex items-center gap-1 border disabled:opacity-50 ${
+                      selected.optedIn
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
+                        : 'bg-slate-200/70 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'
+                    }`}
+                    title="تعديل موافقة العميل (للمالك فقط مع إثبات)"
+                  >
+                    {selected.optedIn ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+                    {selected.optedIn ? 'موافق' : 'تفعيل الموافقة'}
+                  </button>
+                ) : (
+                  <span
+                    className={`h-7 px-2 rounded-lg font-bold text-[10px] inline-flex items-center gap-1 border ${
+                      selected.optedOut
+                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-500'
+                        : selected.optedIn
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                        : 'bg-slate-200/50 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'
+                    }`}
+                    title="تعديل موافقة العميل للمالك فقط"
+                  >
+                    {selected.optedOut ? 'موقوف (STOP)' : selected.optedIn ? 'موافقة موثّقة' : 'بانتظار موافقة المالك'}
+                  </span>
+                )}
               </div>
 
               <div className="flex-1 p-3 space-y-2 max-h-[320px] overflow-y-auto">

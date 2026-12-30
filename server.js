@@ -63,7 +63,7 @@ const whatsappService = createWhatsAppService({
   unansweredMinutesThreshold: Number(process.env.WA_UNANSWERED_MINUTES) || 30,
   approvalVerifier: (approvalId, ctx) => agentService.verifyApprovalRecord(approvalId, ctx),
   approvalConsumer: (approvalId, messageId) => agentService.consumeApprovalRecord(approvalId, messageId),
-  approvalReleaser: (approvalId, reason) => agentService.releaseApprovalReservation(approvalId, reason),
+  approvalReleaser: (approvalId, reason) => agentService.releaseApprovalReservationAsync(approvalId, reason),
 });
 
 // Fixed-length SHA-256 timing-safe compare so key length is NEVER leaked by early return
@@ -251,12 +251,14 @@ app.use((_req, res, next) => {
 
 app.get('/api/health', (_req, res) => {
   const degraded = persistentStore.isDegraded();
+  const sizeInfo = typeof persistentStore.getSizeInfo === 'function' ? persistentStore.getSizeInfo() : null;
   res.status(degraded ? 500 : 200).json({
     status: degraded ? 'degraded' : 'ok',
     service: 'osama-mobile-erp',
     storeBackend: useFirestoreStore ? 'firestore' : 'file',
     whatsappDryRun: whatsappService.dryRun,
     erpDataProviderConfigured: erpDataProvider.isConfigured(),
+    ...(sizeInfo ? { cloudStateSize: sizeInfo } : {}),
     ...(degraded ? { storeStatus: persistentStore.getPublicHealthReason() || 'state_corrupted' } : {}),
     timestamp: new Date().toISOString(),
   });
@@ -268,17 +270,23 @@ app.get('/api/whatsapp/webhook', (req, res) => {
   res.status(result.status).type('text/plain').send(result.body);
 });
 
-app.post('/api/whatsapp/webhook', requireHealthyStore, (req, res) => {
-  const appSecret = process.env.WHATSAPP_APP_SECRET || '';
-  if (!appSecret) {
-    return res.status(503).json({ error: 'WHATSAPP_APP_SECRET is not configured on server' });
+app.post('/api/whatsapp/webhook', requireHealthyStore, async (req, res) => {
+  try {
+    const appSecret = process.env.WHATSAPP_APP_SECRET || '';
+    if (!appSecret) {
+      return res.status(503).json({ error: 'WHATSAPP_APP_SECRET is not configured on server' });
+    }
+    const sig = req.get('X-Hub-Signature-256') || '';
+    if (!verifyWebhookSignature(req.rawBody || '', sig, appSecret)) {
+      return res.status(401).json({ error: 'Invalid webhook signature' });
+    }
+    const summary = await whatsappService.ingestWebhookAsync(req.body);
+    if (!summary.ok) return res.status(summary.status || 503).json(summary);
+    return res.json(summary);
+  } catch (err) {
+    console.error('[WA_WEBHOOK_ERROR]', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر حفظ رسالة الويب هوك حالياً.' });
   }
-  const sig = req.get('X-Hub-Signature-256') || '';
-  if (!verifyWebhookSignature(req.rawBody || '', sig, appSecret)) {
-    return res.status(401).json({ error: 'Invalid webhook signature' });
-  }
-  const summary = whatsappService.ingestWebhook(req.body);
-  return res.json({ ok: true, ...summary });
 });
 
 app.get('/api/whatsapp/templates', requireOwnerOrManagerAuth, (_req, res) => {
@@ -290,14 +298,15 @@ app.get('/api/whatsapp/templates', requireOwnerOrManagerAuth, (_req, res) => {
   });
 });
 
-app.post('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealthyStore, (req, res) => {
-  const result = whatsappService.approveTemplate(req.params.key, 'owner');
-  if (!result.ok) return res.status(400).json(result);
+app.post('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const result = await whatsappService.approveTemplateAsync(req.params.key, 'owner');
+  if (!result.ok) return res.status(result.status || 400).json(result);
   res.json(result);
 });
 
-app.delete('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealthyStore, (req, res) => {
-  const result = whatsappService.revokeTemplateApproval(req.params.key, 'owner');
+app.delete('/api/whatsapp/templates/:key/approve', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const result = await whatsappService.revokeTemplateApprovalAsync(req.params.key, 'owner');
+  if (!result.ok) return res.status(result.status || 503).json(result);
   res.json(result);
 });
 
@@ -312,9 +321,45 @@ app.get('/api/whatsapp/inbox', requireOwnerOrManagerAuth, requireHealthyStore, (
   });
 });
 
-app.patch('/api/whatsapp/conversations/:phone', requireOwnerOrManagerAuth, requireHealthyStore, (req, res) => {
-  const conv = whatsappService.updateConversationMeta(req.params.phone, req.body || {}, req.authActor || 'owner');
-  res.json({ ok: true, conversation: conv });
+app.patch('/api/whatsapp/conversations/:phone', requireOwnerOrManagerAuth, requireHealthyStore, async (req, res) => {
+  const body = req.body || {};
+  const touchesConsent = Object.prototype.hasOwnProperty.call(body, 'optedIn');
+  if (touchesConsent) {
+    if (req.authRole !== 'owner') {
+      return res.status(403).json({
+        ok: false,
+        code: 'OWNER_ONLY_CONSENT',
+        error: 'تعديل موافقة العميل مسموح لمالك الحساب فقط مع إثبات موثّق.',
+      });
+    }
+    if (body.optedIn === true) {
+      const proof = String(body.consentProof || body.consentNote || '').trim();
+      if (!proof) {
+        return res.status(400).json({
+          ok: false,
+          code: 'CONSENT_PROOF_REQUIRED',
+          error: 'يلزم إدخال إثبات/مصدر موافقة العميل (consentProof) قبل التفعيل.',
+        });
+      }
+      const existing = whatsappService
+        .getConversations()
+        .find((c) => c.phone === String(req.params.phone || '').replace(/\D+/g, ''));
+      if (existing?.consentActor === 'customer_stop' && body.overrideStop !== true) {
+        return res.status(409).json({
+          ok: false,
+          code: 'STOP_OVERRIDE_REQUIRED',
+          error: 'هذا العميل أرسل إيقاف (STOP) مسبقاً — يلزم تأكيد صريح (overrideStop: true) من المالك مع إثبات جديد.',
+        });
+      }
+    }
+  }
+  const result = await whatsappService.updateConversationMetaAsync(
+    req.params.phone,
+    body,
+    req.authActor || 'owner'
+  );
+  if (!result.ok) return res.status(result.status || 400).json(result);
+  res.json(result);
 });
 
 app.post('/api/whatsapp/send', requireOwnerKey, requireHealthyStore, async (req, res) => {
@@ -380,6 +425,24 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
       return res.json({ ok: true, skipped: true, reason: 'no report due', catchUpMaxDays });
     }
 
+    // Prevent accidental historical burst on very first boot before scheduler keys are seeded
+    if (
+      !whatsappService.hasAnySentReport() &&
+      catchUpMaxDays > 1 &&
+      dueList.length > 1 &&
+      req.body?.allowInitialBackfill !== true
+    ) {
+      return res.json({
+        ok: true,
+        skipped: true,
+        code: 'SCHEDULER_NEEDS_SEED',
+        error: 'أول تشغيل للجدولة: تم إيقاف إرسال التقارير التاريخية المتراكمة دفعة واحدة. استخدم POST /api/reports/seed لبذر المفاتيح السابقة أو مرّر allowInitialBackfill: true.',
+        catchUpMaxDays,
+        pendingCount: dueList.length,
+        pendingReports: dueList,
+      });
+    }
+
     const recipient = process.env.WHATSAPP_RECIPIENT_PHONE || '';
     if (!recipient) {
       return res.status(503).json({ ok: false, error: 'WHATSAPP_RECIPIENT_PHONE is not configured' });
@@ -396,6 +459,7 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
       });
     }
 
+    const dataMeta = resolved.dataset?._meta || { truncatedCollections: [], truncated: false };
     const results = [];
     for (const due of dueList) {
       const report = buildDailyReport(
@@ -425,6 +489,7 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
           ok: false,
           source: resolved.source,
           catchUpMaxDays,
+          dataMeta,
           due,
           summary,
           sendRes,
@@ -432,10 +497,52 @@ app.post('/api/reports/scheduled-tick', requireOwnerKey, requireHealthyStore, as
         });
       }
     }
-    return res.json({ ok: true, source: resolved.source, catchUpMaxDays, count: results.length, results });
+    return res.json({ ok: true, source: resolved.source, catchUpMaxDays, dataMeta, count: results.length, results });
   } catch (err) {
     console.error('[REPORT_TICK_ERROR]', err instanceof Error ? err.message : 'unknown');
     return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر تنفيذ فحص التقرير المجدول حالياً.' });
+  }
+});
+
+// Explicit owner endpoint to seed prior catch-up keys WITHOUT sending historical reports
+app.post('/api/reports/seed', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  try {
+    const schedule = {
+      morningTime: process.env.WA_MORNING_REPORT_TIME || '09:00',
+      eveningTime: process.env.WA_EVENING_REPORT_TIME || '23:30',
+    };
+    const catchUpMaxDays = Math.max(
+      1,
+      Math.min(14, Number(process.env.WA_REPORT_CATCHUP_DAYS) || DEFAULT_CATCHUP_MAX_DAYS)
+    );
+    const hasCallerClock =
+      req.body &&
+      Object.prototype.hasOwnProperty.call(req.body, 'nowIso') &&
+      req.body.nowIso !== undefined &&
+      req.body.nowIso !== null &&
+      req.body.nowIso !== '';
+    if (hasCallerClock && (isProdRuntime || process.env.ALLOW_TEST_CLOCK !== 'true')) {
+      return res.status(400).json({
+        ok: false,
+        code: 'CALLER_CLOCK_FORBIDDEN',
+        error: 'لا يُسمح بتمرير الوقت من المستدعي خارج وضع الاختبار الصريح (ALLOW_TEST_CLOCK=true).',
+      });
+    }
+    const nowDate = hasCallerClock ? new Date(String(req.body.nowIso)) : new Date();
+    if (Number.isNaN(nowDate.getTime())) {
+      return res.status(400).json({ ok: false, code: 'INVALID_CLOCK', error: 'صيغة الوقت (nowIso) غير صالحة.' });
+    }
+    const keys = Array.isArray(req.body?.dedupKeys)
+      ? req.body.dedupKeys
+      : getDueScheduledReports(nowDate, schedule, (k) => whatsappService.hasSentReport(k), { maxDays: catchUpMaxDays }).map(
+          (d) => d.dedupKey
+        );
+    const seeded = await whatsappService.seedSentReportsAsync(keys, req.authActor || 'owner');
+    if (!seeded.ok) return res.status(seeded.status || 503).json(seeded);
+    return res.json({ ...seeded, keys });
+  } catch (err) {
+    console.error('[REPORT_SEED_ERROR]', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر بذر مفاتيح الجدولة.' });
   }
 });
 
@@ -444,19 +551,20 @@ app.get('/api/agent/scopes', (_req, res) => {
   res.json({ ok: true, scopes: ALL_AGENT_SCOPES, defaultMode: 'read_only' });
 });
 
-app.post('/api/agent/keys', requireOwnerKey, requireHealthyStore, (req, res) => {
+app.post('/api/agent/keys', requireOwnerKey, requireHealthyStore, async (req, res) => {
   const { name, scopes, role } = req.body || {};
-  const created = agentService.registerAgent({ name, scopes, role });
-  res.status(201).json({ ok: true, ...created });
+  const created = await agentService.registerAgentAsync({ name, scopes, role });
+  if (!created.ok) return res.status(created.status || 503).json(created);
+  res.status(201).json(created);
 });
 
 app.get('/api/agent/keys', requireOwnerKey, requireHealthyStore, (_req, res) => {
   res.json({ ok: true, agents: agentService.getAgents() });
 });
 
-app.post('/api/agent/keys/:id/revoke', requireOwnerKey, requireHealthyStore, (req, res) => {
-  const result = agentService.revokeAgentKey(req.params.id, 'owner');
-  if (!result.ok) return res.status(404).json(result);
+app.post('/api/agent/keys/:id/revoke', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const result = await agentService.revokeAgentKeyAsync(req.params.id, 'owner');
+  if (!result.ok) return res.status(result.status || 404).json(result);
   res.json(result);
 });
 
@@ -484,7 +592,11 @@ app.post('/api/agent/reports/daily', requireHealthyStore, async (req, res) => {
       { dateKey, reportType }
     );
     if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
-    res.json({ ...result, dataSource: resolved.source });
+    res.json({
+      ...result,
+      dataSource: resolved.source,
+      dataMeta: resolved.dataset?._meta || { truncatedCollections: [], truncated: false },
+    });
   } catch (err) {
     console.error('[AGENT_REPORT_ERROR]', err instanceof Error ? err.message : 'unknown');
     return res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', error: 'تعذر قراءة التقرير اليومي حالياً.' });
@@ -495,15 +607,15 @@ app.get('/api/agent/approvals', requireOwnerKey, requireHealthyStore, (_req, res
   res.json({ ok: true, approvals: agentService.getApprovals() });
 });
 
-app.post('/api/agent/approvals', requireHealthyStore, (req, res) => {
+app.post('/api/agent/approvals', requireHealthyStore, async (req, res) => {
   const rawKey = req.get('X-Agent-Key') || '';
-  const result = agentService.requestApproval(rawKey, req.body || {});
+  const result = await agentService.requestApprovalAsync(rawKey, req.body || {});
   if (!result.ok) return res.status(result.status || 401).json({ error: result.error });
   return res.json(result);
 });
 
-app.post('/api/agent/approvals/:id/decide', requireOwnerKey, requireHealthyStore, (req, res) => {
-  const result = agentService.decideApproval(req.params.id, {
+app.post('/api/agent/approvals/:id/decide', requireOwnerKey, requireHealthyStore, async (req, res) => {
+  const result = await agentService.decideApprovalAsync(req.params.id, {
     decision: req.body?.decision,
     decidedBy: 'owner',
     note: req.body?.note || '',

@@ -550,12 +550,29 @@ export function createAgentService(options = {}) {
     rebuildKeyIndex();
   };
 
+  const isAsyncStore = Boolean(store && typeof store.runAtomic === 'function');
+
   const flush = () => {
     if (!store) return { ok: true };
+    if (isAsyncStore) {
+      return {
+        ok: false,
+        code: 'ASYNC_STORE_REQUIRES_AWAIT',
+        error: 'المخزن السحابي غير متزامن — يجب استخدام الدوال غير المتزامنة (runAtomic) وانتظار الالتزام.',
+      };
+    }
     backing.agents = agents;
     backing.approvals = approvals;
     backing.auditLog = auditLog;
     const res = store.save();
+    if (!res || typeof res.then === 'function') {
+      console.error('[AGENT_STORE_SAVE_FAILED]', 'Unexpected async store.save() inside sync flush()');
+      return {
+        ok: false,
+        code: 'ASYNC_STORE_REQUIRES_AWAIT',
+        error: 'المخزن السحابي غير متزامن — تعذر التأكد من الحفظ متزامناً.',
+      };
+    }
     if (!res.ok) {
       console.error('[AGENT_STORE_SAVE_FAILED]', res.error);
     }
@@ -866,6 +883,15 @@ export function createAgentService(options = {}) {
   };
 
   const executeWithApproval = (rawKey, approvalId, executor, ctx = null) => {
+    if (isAsyncStore) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'ASYNC_STORE_REQUIRES_AWAIT',
+        retryable: true,
+        error: 'المخزن السحابي يتطلب استدعاء executeWithApprovalAsync لانتظار الحفظ قبل التنفيذ.',
+      };
+    }
     if (store && typeof store.isDegraded === 'function' && store.isDegraded()) {
       return {
         ok: false,
@@ -931,7 +957,7 @@ export function createAgentService(options = {}) {
     record.consumedAt = new Date(nowFn()).toISOString();
     record.executionResult = 'reserved';
     const preSave = flush();
-    if (preSave && preSave.ok === false) {
+    if (!preSave || preSave.ok !== true) {
       record.status = prevSnapshot.status;
       record.consumedAt = prevSnapshot.consumedAt;
       record.executionResult = prevSnapshot.executionResult;
@@ -952,6 +978,100 @@ export function createAgentService(options = {}) {
   };
 
   /**
+   * Async write-ahead approval executor safe for both sync file stores and async Firestore cloud stores.
+   * GUARANTEES the executor is NEVER called unless consumption is durably committed first.
+   */
+  const executeWithApprovalAsync = async (rawKey, approvalId, executor, ctx = null) => {
+    if (!isAsyncStore) {
+      return executeWithApproval(rawKey, approvalId, executor, ctx);
+    }
+    if (store && typeof store.isDegraded === 'function' && store.isDegraded()) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'STORE_DEGRADED',
+        retryable: true,
+        error: 'تم إيقاف تنفيذ الموافقات مؤقتاً بسبب تدهور أو فشل حفظ الحالة — أعد المحاولة بعد التعافي.',
+      };
+    }
+    const auth = authenticate(rawKey);
+    if (!auth.ok) return auth;
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'APPROVAL_BINDING_MISMATCH',
+        error: 'مرفوض: سياق التحقق (ctx) إلزامي عند التنفيذ.',
+      };
+    }
+
+    let reservedRecord = null;
+    const reserveRes = await store.runAtomic((working) => {
+      const ag = working.agent;
+      const rec = approvalId ? ag.approvals?.[approvalId] : null;
+      if (!rec || rec.status !== 'approved' || !rec.decidedBy || rec.requestedByAgentId !== auth.agent.id || rec.consumedAt) {
+        return { abort: true, ok: false, status: 403, code: 'APPROVAL_REQUIRED', error: 'مرفوض: الموافقة غير صالحة أو مستهلكة مسبقاً.' };
+      }
+      if (!ALLOWED_ACTION_SET.has(rec.actionType)) {
+        return { abort: true, ok: false, status: 400, code: 'INVALID_ACTION_TYPE', error: 'نوع الإجراء غير مسموح به للتنفيذ.' };
+      }
+      if (typeof ctx.actionType !== 'string' || rec.actionType !== ctx.actionType) {
+        return { abort: true, ok: false, status: 403, code: 'APPROVAL_BINDING_MISMATCH', error: 'نوع الإجراء لا يطابق الموافقة.' };
+      }
+      if (SEND_ACTION_SET.has(rec.actionType)) {
+        const reqPhone = String(ctx.phone || '').replace(/\D+/g, '');
+        const reqTemplate = typeof ctx.templateKey === 'string' ? ctx.templateKey : '';
+        if (!rec.targetPhone || !reqPhone || rec.targetPhone !== reqPhone || rec.templateKey !== reqTemplate) {
+          return { abort: true, ok: false, status: 403, code: 'APPROVAL_BINDING_MISMATCH', error: 'تفاصيل الإرسال لا تطابق الموافقة.' };
+        }
+      }
+      let expectedCanonical = null;
+      if (ctx.canonicalContent !== undefined) expectedCanonical = String(ctx.canonicalContent);
+      else if (ctx.isTemplate) expectedCanonical = canonicalizeApprovalContent({ isTemplate: true, templateParams: ctx.templateParams || [] });
+      else if (ctx.content !== undefined) expectedCanonical = canonicalizeApprovalContent({ isTemplate: false, text: String(ctx.content) });
+      if (!expectedCanonical || rec.contentHash !== hashKey(expectedCanonical)) {
+        return { abort: true, ok: false, status: 403, code: 'APPROVAL_BINDING_MISMATCH', error: 'المحتوى لا يطابق بصمة الموافقة.' };
+      }
+      rec.status = 'executed';
+      rec.consumedAt = new Date(nowFn()).toISOString();
+      rec.executionResult = 'reserved';
+      reservedRecord = { ...rec };
+      return { ok: true };
+    });
+
+    if (!reserveRes || reserveRes.ok !== true) {
+      return {
+        ok: false,
+        status: reserveRes?.status || 503,
+        code: reserveRes?.code || 'SAVE_FAILED',
+        retryable: reserveRes?.code !== 'APPROVAL_REQUIRED' && reserveRes?.code !== 'APPROVAL_BINDING_MISMATCH' && reserveRes?.code !== 'INVALID_ACTION_TYPE',
+        error: reserveRes?.error || 'فشل حفظ استهلاك الموافقة سحابياً — لم يُنفذ الإجراء.',
+      };
+    }
+    reload();
+
+    const execOut = typeof executor === 'function' ? await executor(reservedRecord) : { ok: true };
+    const resultStr = (execOut?.ok === false ? String(execOut.error || 'failed') : 'ok').slice(0, 500);
+    await store.runAtomic((working) => {
+      const ag = working.agent;
+      if (ag.approvals?.[approvalId]) {
+        ag.approvals[approvalId].executionResult = resultStr;
+      }
+      ag.auditLog = ag.auditLog || [];
+      ag.auditLog.push({
+        id: `ag_audit_${ag.auditLog.length + 1}`,
+        at: new Date(nowFn()).toISOString(),
+        agentId: auth.agent.id,
+        action: 'write_executed_approved',
+        detail: String(approvalId).slice(0, 2000),
+      });
+      return { ok: true };
+    });
+    reload();
+    return { ok: true, result: execOut };
+  };
+
+  /**
    * Releases an approval reservation ONLY when an external dispatch was unambiguously rejected (e.g. 401/429).
    */
   const releaseApprovalReservation = (approvalId, reason = '') => {
@@ -969,18 +1089,172 @@ export function createAgentService(options = {}) {
     return true;
   };
 
+  const releaseApprovalReservationAsync = async (approvalId, reason = '') => {
+    if (!isAsyncStore) return releaseApprovalReservation(approvalId, reason);
+    const res = await store.runAtomic((working) => {
+      const ag = working.agent;
+      const rec = approvalId ? ag.approvals?.[approvalId] : null;
+      if (!rec || !rec.consumedAt || rec.consumedMessageId) return { abort: true, ok: false };
+      rec.status = 'approved';
+      rec.consumedAt = '';
+      rec.executionResult = String(reason || '').slice(0, 500);
+      ag.auditLog = ag.auditLog || [];
+      ag.auditLog.push({
+        id: `ag_audit_${ag.auditLog.length + 1}`,
+        at: new Date(nowFn()).toISOString(),
+        agentId: rec.requestedByAgentId,
+        action: 'approval_reservation_released',
+        detail: `${approvalId}:${String(reason || 'rejected').slice(0, 120)}`,
+      });
+      return { ok: true };
+    });
+    if (res?.ok) reload();
+    return Boolean(res?.ok);
+  };
+
+  const registerAgentAsync = async (params) => {
+    if (!isAsyncStore) {
+      const created = registerAgent(params);
+      return { ok: true, ...created };
+    }
+    const cleanId = params.id || `agent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const rawKey = `oma_${crypto.randomBytes(24).toString('base64url')}`;
+    const keyHash = hashKey(rawKey);
+    knownRawSecrets.add(rawKey);
+    const agent = {
+      id: cleanId,
+      name: String(params.name || cleanId).slice(0, 200),
+      role: params.role === 'read_only' ? 'read_only' : 'propose_only',
+      scopes: (Array.isArray(params.scopes) ? params.scopes : ['sales', 'inventory']).filter((s) => ALL_AGENT_SCOPES.includes(s)),
+      keyHash,
+      active: true,
+      createdAt: new Date(nowFn()).toISOString(),
+      revokedAt: '',
+    };
+    const commitRes = await store.runAtomic((working) => {
+      working.agent.agents[cleanId] = agent;
+      working.agent.auditLog = working.agent.auditLog || [];
+      working.agent.auditLog.push({
+        id: `ag_audit_${working.agent.auditLog.length + 1}`,
+        at: agent.createdAt,
+        agentId: cleanId,
+        action: 'agent_registered',
+        detail: `scopes:${agent.scopes.join(',')}`,
+      });
+      return { ok: true };
+    });
+    if (!commitRes?.ok) return { ok: false, status: 503, code: commitRes?.code || 'SAVE_FAILED', error: commitRes?.error || 'تعذر حفظ الوكيل سحابياً.' };
+    reload();
+    return {
+      ok: true,
+      agent: { id: agent.id, name: agent.name, role: agent.role, scopes: agent.scopes, active: agent.active },
+      apiKey: rawKey,
+    };
+  };
+
+  const revokeAgentKeyAsync = async (agentId, actor = 'owner') => {
+    if (!isAsyncStore) return revokeAgentKey(agentId, actor);
+    const revokedAt = new Date(nowFn()).toISOString();
+    const res = await store.runAtomic((working) => {
+      const a = working.agent.agents?.[agentId];
+      if (!a) return { abort: true, ok: false, status: 404, error: 'الوكيل غير موجود' };
+      a.active = false;
+      a.revokedAt = revokedAt;
+      working.agent.auditLog = working.agent.auditLog || [];
+      working.agent.auditLog.push({
+        id: `ag_audit_${working.agent.auditLog.length + 1}`,
+        at: revokedAt,
+        agentId,
+        actor: String(actor).slice(0, 120),
+        action: 'key_revoked',
+        detail: 'immediate revocation',
+      });
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: res?.status || 503, error: res?.error || 'تعذر إيقاف الوكيل سحابياً.' };
+    reload();
+    return { ok: true, agentId, revokedAt };
+  };
+
+  const requestApprovalAsync = async (rawKey, payload = {}) => {
+    if (!isAsyncStore) return requestApproval(rawKey, payload);
+    const auth = authenticate(rawKey);
+    if (!auth.ok) return auth;
+    // Reuse validation logic via temporary record build on a shallow snapshot
+    const temp = requestApproval(rawKey, payload);
+    if (!temp.ok) return temp;
+    const rec = temp.approval;
+    const commitRes = await store.runAtomic((working) => {
+      working.agent.approvals[rec.id] = rec;
+      working.agent.auditLog = working.agent.auditLog || [];
+      working.agent.auditLog.push({
+        id: `ag_audit_${working.agent.auditLog.length + 1}`,
+        at: rec.requestedAt,
+        agentId: auth.agent.id,
+        action: 'approval_requested',
+        detail: `${rec.id}:${rec.actionType}`,
+      });
+      return { ok: true };
+    });
+    if (!commitRes?.ok) return { ok: false, status: 503, code: commitRes?.code || 'SAVE_FAILED', error: commitRes?.error || 'تعذر حفظ طلب الموافقة سحابياً.' };
+    reload();
+    return { ok: true, approval: rec };
+  };
+
+  const decideApprovalAsync = async (approvalId, { decision, decidedBy = 'owner', note = '' }) => {
+    if (!isAsyncStore) return decideApproval(approvalId, { decision, decidedBy, note });
+    if (decision !== 'approve' && decision !== 'reject') {
+      return { ok: false, status: 400, code: 'INVALID_DECISION', error: 'قرار غير صالح' };
+    }
+    let updated = null;
+    const res = await store.runAtomic((working) => {
+      const rec = working.agent.approvals?.[approvalId];
+      if (!rec) return { abort: true, ok: false, status: 404, error: 'طلب الموافقة غير موجود' };
+      if (!ALLOWED_ACTION_SET.has(rec.actionType)) {
+        return { abort: true, ok: false, status: 400, code: 'INVALID_ACTION_TYPE', error: 'نوع إجراء الموافقة غير مسموح به' };
+      }
+      if (rec.status !== 'pending') {
+        return { abort: true, ok: false, status: 409, error: 'تم البت في هذا الطلب مسبقاً' };
+      }
+      rec.decidedBy = String(decidedBy).slice(0, 120);
+      rec.decidedAt = new Date(nowFn()).toISOString();
+      rec.decisionNote = String(note || '').slice(0, 1000);
+      rec.status = decision === 'approve' ? 'approved' : 'rejected';
+      working.agent.auditLog = working.agent.auditLog || [];
+      working.agent.auditLog.push({
+        id: `ag_audit_${working.agent.auditLog.length + 1}`,
+        at: rec.decidedAt,
+        agentId: rec.requestedByAgentId,
+        action: decision === 'approve' ? 'approval_approved' : 'approval_rejected',
+        actor: rec.decidedBy,
+        detail: `${approvalId}:${rec.status}`,
+      });
+      updated = { ...rec };
+      return { ok: true };
+    });
+    if (!res?.ok) return { ok: false, status: res?.status || 503, code: res?.code || 'SAVE_FAILED', error: res?.error || 'تعذر حفظ القرار سحابياً.' };
+    reload();
+    return { ok: true, approval: updated };
+  };
+
   return {
     reload,
     registerAgent,
+    registerAgentAsync,
     revokeAgentKey,
+    revokeAgentKeyAsync,
     authenticate,
     readDailyReport,
     requestApproval,
+    requestApprovalAsync,
     decideApproval,
+    decideApprovalAsync,
     verifyApprovalRecord,
     consumeApprovalRecord,
     releaseApprovalReservation,
+    releaseApprovalReservationAsync,
     executeWithApproval,
+    executeWithApprovalAsync,
     getAgents: () =>
       Object.values(agents).map((a) => ({
         id: a.id,
