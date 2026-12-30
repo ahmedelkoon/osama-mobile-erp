@@ -28,7 +28,7 @@ import type { AppUser, AppUserRole, Customer, NavSection, StaffMember } from '..
 
 const TAB_LABELS: { id: NavSection; label: string }[] = [
   { id: 'dashboard', label: 'الرئيسية' },
-  { id: 'pos', label: 'نقطة البيع' },
+  { id: 'pos', label: 'بيع' },
   { id: 'repairs', label: 'الصيانة' },
   { id: 'installments', label: 'الأقساط' },
   { id: 'inventory', label: 'المخازن' },

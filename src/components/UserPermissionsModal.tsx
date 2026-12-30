@@ -839,7 +839,7 @@ export function UserPermissionsModal({
 
           const navLabels: Record<string, string> = {
             dashboard: 'الرئيسية',
-            pos: 'نقطة البيع',
+            pos: 'بيع',
             sale_return: 'مرتجع البيع',
             purchase: 'المشتريات',
             purchase_return: 'مرتجع الشراء',

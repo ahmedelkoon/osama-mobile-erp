@@ -104,7 +104,7 @@ function AppShell() {
         const parsed = JSON.parse(rawDraft);
         if (parsed && Array.isArray(parsed.cart) && parsed.cart.length > 0) {
           const ok = window.confirm(
-            'توجد فاتورة مفتوحة غير محفوظة في نقطة البيع. سيتم الاحتفاظ بمسودتها محلياً، هل تريد تبديل المستخدم الآن؟'
+            'توجد فاتورة مفتوحة غير محفوظة في شاشة البيع. سيتم الاحتفاظ بمسودتها محلياً، هل تريد تبديل المستخدم الآن؟'
           );
           if (!ok) return;
         }

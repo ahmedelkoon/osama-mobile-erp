@@ -2211,7 +2211,7 @@ export function ReportsAndSettingsPage({
                 <Tag className="w-4 h-4" /> قوائم أسعار البيع وتذكّر أسعار العملاء
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                تظهر هذه التسميات مباشرةً في بطاقة الصنف، جدول المخزن، وشاشة نقطة البيع (POS).
+                تظهر هذه التسميات مباشرةً في بطاقة الصنف، جدول المخزن، وشاشة البيع.
               </p>
             </div>
 
@@ -2354,7 +2354,7 @@ export function ReportsAndSettingsPage({
           {/* سلوك نقطة البيع (POS) */}
           <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
             <h3 className="font-black text-sm text-emerald-600 dark:text-emerald-400 pb-2 border-b border-slate-200 dark:border-slate-800">
-              سلوك شاشة نقطة البيع (POS)
+              سلوك شاشة البيع
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">

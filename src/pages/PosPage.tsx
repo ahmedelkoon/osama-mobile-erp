@@ -5305,7 +5305,7 @@ export function PosPage({
           setPosPickerOpen(false);
           stageOrAddProduct(p);
         }}
-        title="البحث عن الأصناف بالأعمدة والفلترة — نقطة البيع (POS)"
+        title="البحث عن الأصناف بالأعمدة والفلترة — بيع"
         multiAdd={false}
         onlyInStock={hideOutOfStock}
         allowServices={true}

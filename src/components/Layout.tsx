@@ -60,7 +60,7 @@ const NAV_ITEMS: {
   accent: string;
 }[] = [
   { id: 'dashboard', label: 'الرئيسية', shortLabel: 'الرئيسية', classicLabel: 'الرئيسية', icon: LayoutDashboard, accent: 'text-blue-600 bg-blue-500/15' },
-  { id: 'pos', label: 'نقطة البيع (POS)', shortLabel: 'نقطة البيع', classicLabel: 'بيع (POS)', icon: ShoppingCart, accent: 'text-emerald-600 bg-emerald-500/15' },
+  { id: 'pos', label: 'بيع', shortLabel: 'بيع', classicLabel: 'بيع', icon: ShoppingCart, accent: 'text-emerald-600 bg-emerald-500/15' },
   { id: 'sale_return', label: 'مرتجع البيع', shortLabel: 'مرتجع بيع', classicLabel: 'مرتجع بيع', icon: Receipt, accent: 'text-rose-600 bg-rose-500/15' },
   { id: 'purchase', label: 'فاتورة الشراء', shortLabel: 'شراء', classicLabel: 'شراء', icon: Package, accent: 'text-teal-600 bg-teal-500/15' },
   { id: 'purchase_return', label: 'مرتجع الشراء', shortLabel: 'مرتجع شراء', classicLabel: 'مرتجع شراء', icon: Receipt, accent: 'text-orange-600 bg-orange-500/15' },
@@ -142,7 +142,7 @@ export function Layout({
           const parsed = JSON.parse(raw) as { cart?: unknown[]; note?: string };
           if (Array.isArray(parsed.cart) && parsed.cart.length > 0) {
             pushToast(
-              'لا يمكن تسجيل الخروج وهناك فاتورة مفتوحة غير محفوظة في نقطة البيع! احفظ الفاتورة أو احذفها أولاً.',
+              'لا يمكن تسجيل الخروج وهناك فاتورة مفتوحة غير محفوظة في شاشة البيع! احفظ الفاتورة أو احذفها أولاً.',
               'warning'
             );
             return;

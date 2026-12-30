@@ -191,7 +191,7 @@ export function DashboardPage({
     tab: NavSection;
     onClick: () => void;
   }[] = [
-    { key: 'pos', title: 'نقطة البيع (POS)', subtitle: 'فاتورة بيع سريعة', icon: ShoppingCart, gradient: 'from-emerald-600 to-emerald-500 shadow-emerald-500/25', tab: 'pos', onClick: () => onNavigate('pos') },
+    { key: 'pos', title: 'بيع', subtitle: 'فاتورة بيع سريعة', icon: ShoppingCart, gradient: 'from-emerald-600 to-emerald-500 shadow-emerald-500/25', tab: 'pos', onClick: () => onNavigate('pos') },
     { key: 'sale_return', title: 'مرتجع البيع', subtitle: 'استرجاع من عميل', icon: RotateCcw, gradient: 'from-rose-600 to-pink-500 shadow-rose-500/25', tab: 'sale_return', onClick: () => onNavigate('sale_return') },
     { key: 'purchase', title: 'فاتورة الشراء', subtitle: 'توريد بضاعة ومخزون', icon: ShoppingBag, gradient: 'from-teal-600 to-cyan-600 shadow-teal-500/25', tab: 'purchase', onClick: () => onNavigate('purchase') },
     { key: 'purchase_return', title: 'مرتجع الشراء', subtitle: 'إرجاع بضاعة لمورد', icon: RotateCcw, gradient: 'from-orange-600 to-amber-500 shadow-orange-500/25', tab: 'purchase_return', onClick: () => onNavigate('purchase_return') },
@@ -320,7 +320,7 @@ export function DashboardPage({
             </div>
             <div className="text-right">
               <div className="text-xs font-black">بيع سريع</div>
-              <div className="text-[10px] text-emerald-100">نقطة البيع POS</div>
+              <div className="text-[10px] text-emerald-100">بيع</div>
             </div>
           </button>
 

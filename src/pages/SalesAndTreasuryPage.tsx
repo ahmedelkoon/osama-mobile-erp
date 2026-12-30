@@ -974,7 +974,7 @@ export function SalesAndTreasuryPage({
             getRowKey={(q) => q.id}
             enableGlobalSearch={true}
             globalSearchPlaceholder="بحث في عروض الأسعار والفواتير المعلقة..."
-            emptyText="لا توجد عروض أسعار أو فواتير معلقة حالياً (يمكنك إنشاؤها من نقطة البيع POS)"
+            emptyText="لا توجد عروض أسعار أو فواتير معلقة حالياً (يمكنك إنشاؤها من شاشة البيع)"
             columns={[
               {
                 key: 'invoiceNo',
