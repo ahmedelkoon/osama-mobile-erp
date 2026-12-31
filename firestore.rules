@@ -48,30 +48,48 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/appUsers/$(request.auth.uid)).data;
     }
 
-    function isActiveWorkspaceMember(workspaceOwnerId) {
+    function memberData() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/appUsers/$(request.auth.uid))
+        ? memberDoc()
+        : {};
+    }
+
+    function isActiveMemberData(m, workspaceOwnerId) {
       return isAuthenticated()
         && request.auth.token.firebase.sign_in_provider == 'password'
-        && exists(/databases/$(database)/documents/appUsers/$(request.auth.uid))
-        && memberDoc().ownerId == workspaceOwnerId
-        && memberDoc().active == true;
+        && m.get('ownerId', '') == workspaceOwnerId
+        && m.get('active', false) == true;
+    }
+
+    function isActiveWorkspaceMember(workspaceOwnerId) {
+      return isActiveMemberData(memberData(), workspaceOwnerId);
     }
 
     function canAccessWorkspace(workspaceOwnerId) {
       return isWorkspaceOwner(workspaceOwnerId) || isActiveWorkspaceMember(workspaceOwnerId);
     }
 
+    function isStaffManager(workspaceOwnerId) {
+      let m = memberData();
+      return isActiveMemberData(m, workspaceOwnerId) && m.get('role', '') == 'manager';
+    }
+
     function isWorkspaceManager(workspaceOwnerId) {
-      return isWorkspaceOwner(workspaceOwnerId)
-        || (isActiveWorkspaceMember(workspaceOwnerId) && memberDoc().role == 'manager');
+      return isWorkspaceOwner(workspaceOwnerId) ? true : isStaffManager(workspaceOwnerId);
     }
 
     // Settings are owner/manager/program-manager only. A reports or settings
     // tab alone must never grant saving system settings.
+    function canStaffManageSettings(workspaceOwnerId) {
+      let m = memberData();
+      return isActiveMemberData(m, workspaceOwnerId)
+        && (m.get('role', '') == 'manager'
+          || (m.get('role', '') in ['cashier', 'technician']
+            && m.get('canManageProgram', false) == true));
+    }
+
     function canManageSettings(workspaceOwnerId) {
-      return isWorkspaceManager(workspaceOwnerId)
-        || (isActiveWorkspaceMember(workspaceOwnerId)
-          && memberDoc().role in ['manager', 'cashier', 'technician']
-          && memberDoc().get('canManageProgram', false) == true);
+      return isWorkspaceOwner(workspaceOwnerId) ? true : canStaffManageSettings(workspaceOwnerId);
     }
 
     function settingsDiscountCap(workspaceOwnerId) {
@@ -81,37 +99,46 @@ service cloud.firestore {
         : 15;
     }
 
+    function canStaffReadWithAnyTab(workspaceOwnerId, tabs) {
+      let m = memberData();
+      return isActiveMemberData(m, workspaceOwnerId) && m.get('allowedTabs', []).hasAny(tabs);
+    }
+
     function canReadWithAnyTab(workspaceOwnerId, tabs) {
-      return isWorkspaceOwner(workspaceOwnerId)
-        || (isActiveWorkspaceMember(workspaceOwnerId) && memberDoc().allowedTabs.hasAny(tabs));
+      return isWorkspaceOwner(workspaceOwnerId) ? true : canStaffReadWithAnyTab(workspaceOwnerId, tabs);
+    }
+
+    function canStaffWriteWithAnyTab(workspaceOwnerId, tabs) {
+      let m = memberData();
+      return isActiveMemberData(m, workspaceOwnerId)
+        && m.get('role', '') in ['manager', 'cashier', 'technician']
+        && m.get('allowedTabs', []).hasAny(tabs);
     }
 
     function canWriteWithAnyTab(workspaceOwnerId, tabs) {
-      return isWorkspaceOwner(workspaceOwnerId)
-        || (isActiveWorkspaceMember(workspaceOwnerId)
-          && memberDoc().role in ['manager', 'cashier', 'technician']
-          && memberDoc().allowedTabs.hasAny(tabs));
+      return isWorkspaceOwner(workspaceOwnerId) ? true : canStaffWriteWithAnyTab(workspaceOwnerId, tabs);
+    }
+
+    function passesDiscountCap(data, m, totalReduction) {
+      let shopCap = settingsDiscountCap(data.ownerId);
+      let userCap = m.get('maxDiscountPercent', 0);
+      let effectiveCap = userCap > 0 && userCap < shopCap ? userCap : shopCap;
+      let maxAmt = m.get('maxDiscountAmount', 0);
+      return m.get('perms', {}).get('allowInvoiceDiscount', true) == true
+        && data.subtotal > 0
+        && totalReduction < data.subtotal
+        && totalReduction * 100 <= data.subtotal * (effectiveCap + 0.01)
+        && (maxAmt == 0 || totalReduction <= maxAmt);
     }
 
     function passesStaffDiscountAndCredit(data, m) {
       // Effective percent cap: the shop-wide settings cap is a ceiling.
       // A per-user cap of 0 means "use the shop cap", never "unlimited";
-      // a shop cap of 0 means no cashier discount at all.
-      let shopCap = settingsDiscountCap(data.ownerId);
-      let userCap = m.get('maxDiscountPercent', 0);
-      let effectiveCap = userCap > 0 && userCap < shopCap ? userCap : shopCap;
+      // a shop cap of 0 means no cashier discount at all. Settings are read
+      // only when a discount/trade-in reduction actually needs the cap.
       let totalReduction = data.discount + data.tradeInCredit;
-      let maxAmt = m.get('maxDiscountAmount', 0);
       return (m.get('allowCreditSale', true) == true || data.paidAmount >= data.total)
-        && (
-          m.get('perms', {}).get('allowInvoiceDiscount', true) == true
-            ? (data.subtotal == 0
-                ? totalReduction == 0
-                : totalReduction < data.subtotal
-                  && totalReduction * 100 <= data.subtotal * (effectiveCap + 0.01))
-              && (maxAmt == 0 || totalReduction <= maxAmt)
-            : totalReduction == 0
-        );
+        && (totalReduction == 0 || passesDiscountCap(data, m, totalReduction));
     }
 
     function passesStaffSaleLimits(data) {
@@ -120,23 +147,27 @@ service cloud.firestore {
         || passesStaffDiscountAndCredit(data, memberDoc());
     }
 
+    function canStaffCreateTransaction(data) {
+      let m = memberData();
+      let tabs = m.get('allowedTabs', []);
+      return isActiveMemberData(m, data.ownerId)
+        && m.get('role', '') in ['manager', 'cashier', 'technician']
+        && (
+          (data.type == 'sale' && tabs.hasAny(['pos', 'sales']))
+          || (data.type == 'purchase' && (tabs.hasAny(['sales', 'inventory'])
+            || (m.get('perms', {}).get('purchases_delete', false) == true
+              && data.get('reversesRefNo', '') != '')))
+          || (data.type == 'repair' && tabs.hasAny(['repairs']))
+          || (data.type == 'installment' && tabs.hasAny(['installments']))
+          || (data.type == 'debt_payment' && tabs.hasAny(['transfers', 'customers']))
+          || (data.type in ['transfer', 'expense', 'salary'] && tabs.hasAny(['transfers']))
+          || (data.type == 'expense' && tabs.hasAny(['pos', 'sales'])
+            && data.get('refNo', '').matches('^SHF-.*'))
+        );
+    }
+
     function canCreateTransaction(data) {
-      return isWorkspaceOwner(data.ownerId)
-        || (canWriteWithAnyTab(data.ownerId, ['transfers']) && data.type in ['transfer', 'debt_payment', 'expense', 'salary'])
-        || (canWriteWithAnyTab(data.ownerId, ['pos']) && data.type == 'sale')
-        || (canWriteWithAnyTab(data.ownerId, ['pos', 'sales', 'transfers'])
-          && data.type == 'expense'
-          && data.get('refNo', '').matches('^SHF-.*'))
-        || (isActiveWorkspaceMember(data.ownerId)
-          && memberDoc().role in ['manager', 'cashier', 'technician']
-          && memberDoc().get('perms', {}).get('purchases_delete', false) == true
-          && data.type == 'purchase'
-          && data.get('reversesRefNo', '') != '')
-        || (canWriteWithAnyTab(data.ownerId, ['sales']) && data.type in ['sale', 'purchase'])
-        || (canWriteWithAnyTab(data.ownerId, ['repairs']) && data.type == 'repair')
-        || (canWriteWithAnyTab(data.ownerId, ['installments']) && data.type == 'installment')
-        || (canWriteWithAnyTab(data.ownerId, ['customers']) && data.type == 'debt_payment')
-        || (canWriteWithAnyTab(data.ownerId, ['inventory']) && data.type == 'purchase');
+      return isWorkspaceOwner(data.ownerId) ? true : canStaffCreateTransaction(data);
     }
 
     function hasRequiredFields(data, fields) {
@@ -163,49 +194,50 @@ service cloud.firestore {
       return val is number && val >= 0 && val <= 1000000000;
     }
 
+    // Flattened (no helper calls) to stay below the 1000-expression limit.
     function isValidProduct(data) {
-      return hasRequiredFields(data, [
+      return data.keys().hasAll([
           'ownerId', 'sku', 'name', 'warehouse', 'category', 'brand', 'imei',
           'condition', 'qty', 'minQty', 'retailPrice',
           'wholesalePrice', 'showInStore', 'storePrice', 'notes', 'updatedAt'
         ])
-        && hasOnlyAllowedFields(data, [
+        && data.keys().hasOnly([
           'ownerId', 'sku', 'barcode2', 'name', 'warehouse', 'branch', 'category', 'brand', 'imei',
           'condition', 'unit', 'alternatives', 'monthlyTarget', 'qty', 'minQty',
           'minPrice', 'retailPrice', 'wholesalePrice', 'superWholesalePrice',
           'defaultDiscountPercent', 'isService', 'isQuickItem', 'inactive',
           'showInStore', 'storePrice', 'notes', 'customFields', 'sourceSaleId', 'sourceProductId', 'updatedAt'
         ])
-        && isNonEmptyString(data.ownerId, 128)
-        && isNonEmptyString(data.sku, 64)
-        && (!('barcode2' in data) || isOptionalString(data.barcode2, 64))
-        && isNonEmptyString(data.name, 200)
+        && (data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128)
+        && (data.sku is string && data.sku.size() > 0 && data.sku.size() <= 64)
+        && (!('barcode2' in data) || (data.barcode2 is string && data.barcode2.size() <= 64))
+        && (data.name is string && data.name.size() > 0 && data.name.size() <= 200)
         && data.warehouse in ['devices', 'accessories', 'parts', 'assets']
-        && (!('branch' in data) || isOptionalString(data.branch, 80))
-        && isNonEmptyString(data.category, 80)
-        && isOptionalString(data.brand, 60)
-        && isOptionalString(data.imei, 64)
-        && isOptionalString(data.condition, 40)
-        && (!('unit' in data) || isOptionalString(data.unit, 32))
-        && (!('alternatives' in data) || isOptionalString(data.alternatives, 200))
-        && (!('monthlyTarget' in data) || isNonNegativeNumber(data.monthlyTarget))
-        && isNonNegativeNumber(data.qty)
-        && isNonNegativeNumber(data.minQty)
-        && (!('minPrice' in data) || isNonNegativeNumber(data.minPrice))
-        && isNonNegativeNumber(data.retailPrice)
-        && isNonNegativeNumber(data.wholesalePrice)
-        && (!('superWholesalePrice' in data) || isNonNegativeNumber(data.superWholesalePrice))
+        && (!('branch' in data) || (data.branch is string && data.branch.size() <= 80))
+        && (data.category is string && data.category.size() > 0 && data.category.size() <= 80)
+        && (data.brand is string && data.brand.size() <= 60)
+        && (data.imei is string && data.imei.size() <= 64)
+        && (data.condition is string && data.condition.size() <= 40)
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 32))
+        && (!('alternatives' in data) || (data.alternatives is string && data.alternatives.size() <= 200))
+        && (!('monthlyTarget' in data) || (data.monthlyTarget is number && data.monthlyTarget >= 0 && data.monthlyTarget <= 1000000000))
+        && (data.qty is number && data.qty >= 0 && data.qty <= 1000000000)
+        && (data.minQty is number && data.minQty >= 0 && data.minQty <= 1000000000)
+        && (!('minPrice' in data) || (data.minPrice is number && data.minPrice >= 0 && data.minPrice <= 1000000000))
+        && (data.retailPrice is number && data.retailPrice >= 0 && data.retailPrice <= 1000000000)
+        && (data.wholesalePrice is number && data.wholesalePrice >= 0 && data.wholesalePrice <= 1000000000)
+        && (!('superWholesalePrice' in data) || (data.superWholesalePrice is number && data.superWholesalePrice >= 0 && data.superWholesalePrice <= 1000000000))
         && (!('defaultDiscountPercent' in data) || (data.defaultDiscountPercent is number && data.defaultDiscountPercent >= 0 && data.defaultDiscountPercent <= 100))
         && (!('isService' in data) || data.isService is bool)
         && (!('isQuickItem' in data) || data.isQuickItem is bool)
         && (!('inactive' in data) || data.inactive is bool)
         && data.showInStore is bool
-        && isNonNegativeNumber(data.storePrice)
-        && isOptionalString(data.notes, 500)
+        && (data.storePrice is number && data.storePrice >= 0 && data.storePrice <= 1000000000)
+        && (data.notes is string && data.notes.size() <= 500)
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
-        && (!('sourceSaleId' in data) || isOptionalString(data.sourceSaleId, 128))
-        && (!('sourceProductId' in data) || isOptionalString(data.sourceProductId, 128))
-        && isNonEmptyString(data.updatedAt, 64);
+        && (!('sourceSaleId' in data) || (data.sourceSaleId is string && data.sourceSaleId.size() <= 128))
+        && (!('sourceProductId' in data) || (data.sourceProductId is string && data.sourceProductId.size() <= 128))
+        && (data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64);
     }
 
     function isConsistentSaleTotal(data) {
@@ -254,10 +286,10 @@ service cloud.firestore {
         && (!('items' in data) || (data.items is list && data.items.size() <= 100));
     }
 
-    function isValidSaleStatusTransition() {
-      return resource.data.status in ['completed', 'partial_returned']
-        && request.resource.data.status in ['completed', 'partial_returned', 'returned']
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedItems', 'items', 'costTotal', 'profit', 'internalNote']);
+    function isValidSaleStatusTransition(resData, reqData, changed) {
+      return resData.status in ['completed', 'partial_returned']
+        && reqData.status in ['completed', 'partial_returned', 'returned']
+        && changed.hasOnly(['status', 'returnedItems', 'items', 'costTotal', 'profit', 'internalNote']);
     }
 
     function isValidRepair(data) {
@@ -361,47 +393,48 @@ service cloud.firestore {
         && isNonEmptyString(data.createdAt, 64);
     }
 
+    // Flattened (no helper calls) to stay below the 1000-expression limit.
     function isValidTransaction(data) {
-      return hasRequiredFields(data, [
+      return data.keys().hasAll([
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note', 'createdAt'
         ])
-        && hasOnlyAllowedFields(data, [
+        && data.keys().hasOnly([
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
           'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
           'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
-        && isNonEmptyString(data.ownerId, 128)
-        && isNonEmptyString(data.refNo, 64)
+        && (data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128)
+        && (data.refNo is string && data.refNo.size() > 0 && data.refNo.size() <= 64)
         && data.type in ['sale', 'purchase', 'repair', 'transfer', 'expense', 'debt_payment', 'installment', 'salary']
         && data.direction in ['in', 'out']
-        && isNonEmptyString(data.walletName, 80)
-        && isNonNegativeNumber(data.amount)
-        && isNonNegativeNumber(data.fee)
-        && isOptionalString(data.partyName, 160)
-        && isOptionalString(data.category, 80)
-        && isOptionalString(data.note, 500)
+        && (data.walletName is string && data.walletName.size() > 0 && data.walletName.size() <= 80)
+        && (data.amount is number && data.amount >= 0 && data.amount <= 1000000000)
+        && (data.fee is number && data.fee >= 0 && data.fee <= 1000000000)
+        && (data.partyName is string && data.partyName.size() <= 160)
+        && (data.category is string && data.category.size() <= 80)
+        && (data.note is string && data.note.size() <= 500)
         && (data.type != 'purchase' || !data.note.matches('.*(@|بسعر).*'))
         && (!('items' in data) || (data.items is list && data.items.size() <= 100))
         && (!('returnStatus' in data) || data.returnStatus in ['none', 'partial_returned', 'returned'])
-        && (!('invoiceTotal' in data) || isNonNegativeNumber(data.invoiceTotal))
-        && (!('discountAmount' in data) || isNonNegativeNumber(data.discountAmount))
+        && (!('invoiceTotal' in data) || (data.invoiceTotal is number && data.invoiceTotal >= 0 && data.invoiceTotal <= 1000000000))
+        && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000))
         && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
-        && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
-        && (!('originalRefNo' in data) || isOptionalString(data.originalRefNo, 64))
-        && (!('originalSaleId' in data) || isOptionalString(data.originalSaleId, 128))
+        && (!('extraChargesTotal' in data) || (data.extraChargesTotal is number && data.extraChargesTotal >= 0 && data.extraChargesTotal <= 1000000000))
+        && (!('originalRefNo' in data) || (data.originalRefNo is string && data.originalRefNo.size() <= 64))
+        && (!('originalSaleId' in data) || (data.originalSaleId is string && data.originalSaleId.size() <= 128))
         && (!('voided' in data) || data.voided is bool)
-        && (!('voidedAt' in data) || isOptionalString(data.voidedAt, 64))
-        && (!('voidedBy' in data) || isOptionalString(data.voidedBy, 120))
-        && (!('voidReason' in data) || isOptionalString(data.voidReason, 300))
-        && (!('voidRefNo' in data) || isOptionalString(data.voidRefNo, 64))
-        && (!('reversesRefNo' in data) || isOptionalString(data.reversesRefNo, 64))
-        && (!('salespersonId' in data) || isOptionalString(data.salespersonId, 128))
-        && (!('salespersonName' in data) || isOptionalString(data.salespersonName, 160))
-        && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
-        && isNonEmptyString(data.createdAt, 64);
+        && (!('voidedAt' in data) || (data.voidedAt is string && data.voidedAt.size() <= 64))
+        && (!('voidedBy' in data) || (data.voidedBy is string && data.voidedBy.size() <= 120))
+        && (!('voidReason' in data) || (data.voidReason is string && data.voidReason.size() <= 300))
+        && (!('voidRefNo' in data) || (data.voidRefNo is string && data.voidRefNo.size() <= 64))
+        && (!('reversesRefNo' in data) || (data.reversesRefNo is string && data.reversesRefNo.size() <= 64))
+        && (!('salespersonId' in data) || (data.salespersonId is string && data.salespersonId.size() <= 128))
+        && (!('salespersonName' in data) || (data.salespersonName is string && data.salespersonName.size() <= 160))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120))
+        && (data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64);
     }
 
     function isValidStaff(data) {
@@ -605,15 +638,26 @@ service cloud.firestore {
         && isValidSettingsLists(data);
     }
 
+    function canStaffViewCostFinancials(ownerId) {
+      let m = memberData();
+      return isActiveMemberData(m, ownerId)
+        && (m.get('role', '') == 'manager' || m.get('canViewCosts', false) == true);
+    }
+
     function canViewCostFinancials(ownerId) {
-      return isWorkspaceManager(ownerId)
-        || (isActiveWorkspaceMember(ownerId) && memberDoc().get('canViewCosts', false) == true);
+      return isWorkspaceOwner(ownerId) ? true : canStaffViewCostFinancials(ownerId);
     }
 
     // canViewCosts is strictly READ-ONLY; writing costs requires owner or explicitly authorized manager (canEditCosts).
+    function canStaffWriteCostFinancials(ownerId) {
+      let m = memberData();
+      return isActiveMemberData(m, ownerId)
+        && m.get('role', '') == 'manager'
+        && m.get('canEditCosts', false) == true;
+    }
+
     function canWriteCostFinancials(ownerId) {
-      return isWorkspaceOwner(ownerId)
-        || (isWorkspaceManager(ownerId) && memberDoc().get('canEditCosts', false) == true);
+      return isWorkspaceOwner(ownerId) ? true : canStaffWriteCostFinancials(ownerId);
     }
 
     // Legacy sensitive fields must never remain readable by unauthorized staff.
@@ -621,35 +665,64 @@ service cloud.firestore {
     // still carries one is readable only by cost-authorized/manager sessions
     // until migration/deleteField cleanup removes it. New writes are rejected
     // by the validators above because these keys are no longer allowlisted.
-    function publicDocHasLegacySensitive(data, fields) {
-      return data.keys().hasAny(fields);
+    // One memberData() read serves both the tab check and the cost check.
+    function canStaffReadPublicDoc(ownerId, tabs, data, sensitiveFields) {
+      let m = memberData();
+      return isActiveMemberData(m, ownerId)
+        && m.get('allowedTabs', []).hasAny(tabs)
+        && (!data.keys().hasAny(sensitiveFields)
+          || m.get('role', '') == 'manager'
+          || m.get('canViewCosts', false) == true);
     }
 
     function canReadPublicDoc(ownerId, tabs, data, sensitiveFields) {
-      return canReadWithAnyTab(ownerId, tabs)
-        && (!publicDocHasLegacySensitive(data, sensitiveFields) || canViewCostFinancials(ownerId));
+      return isWorkspaceOwner(ownerId)
+        ? true
+        : canStaffReadPublicDoc(ownerId, tabs, data, sensitiveFields);
+    }
+
+    // Narrow qty/store updates skip the full product validator: the resulting
+    // document must still carry every required field, no costPrice, and the
+    // changed fields are type-checked. Full edits keep the full validator.
+    function canStaffUpdateProduct(resData, reqData, changed) {
+      let m = memberData();
+      let tabs = m.get('allowedTabs', []);
+      return isActiveMemberData(m, resData.ownerId)
+        && m.get('role', '') in ['manager', 'cashier', 'technician']
+        && (
+          changed.hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt'])
+            ? (tabs.hasAny(['inventory', 'pos', 'repairs', 'installments', 'sales'])
+                || m.get('role', '') == 'manager')
+              && reqData.qty is number && reqData.qty >= 0 && reqData.qty <= 1000000000
+              && reqData.showInStore is bool
+              && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
+            : changed.hasOnly(['showInStore', 'storePrice', 'costPrice', 'updatedAt'])
+              ? (tabs.hasAny(['inventory', 'storefront']) || m.get('role', '') == 'manager')
+                && reqData.showInStore is bool
+                && reqData.storePrice is number && reqData.storePrice >= 0 && reqData.storePrice <= 1000000000
+                && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
+              : (tabs.hasAny(['inventory']) || m.get('role', '') == 'manager')
+                && isValidProduct(reqData)
+        );
+    }
+
+    function canUpdateProduct(resData, reqData) {
+      let changed = reqData.diff(resData).affectedKeys();
+      return reqData.keys().hasAny(['costPrice']) || changed.hasAny(['ownerId'])
+        ? false
+        : isWorkspaceOwner(resData.ownerId)
+          ? isValidProduct(reqData)
+          : canStaffUpdateProduct(resData, reqData, changed);
     }
 
     match /products/{productId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice']);
       allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.qty <= 0;
-      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
-        && isValidProduct(request.resource.data);
-      allow update: if (
-          canWriteWithAnyTab(resource.data.ownerId, ['inventory'])
-          || (canWriteWithAnyTab(resource.data.ownerId, ['storefront'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['showInStore', 'storePrice', 'costPrice', 'updatedAt']))
-          || (canWriteWithAnyTab(resource.data.ownerId, ['pos'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
-          || (canWriteWithAnyTab(resource.data.ownerId, ['repairs', 'installments'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
-          || (canWriteWithAnyTab(resource.data.ownerId, ['sales'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
-          || (isWorkspaceManager(resource.data.ownerId)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
-        )
-        && areImmutableFieldsUnchanged(['ownerId'])
-        && isValidProduct(request.resource.data);
+      allow create: if request.resource.data.keys().hasAny(['costPrice'])
+        ? false
+        : canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
+          && isValidProduct(request.resource.data);
+      allow update: if canUpdateProduct(resource.data, request.resource.data);
     }
 
     // Restricted data-level financial & private-note collections (zero access for unauthorized cashiers)
@@ -787,54 +860,79 @@ service cloud.firestore {
         );
     }
 
-    function canStaffUpdateSale(resData, reqData, m) {
-      let isMgr = m.role == 'manager';
-      let canEdit = m.get('perms', {}).get('sales_edit', false) == true;
-      let mgrAllowed = isMgr
-        && ((resData.status == 'completed' && reqData.status in ['completed', 'partial_returned', 'returned'])
-          || (resData.status == 'partial_returned' && reqData.status in ['partial_returned', 'returned'])
-          || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed']));
-      let staffAllowed = m.role in ['manager', 'cashier', 'technician']
-        && m.allowedTabs.hasAny(['pos', 'sales'])
-        && (isValidSaleStatusTransition()
-          || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])
-          || (resData.status == 'completed' && reqData.status == 'completed' && canEdit));
-      return m.ownerId == resData.ownerId
-        && m.active == true
-        && (mgrAllowed || staffAllowed)
-        && (reqData.status != 'completed' || isMgr || passesStaffDiscountAndCredit(reqData, m));
-    }
-
-    function canUpdateSale(resData, reqData) {
-      return areImmutableFieldsUnchanged(['ownerId', 'invoiceNo', 'createdAt'])
-        && isValidSale(reqData)
+    // No eager let-bindings for manager/staff branches: only the branch that
+    // can allow the write is evaluated, keeping expression count low.
+    function canStaffUpdateSale(resData, reqData, changed, m) {
+      return m.get('ownerId', '') == resData.ownerId
+        && m.get('active', false) == true
         && (
-          (isWorkspaceOwner(resData.ownerId)
+          (m.get('role', '') == 'manager'
             && ((resData.status == 'completed' && reqData.status in ['completed', 'partial_returned', 'returned'])
               || (resData.status == 'partial_returned' && reqData.status in ['partial_returned', 'returned'])
               || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])))
-          || (isAuthenticated()
-            && request.auth.token.firebase.sign_in_provider == 'password'
-            && exists(/databases/$(database)/documents/appUsers/$(request.auth.uid))
-            && canStaffUpdateSale(resData, reqData, memberDoc()))
-        );
+          || (m.get('role', '') in ['manager', 'cashier', 'technician']
+            && m.get('allowedTabs', []).hasAny(['pos', 'sales'])
+            && (isValidSaleStatusTransition(resData, reqData, changed)
+              || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])
+              || (resData.status == 'completed' && reqData.status == 'completed'
+                && m.get('perms', {}).get('sales_edit', false) == true)))
+        )
+        && (reqData.status != 'completed'
+          || m.get('role', '') == 'manager'
+          || passesStaffDiscountAndCredit(reqData, m));
+    }
+
+    function canUpdateSale(resData, reqData) {
+      let changed = reqData.diff(resData).affectedKeys();
+      return reqData.keys().hasAny(['costTotal', 'profit', 'internalNote'])
+          || changed.hasAny(['ownerId', 'invoiceNo', 'createdAt'])
+        ? false
+        : isValidSaleStatusTransition(resData, reqData, changed)
+          ? (
+              // Narrow status/return transition (incl. deleting legacy
+              // sensitive fields): the rest of the document is unchanged,
+              // so the full sale validator is skipped.
+              (!('items' in reqData) || (reqData.items is list && reqData.items.size() <= 100))
+              && (!('returnedItems' in reqData) || (reqData.returnedItems is list && reqData.returnedItems.size() <= 100))
+              && (isWorkspaceOwner(resData.ownerId)
+                || (isAuthenticated()
+                  && request.auth.token.firebase.sign_in_provider == 'password'
+                  && canStaffUpdateSale(resData, reqData, changed, memberData())))
+            )
+          : (
+              (isWorkspaceOwner(resData.ownerId)
+                && ((resData.status == 'completed' && reqData.status in ['completed', 'partial_returned', 'returned'])
+                  || (resData.status == 'partial_returned' && reqData.status in ['partial_returned', 'returned'])
+                  || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed']))
+                && isValidSale(reqData))
+              || (isAuthenticated()
+                && request.auth.token.firebase.sign_in_provider == 'password'
+                && canStaffUpdateSale(resData, reqData, changed, memberData())
+                && isValidSale(reqData))
+            );
     }
 
     match /sales/{saleId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers'], resource.data, ['costTotal', 'profit', 'internalNote']);
       allow delete: if isWorkspaceManager(resource.data.ownerId);
-      allow create: if canCreateSale(request.resource.data);
+      allow create: if request.resource.data.keys().hasAny(['costTotal', 'profit', 'internalNote'])
+        ? false
+        : canCreateSale(request.resource.data);
       allow update: if canUpdateSale(resource.data, request.resource.data);
     }
 
     match /repairs/{repairId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'repairs', 'reports', 'customers', 'staff'], resource.data, ['partsCost']);
       allow delete: if isWorkspaceManager(resource.data.ownerId);
-      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['repairs'])
-        && isValidRepair(request.resource.data);
-      allow update: if canWriteWithAnyTab(resource.data.ownerId, ['repairs'])
-        && areImmutableFieldsUnchanged(['ownerId', 'ticketNo', 'createdAt'])
-        && isValidRepair(request.resource.data);
+      allow create: if request.resource.data.keys().hasAny(['partsCost'])
+        ? false
+        : canWriteWithAnyTab(request.resource.data.ownerId, ['repairs'])
+          && isValidRepair(request.resource.data);
+      allow update: if request.resource.data.keys().hasAny(['partsCost'])
+        ? false
+        : canWriteWithAnyTab(resource.data.ownerId, ['repairs'])
+          && areImmutableFieldsUnchanged(['ownerId', 'ticketNo', 'createdAt'])
+          && isValidRepair(request.resource.data);
     }
 
     match /installments/{contractId} {
@@ -873,9 +971,13 @@ service cloud.firestore {
     match /transactions/{transactionId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports'], resource.data, ['costTotal', 'profit']);
       allow delete: if false;
-      allow create: if canCreateTransaction(request.resource.data)
-        && isValidTransaction(request.resource.data);
-      allow update: if isValidTransaction(request.resource.data)
+      allow create: if request.resource.data.keys().hasAny(['costTotal', 'profit'])
+        ? false
+        : canCreateTransaction(request.resource.data)
+          && isValidTransaction(request.resource.data);
+      allow update: if request.resource.data.keys().hasAny(['costTotal', 'profit'])
+        ? false
+        : isValidTransaction(request.resource.data)
         && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount', 'fee', 'createdAt'])
         && (
           ((isWorkspaceManager(resource.data.ownerId)

@@ -317,7 +317,7 @@ test('B5.1: firestore.rules enforces hasValidSaleCreatedAt permission & safe UTC
   assert.match(rules, /duration\.value\(365, 'd'\)/);
   assert.match(rules, /duration\.value\(20, 'm'\)/);
   assert.match(rules, /function hasValidSaleCreatedAt\(/);
-  assert.match(rules, /allow create: if canCreateSale\(request\.resource\.data\);/);
+  assert.match(rules, /allow create: if request\.resource\.data\.keys\(\)\.hasAny\(\['costTotal', 'profit', 'internalNote'\]\)[\s\S]*?: canCreateSale\(request\.resource\.data\);/);
   assert.match(rules, /allow update: if canUpdateSale\(resource\.data, request\.resource\.data\);/);
 });
 
