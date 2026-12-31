@@ -45,6 +45,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     isOwner,
     currentAppUser,
     canViewCosts,
+    canEditCosts,
     addProduct,
     updateProduct,
     deleteProduct,
@@ -2268,12 +2269,21 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                       <div className="space-y-3.5">
                         {canViewCosts && (
                           <div className="flex items-center justify-between gap-3">
-                            <label className="text-sm font-bold text-slate-300 shrink-0">سعر التكلفة</label>
+                            <label className="text-sm font-bold text-slate-300 shrink-0 inline-flex items-center gap-1.5">
+                              <span>سعر التكلفة</span>
+                              {!canEditCosts && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                                  قراءة فقط
+                                </span>
+                              )}
+                            </label>
                             <div className="relative w-36">
                               <input
                                 type="number"
                                 value={form.costPrice}
+                                disabled={!canEditCosts}
                                 onChange={(e) => {
+                                  if (!canEditCosts) return;
                                   const nextCost = Math.max(0, Number(e.target.value) || 0);
                                   if (autoCalcPriceFromCost) {
                                     applyAutoMarkup(nextCost, form.warehouse);
@@ -2281,7 +2291,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                                     setForm((prev) => ({ ...prev, costPrice: nextCost }));
                                   }
                                 }}
-                                className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500"
+                                className="w-full pr-3 pl-9 py-2.5 rounded-xl bg-[#071120] border border-slate-700 font-mono font-black text-sm text-white text-left outline-none focus:border-blue-500 disabled:opacity-60 disabled:cursor-not-allowed"
                               />
                               <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold">
                                 ج.م

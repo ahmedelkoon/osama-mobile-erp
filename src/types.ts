@@ -38,6 +38,8 @@ export interface Product {
   storePrice: number;
   notes: string;
   customFields?: Record<string, string>;
+  sourceSaleId?: string;
+  sourceProductId?: string;
   updatedAt: string;
 }
 
@@ -237,6 +239,7 @@ export interface Transaction {
   costTotal?: number;
   profit?: number;
   originalRefNo?: string;
+  originalSaleId?: string;
   voided?: boolean;
   voidedAt?: string;
   voidedBy?: string;
@@ -415,6 +418,7 @@ export interface AppUser {
   role: AppUserRole;
   allowedTabs: NavSection[];
   canViewCosts: boolean;
+  canEditCosts?: boolean;
   defaultWallet?: string;
   maxDiscountPercent?: number;
   maxDiscountAmount?: number;

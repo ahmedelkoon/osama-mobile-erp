@@ -17,6 +17,7 @@ const CASHIER_UID = 'cashier-basic-1';
 const DATE_STAFF_UID = 'cashier-date-1';
 const COST_STAFF_UID = 'staff-cost-1';
 const MANAGER_UID = 'manager-1';
+const EDIT_COST_MGR_UID = 'manager-cost-edit-1';
 
 let testEnv;
 
@@ -107,6 +108,18 @@ beforeEach(async () => {
       allowedTabs: ['dashboard', 'pos', 'sales', 'inventory', 'repairs', 'reports'],
       canEditDateTime: true,
       canViewCosts: true,
+      canEditCosts: false,
+    });
+    await db.collection('appUsers').doc(EDIT_COST_MGR_UID).set({
+      ownerId: OWNER_ID,
+      username: 'mgr_edit_cost',
+      displayName: 'مدير تعديل تكلفة',
+      role: 'manager',
+      active: true,
+      allowedTabs: ['dashboard', 'pos', 'sales', 'inventory', 'repairs', 'reports'],
+      canEditDateTime: true,
+      canViewCosts: true,
+      canEditCosts: true,
     });
 
     await db.collection('productFinancials').doc('p1').set({ ownerId: OWNER_ID, costPrice: 60 });
@@ -157,6 +170,7 @@ test('4. Restricted financial & private-note collections (incl. transactionFinan
   const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const costDb = testEnv.authenticatedContext(COST_STAFF_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const editCostMgrDb = testEnv.authenticatedContext(EDIT_COST_MGR_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
     email_verified: true,
     firebase: { sign_in_provider: 'google.com' },
@@ -182,19 +196,36 @@ test('4. Restricted financial & private-note collections (incl. transactionFinan
   await assertFails(costDb.collection('transactionFinancials').doc('t_ro').set({ ownerId: OWNER_ID, costTotal: 10 }));
   await assertFails(costDb.collection('salePrivateNotes').doc('s1').get());
 
-  // Schema allowlist rejects extra keys and immutable ownerId mutation
-  await assertFails(mgrDb.collection('productFinancials').doc('p_bad').set({ ownerId: OWNER_ID, costPrice: 50, evil: true }));
-  await assertFails(mgrDb.collection('transactionFinancials').doc('t_bad').set({ ownerId: OWNER_ID, costTotal: 50, evil: true }));
-  await assertFails(mgrDb.collection('transactionFinancials').doc('t1').update({ ownerId: 'other-owner' }));
-  await assertFails(mgrDb.collection('salePrivateNotes').doc('s1').update({ ownerId: 'other-owner' }));
-
-  // Manager & Owner ALLOWED on all 5
+  // Manager WITHOUT canEditCosts: ALLOWED read on all 5, DENIED write on cost collections
   await assertSucceeds(mgrDb.collection('productFinancials').doc('p1').get());
+  await assertSucceeds(mgrDb.collection('saleFinancials').doc('s1').get());
+  await assertSucceeds(mgrDb.collection('repairFinancials').doc('r1').get());
   await assertSucceeds(mgrDb.collection('transactionFinancials').doc('t1').get());
   await assertSucceeds(mgrDb.collection('salePrivateNotes').doc('s1').get());
+  await assertFails(mgrDb.collection('productFinancials').doc('p_mgr_ro').set({ ownerId: OWNER_ID, costPrice: 50 }));
+  await assertFails(mgrDb.collection('productFinancials').doc('p1').update({ costPrice: 70 }));
+  await assertFails(mgrDb.collection('transactionFinancials').doc('t_mgr_ro').set({ ownerId: OWNER_ID, costTotal: 50 }));
+  await assertFails(mgrDb.collection('transactionFinancials').doc('t1').update({ costTotal: 70 }));
+
+  // Manager WITH canEditCosts=true: ALLOWED create/update valid schema, DENIED extra keys, ownerId change, and delete
+  await assertSucceeds(editCostMgrDb.collection('productFinancials').doc('p_ec').set({ ownerId: OWNER_ID, costPrice: 50 }));
+  await assertSucceeds(editCostMgrDb.collection('productFinancials').doc('p_ec').update({ costPrice: 55 }));
+  await assertSucceeds(editCostMgrDb.collection('transactionFinancials').doc('t_ec').set({ ownerId: OWNER_ID, costTotal: 100 }));
+  await assertSucceeds(editCostMgrDb.collection('transactionFinancials').doc('t_ec').update({ costTotal: 120 }));
+  await assertFails(editCostMgrDb.collection('productFinancials').doc('p_bad').set({ ownerId: OWNER_ID, costPrice: 50, evil: true }));
+  await assertFails(editCostMgrDb.collection('transactionFinancials').doc('t_bad').set({ ownerId: OWNER_ID, costTotal: 50, evil: true }));
+  await assertFails(editCostMgrDb.collection('transactionFinancials').doc('t1').update({ ownerId: 'other-owner' }));
+  await assertFails(editCostMgrDb.collection('salePrivateNotes').doc('s1').update({ ownerId: 'other-owner' }));
+  await assertFails(editCostMgrDb.collection('productFinancials').doc('p_ec').delete());
+  await assertFails(editCostMgrDb.collection('transactionFinancials').doc('t_ec').delete());
+
+  // Owner ALLOWED read, write, update, AND delete
   await assertSucceeds(ownerDb.collection('saleFinancials').doc('s1').get());
   await assertSucceeds(ownerDb.collection('transactionFinancials').doc('t1').get());
   await assertSucceeds(ownerDb.collection('salePrivateNotes').doc('s1').get());
+  await assertSucceeds(ownerDb.collection('productFinancials').doc('p_own').set({ ownerId: OWNER_ID, costPrice: 90 }));
+  await assertSucceeds(ownerDb.collection('productFinancials').doc('p_own').update({ costPrice: 95 }));
+  await assertSucceeds(ownerDb.collection('productFinancials').doc('p_own').delete());
 });
 
 test('5. Sales create & update (stripped doc) work cleanly for manager and cashier with ZERO 1000-expr errors', async () => {

@@ -356,7 +356,7 @@ test('B5.6: APP_VERSION bumped past v2.48 and ErrorBoundary wraps App root', () 
   const fmt = fs.readFileSync(path.join(process.cwd(), 'src/utils/format.ts'), 'utf8');
   const mainTsx = fs.readFileSync(path.join(process.cwd(), 'src/main.tsx'), 'utf8');
   const eb = fs.readFileSync(path.join(process.cwd(), 'src/components/ErrorBoundary.tsx'), 'utf8');
-  assert.match(fmt, /APP_VERSION = 'v2\.49-rc1'/);
+  assert.match(fmt, /APP_VERSION = 'v2\.49'/);
   assert.match(mainTsx, /<ErrorBoundary>/);
   assert.match(eb, /dark:bg-\[#060b16\]/);
 });

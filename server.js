@@ -708,7 +708,7 @@ app.post('/api/financial-sync', async (req, res) => {
         if (!verified) {
           return res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Invalid or expired token' });
         }
-        userRoleInfo = await erpDataProvider.getAppUserRole(verified.uid);
+        userRoleInfo = await erpDataProvider.resolveAuthenticatedWorkspace(verified.uid);
       }
       if (!userRoleInfo || userRoleInfo.active === false) {
         return res.status(403).json({ ok: false, code: 'FORBIDDEN', error: 'الحساب غير مفعّل أو غير مصرح له' });
@@ -726,7 +726,7 @@ app.post('/api/financial-sync', async (req, res) => {
 
     const kind = String(req.body?.kind || '').trim();
     const entityId = String(req.body?.entityId || '').trim();
-    const allowedKinds = new Set(['sale', 'repair', 'trade_in_product', 'transaction_return']);
+    const allowedKinds = new Set(['sale', 'repair', 'trade_in_product', 'transaction_return', 'transfer_product']);
     if (!allowedKinds.has(kind) || !entityId) {
       return res.status(400).json({ ok: false, code: 'INVALID_PARAMS', error: 'نوع العملية أو معرف المستند غير صالح.' });
     }

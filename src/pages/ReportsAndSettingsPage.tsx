@@ -3009,13 +3009,13 @@ export function ReportsAndSettingsPage({
             />
             <button
               type="button"
-              disabled={restoringBackup || (!isOwner && !currentAppUser?.canRestoreBackup)}
+              disabled={restoringBackup || !isOwner}
               onClick={() => backupFileRef.current?.click()}
               className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
             >
               <Upload className="w-4 h-4" />{' '}
-              {!isOwner && !currentAppUser?.canRestoreBackup
-                ? 'غير مسموح بصلاحية استرجاع نسخة احتياطية'
+              {!isOwner
+                ? 'استرجاع النسخة الاحتياطية مقتصر على المالك فقط'
                 : 'اختيار ملف النسخة للمعاينة'}
             </button>
 

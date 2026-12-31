@@ -66,7 +66,7 @@ import {
  * Never expects or reads any cost/profit numbers in the response.
  */
 async function notifyServerFinancialSync(
-  kind: 'sale' | 'repair' | 'trade_in_product' | 'transaction_return',
+  kind: 'sale' | 'repair' | 'trade_in_product' | 'transaction_return' | 'transfer_product',
   entityId: string
 ): Promise<boolean> {
   try {
@@ -155,6 +155,7 @@ interface StoreContextValue {
   isOwner: boolean;
   allowedTabs: NavSection[];
   canViewCosts: boolean;
+  canEditCosts: boolean;
   authNotice: { message: string; needsExternalBrowser: boolean } | null;
   clearAuthNotice: () => void;
   signIn: () => Promise<User | null>;
@@ -377,6 +378,7 @@ interface StoreContextValue {
     staffId: string;
     allowedTabs: NavSection[];
     canViewCosts: boolean;
+    canEditCosts?: boolean;
     defaultWallet?: string;
     maxDiscountPercent?: number;
     maxDiscountAmount?: number;
@@ -409,6 +411,7 @@ interface StoreContextValue {
         | 'staffId'
         | 'allowedTabs'
         | 'canViewCosts'
+        | 'canEditCosts'
         | 'defaultWallet'
         | 'maxDiscountPercent'
         | 'maxDiscountAmount'
@@ -488,6 +491,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const isOwnerSessionFlag = Boolean(user && workspaceOwnerId && user.uid === workspaceOwnerId);
   const isManagerSessionFlag = isOwnerSessionFlag || currentAppUser?.role === 'manager';
   const canViewCostsSessionFlag = isManagerSessionFlag || Boolean(currentAppUser?.canViewCosts);
+  const canWriteCostsSessionFlag =
+    isOwnerSessionFlag || (currentAppUser?.role === 'manager' && Boolean(currentAppUser?.canEditCosts));
 
   const products = useMemo<Product[]>(
     () => rawProducts.map((p) => mergeProductWithFinancials(p, productFinancials[p.id], canViewCostsSessionFlag)),
@@ -1214,7 +1219,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const batch = writeBatch(db);
       const ref = doc(collection(db, 'products'));
       batch.set(ref, { ...publicProduct, ownerId: u.uid, updatedAt: tsProd });
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'productFinancials', ref.id), {
           ownerId: u.uid,
           costPrice: Math.max(0, Number(isolatedCost) || 0),
@@ -1248,7 +1253,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const { costPrice: isolatedUpdCost, ...publicUpd } = clean as Record<string, unknown>;
       const batch = writeBatch(db);
       batch.update(doc(db, 'products', id), { ...publicUpd, updatedAt: tsUpd });
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'productFinancials', id), {
           ownerId: u.uid,
           costPrice: Math.max(0, Number(isolatedUpdCost) || 0),
@@ -1297,7 +1302,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       await deleteDoc(doc(db, 'products', id));
-      await deleteDoc(doc(db, 'productFinancials', id)).catch(() => {});
+      if (isOwnerSessionFlag) {
+        await deleteDoc(doc(db, 'productFinancials', id)).catch(() => {});
+      }
       await deleteDoc(doc(db, 'publicStoreItems', id)).catch(() => {});
       void logAudit('حذف صنف', 'product', prod?.sku || id, prod?.name || id, 'تم الحذف');
       pushToast('تم حذف الصنف من المخزن', 'info');
@@ -1324,7 +1331,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const ref = doc(collection(db, 'products'));
           const { costPrice: impCost, ...pubIt } = it as Record<string, unknown>;
           batch.set(ref, { ...pubIt, ownerId: u.uid, updatedAt: ts });
-          if (canViewCostsSessionFlag) {
+          if (canWriteCostsSessionFlag) {
             batch.set(doc(db, 'productFinancials', ref.id), {
               ownerId: u.uid,
               costPrice: Math.max(0, Number(impCost) || 0),
@@ -1593,7 +1600,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const batch = writeBatch(db);
       const saleRef = doc(collection(db, 'sales'));
       batch.set(saleRef, publicSaleData);
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'saleFinancials', saleRef.id), {
           ownerId: u.uid,
           costTotal,
@@ -1610,6 +1617,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       }
       const depletedStoreIds: string[] = [];
+      let createdTradeInId = '';
 
       if (status === 'completed') {
         const qtyByProduct = new Map<string, number>();
@@ -1653,6 +1661,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         if (tradeInCredit > 0 && tradeInDevice) {
           const tradeRef = doc(collection(db, 'products'));
+          createdTradeInId = tradeRef.id;
           batch.set(tradeRef, {
             ownerId: u.uid,
             sku: generateCode('TRD-'),
@@ -1672,9 +1681,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             showInStore: false,
             storePrice: Math.ceil((tradeInCredit * 1.15) / 5) * 5,
             notes: `جهاز مستبدل ضمن فاتورة ${invoiceNo}`,
+            sourceSaleId: saleRef.id,
             updatedAt: ts,
           });
-          if (canViewCostsSessionFlag) {
+          if (canWriteCostsSessionFlag) {
             batch.set(doc(db, 'productFinancials', tradeRef.id), {
               ownerId: u.uid,
               costPrice: tradeInCredit,
@@ -1717,8 +1727,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       await batch.commit();
-      if (!canViewCostsSessionFlag) {
+      if (!canWriteCostsSessionFlag) {
         void notifyServerFinancialSync('sale', saleRef.id);
+        if (createdTradeInId) {
+          void notifyServerFinancialSync('trade_in_product', createdTradeInId);
+        }
       }
       for (const pid of depletedStoreIds) {
         void deleteDoc(doc(db, 'publicStoreItems', pid)).catch(() => {});
@@ -1853,11 +1866,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const wasCompleted = originalSale.status === 'completed';
     const isNowCompleted = nextStatus === 'completed';
     const depletedStoreIds: string[] = [];
+    let createdTradeInId = '';
 
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'sales', originalSale.id), patch);
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'saleFinancials', originalSale.id), {
           ownerId: u.uid,
           costTotal,
@@ -1916,6 +1930,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // Add trade-in device when completing a previously held/quote invoice with trade-in
       if (!wasCompleted && isNowCompleted && tradeInCredit > 0 && tradeInDevice) {
         const tradeRef = doc(collection(db, 'products'));
+        createdTradeInId = tradeRef.id;
         batch.set(tradeRef, {
           ownerId: u.uid,
           sku: generateCode('TRD-'),
@@ -1935,9 +1950,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           showInStore: false,
           storePrice: Math.ceil((tradeInCredit * 1.15) / 5) * 5,
           notes: `جهاز مستبدل ضمن فاتورة ${originalSale.invoiceNo}`,
+          sourceSaleId: originalSale.id,
           updatedAt: ts,
         });
-        if (canViewCostsSessionFlag) {
+        if (canWriteCostsSessionFlag) {
           batch.set(doc(db, 'productFinancials', tradeRef.id), {
             ownerId: u.uid,
             costPrice: tradeInCredit,
@@ -2063,6 +2079,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       await batch.commit();
+      if (!canWriteCostsSessionFlag) {
+        void notifyServerFinancialSync('sale', originalSale.id);
+        if (createdTradeInId) {
+          void notifyServerFinancialSync('trade_in_product', createdTradeInId);
+        }
+      }
       for (const pid of depletedStoreIds) {
         void deleteDoc(doc(db, 'publicStoreItems', pid)).catch(() => {});
       }
@@ -2114,6 +2136,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const batch = writeBatch(db);
       const depletedStoreIds: string[] = [];
+      let createdTradeInId = '';
 
       batch.update(doc(db, 'sales', quote.id), {
         status: 'completed',
@@ -2141,6 +2164,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // Add trade-in device if present
       if (quote.tradeInCredit > 0 && quote.tradeInDevice?.trim()) {
         const tradeRef = doc(collection(db, 'products'));
+        createdTradeInId = tradeRef.id;
         batch.set(tradeRef, {
           ownerId: u.uid,
           sku: generateCode('TRD-'),
@@ -2160,9 +2184,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           showInStore: false,
           storePrice: Math.ceil((quote.tradeInCredit * 1.15) / 5) * 5,
           notes: `جهاز مستبدل ضمن فاتورة ${quote.invoiceNo}`,
+          sourceSaleId: quote.id,
           updatedAt: ts,
         });
-        if (canViewCostsSessionFlag) {
+        if (canWriteCostsSessionFlag) {
           batch.set(doc(db, 'productFinancials', tradeRef.id), {
             ownerId: u.uid,
             costPrice: quote.tradeInCredit,
@@ -2205,6 +2230,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       await batch.commit();
+      if (!canWriteCostsSessionFlag) {
+        void notifyServerFinancialSync('sale', quote.id);
+        if (createdTradeInId) {
+          void notifyServerFinancialSync('trade_in_product', createdTradeInId);
+        }
+      }
       for (const pid of depletedStoreIds) {
         void deleteDoc(doc(db, 'publicStoreItems', pid)).catch(() => {});
       }
@@ -2302,11 +2333,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ...(sale.salespersonId ? { salespersonId: sale.salespersonId } : {}),
         ...(sale.salespersonName ? { salespersonName: sale.salespersonName } : {}),
         originalRefNo: sale.invoiceNo,
+        originalSaleId: sale.id,
         createdByName: actorName,
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'transactionFinancials', txRef.id), {
           ownerId: u.uid,
           costTotal: -Math.abs(Number(sale.costTotal) || 0),
@@ -2315,6 +2347,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       }
       await batch.commit();
+      if (!canWriteCostsSessionFlag) {
+        void notifyServerFinancialSync('transaction_return', txRef.id);
+      }
       pushToast(
         restockedCount > 0
           ? `تم إصدار فاتورة مرتجع ${txPayload.refNo} وإعادة ${restockedCount} قطعة للمخزن`
@@ -2564,11 +2599,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...(freshSale.salespersonId ? { salespersonId: freshSale.salespersonId } : {}),
           ...(freshSale.salespersonName ? { salespersonName: freshSale.salespersonName } : {}),
           originalRefNo: freshSale.invoiceNo,
+          originalSaleId: freshSale.id,
           createdByName: actorName,
           createdAt: ts,
         };
         transaction.set(txRef, txPayload);
-        if (canViewCostsSessionFlag) {
+        if (canWriteCostsSessionFlag) {
           transaction.set(doc(db, 'transactionFinancials', txRef.id), {
             ownerId: u.uid,
             costTotal: -returnedCostTotal,
@@ -2578,6 +2614,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         return { id: txRef.id, ...txPayload } as Transaction;
       });
+      if (!canWriteCostsSessionFlag) {
+        void notifyServerFinancialSync('transaction_return', createdTx.id);
+      }
 
       pushToast(`تم إصدار فاتورة مرتجع ${createdTx.refNo} من الفاتورة ${sale.invoiceNo} بنجاح`, 'warning');
       return createdTx;
@@ -2613,7 +2652,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const ref = doc(collection(db, 'repairs'));
       const { partsCost: initPartsCost, ...publicRepair } = data as Record<string, unknown>;
       batch.set(ref, publicRepair);
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'repairFinancials', ref.id), {
           ownerId: u.uid,
           partsCost: Math.max(0, Number(initPartsCost) || 0),
@@ -2638,6 +2677,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       }
       await batch.commit();
+      if (!canWriteCostsSessionFlag) {
+        void notifyServerFinancialSync('repair', ref.id);
+      }
       pushToast(`تم استلام جهاز الصيانة بتذكرة ${ticketNo}`, 'success');
       return { id: ref.id, ...data };
     } catch (err) {
@@ -2748,7 +2790,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         notes: `${repair.notes ? repair.notes + ' | ' : ''}تم صرف قطعة: ${product.name}`.slice(0, 990),
         updatedAt: ts,
       });
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'repairFinancials', repair.id), {
           ownerId: u.uid,
           partsCost: nextPartsCost,
@@ -2764,6 +2806,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       batch.update(doc(db, 'products', product.id), prodPatch);
       await batch.commit();
+      if (!canWriteCostsSessionFlag) {
+        void notifyServerFinancialSync('repair', repair.id);
+      }
       pushToast(`تم صرف "${product.name}" للتذكرة ${repair.ticketNo} وخصمها من المخزن`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `repairs/${repair.id}`);
@@ -2775,7 +2820,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return;
     try {
       await deleteDoc(doc(db, 'repairs', id));
-      await deleteDoc(doc(db, 'repairFinancials', id)).catch(() => {});
+      if (isOwnerSessionFlag) {
+        await deleteDoc(doc(db, 'repairFinancials', id)).catch(() => {});
+      }
       pushToast('تم حذف تذكرة الصيانة', 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `repairs/${id}`);
@@ -3109,6 +3156,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const u = await ensureUser();
     if (!u) return;
+    if (!canWriteCostsSessionFlag) {
+      pushToast('تعديل تكلفة الشراء وفواتير المشتريات يتطلب حساب المالك أو مدير بصلاحية تعديل التكلفة.', 'error');
+      return;
+    }
     const prod = products.find((p) => p.id === productId);
     if (!prod || qty <= 0) return;
     const isCredit = paymentMode === 'credit';
@@ -3126,7 +3177,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         qty: prod.qty + qty,
         updatedAt: ts,
       });
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'productFinancials', prod.id), {
           ownerId: u.uid,
           costPrice: unitCost,
@@ -3157,7 +3208,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdByName: getActorDisplayName(),
         createdAt: ts,
       });
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'transactionFinancials', txRef.id), {
           ownerId: u.uid,
           costTotal: totalCost,
@@ -3194,8 +3245,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     // Free-form purchase returns use a manually typed price with no link to
     // the original purchase invoice, so they are manager/owner only. Staff
     // must use the invoice-linked return flow (returnPurchaseItems).
-    if (!isOwner && currentAppUser?.role !== 'manager') {
-      pushToast('مرتجع الشراء اليدوي متاح للمدير أو المالك فقط — استخدم مرتجع الشراء المرتبط بفاتورة الشراء.', 'error');
+    if (!canWriteCostsSessionFlag) {
+      pushToast('مرتجع الشراء اليدوي وتعديل التكلفة يتطلب حساب المالك أو مدير بصلاحية تعديل التكلفة.', 'error');
       return null;
     }
     const prod = products.find((p) => p.id === productId);
@@ -3259,12 +3310,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
-      batch.set(doc(db, 'transactionFinancials', txRef.id), {
-        ownerId: u.uid,
-        costTotal: -totalRefund,
-        purchaseUnitCosts: [unitCost],
-        updatedAt: ts,
-      });
+      if (canWriteCostsSessionFlag) {
+        batch.set(doc(db, 'transactionFinancials', txRef.id), {
+          ownerId: u.uid,
+          costTotal: -totalRefund,
+          purchaseUnitCosts: [unitCost],
+          updatedAt: ts,
+        });
+      }
       await batch.commit();
       pushToast(`تم إصدار فاتورة مرتجع شراء ${txPayload.refNo} وخصم ${qty} من المخزن`, 'warning');
       return { id: txRef.id, ...txPayload };
@@ -3376,6 +3429,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
+    if (!canWriteCostsSessionFlag) {
+      pushToast('تعديل تكلفة الشراء وفواتير المشتريات يتطلب حساب المالك أو مدير بصلاحية تعديل التكلفة.', 'error');
+      return null;
+    }
     const valid = items.filter((i) => i.qty > 0).slice(0, 100);
     if (valid.length === 0) return null;
     const ts = resolveInvoiceTimestamp(createdAt);
@@ -3427,7 +3484,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             qty: increment(addQty),
             updatedAt: ts,
           });
-          if (canViewCostsSessionFlag) {
+          if (canWriteCostsSessionFlag) {
             batch.set(doc(db, 'productFinancials', prod.id), {
               ownerId: u.uid,
               costPrice: nextAvgCost,
@@ -3473,7 +3530,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
-      if (canViewCostsSessionFlag) {
+      if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'transactionFinancials', txRef.id), {
           ownerId: u.uid,
           costTotal: netTotal,
@@ -3527,6 +3584,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const srcLabel = `${whLabel(prod.warehouse)}${prod.branch ? ` (${prod.branch})` : ''}`;
     try {
       const batch = writeBatch(db);
+      let createdDestId = '';
       const existingTarget = products.find(
         (p) =>
           p.id !== prod.id &&
@@ -3558,6 +3616,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } else {
           const { id: _id, costPrice: trCost, ...rest } = prod;
           const destRef = doc(collection(db, 'products'));
+          createdDestId = destRef.id;
           batch.set(destRef, {
             ...rest,
             ownerId: u.uid,
@@ -3565,9 +3624,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ...(targetBranch ? { branch: targetBranch } : {}),
             qty: moveQty,
             notes: `محوّل من ${srcLabel}${note ? ` — ${note}` : ''}`.slice(0, 490),
+            sourceProductId: prod.id,
             updatedAt: ts,
           });
-          if (canViewCostsSessionFlag) {
+          if (canWriteCostsSessionFlag) {
             batch.set(doc(db, 'productFinancials', destRef.id), {
               ownerId: u.uid,
               costPrice: Math.max(0, Number(trCost) || 0),
@@ -3577,6 +3637,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
       await batch.commit();
+      if (!canWriteCostsSessionFlag && createdDestId) {
+        void notifyServerFinancialSync('transfer_product', createdDestId);
+      }
       pushToast(`تم تحويل ${moveQty} من "${prod.name}" إلى ${destLabel} بنجاح`, 'success');
       return true;
     } catch (err) {
@@ -3595,6 +3658,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
+    if (!canWriteCostsSessionFlag) {
+      pushToast('مرتجع الشراء وتعديل التكلفة يتطلب حساب المالك أو مدير بصلاحية تعديل التكلفة.', 'error');
+      return null;
+    }
     const validReqs = items.filter((i) => Number(i.qty) > 0);
     if (validReqs.length === 0) return null;
 
@@ -3739,7 +3806,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdAt: ts,
         };
         transaction.set(retTxRef, txPayload);
-        if (canViewCostsSessionFlag) {
+        if (canWriteCostsSessionFlag) {
           transaction.set(doc(db, 'transactionFinancials', retTxRef.id), {
             ownerId: u.uid,
             costTotal: -totalRefund,
@@ -3891,6 +3958,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast('لا تملك صلاحية إلغاء فواتير الشراء (purchases_delete)!', 'error');
       return false;
     }
+    if (!canWriteCostsSessionFlag) {
+      pushToast('إلغاء فاتورة الشراء وعكس التكلفة يتطلب حساب المالك أو مدير بصلاحية تعديل التكلفة.', 'error');
+      return false;
+    }
     const cleanReason = reason.trim().slice(0, 290);
     if (!cleanReason) {
       pushToast('يجب كتابة سبب إلغاء فاتورة الشراء قبل التنفيذ', 'warning');
@@ -4002,7 +4073,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             depletedStoreIds.push(pid);
           }
           trx.update(doc(db, 'products', pid), prodUpdate);
-          if (!missingSnapshotWarning && priorCostByProd.has(pid) && canViewCostsSessionFlag) {
+          if (!missingSnapshotWarning && priorCostByProd.has(pid) && canWriteCostsSessionFlag) {
             trx.set(doc(db, 'productFinancials', pid), {
               ownerId: u.uid,
               costPrice: Math.max(0, Number(priorCostByProd.get(pid)) || 0),
@@ -4044,7 +4115,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdAt: ts,
         };
         trx.set(revRef, revPayload);
-        if (canViewCostsSessionFlag) {
+        if (canWriteCostsSessionFlag) {
           trx.set(doc(db, 'transactionFinancials', revRef.id), {
             ownerId: u.uid,
             costTotal: -invTotal,
@@ -4220,6 +4291,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         role: payload.role,
         allowedTabs: payload.allowedTabs.length ? payload.allowedTabs : DEFAULT_ROLE_TABS[payload.role],
         canViewCosts: Boolean(payload.canViewCosts),
+        canEditCosts: payload.role === 'manager' ? Boolean(payload.canEditCosts) : false,
         defaultWallet: (payload.defaultWallet || '').slice(0, 80),
         maxDiscountPercent: Math.min(100, Math.max(0, Number(payload.maxDiscountPercent ?? 100) || 0)),
         maxDiscountAmount: Math.max(0, Number(payload.maxDiscountAmount ?? 0) || 0),
@@ -4231,7 +4303,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         hideCustomerBalances: Boolean(payload.hideCustomerBalances),
         canManageProgram: Boolean(payload.canManageProgram),
         canBackup: Boolean(payload.canBackup),
-        canRestoreBackup: Boolean(payload.canRestoreBackup),
+        canRestoreBackup: false,
         canEditInvoiceNumbers: Boolean(payload.canEditInvoiceNumbers),
         canEditDateTime: Boolean(payload.canEditDateTime),
         canSendEInvoices: Boolean(payload.canSendEInvoices),
@@ -4291,6 +4363,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updatePayload.allowedTabs = patch.allowedTabs;
       }
       if (patch.canViewCosts !== undefined) updatePayload.canViewCosts = patch.canViewCosts;
+      const effectiveRole = patch.role ?? existing.role;
+      if (patch.canEditCosts !== undefined) {
+        updatePayload.canEditCosts = effectiveRole === 'manager' ? Boolean(patch.canEditCosts) : false;
+      } else if (patch.role !== undefined && patch.role !== 'manager') {
+        updatePayload.canEditCosts = false;
+      }
       if (patch.defaultWallet !== undefined) updatePayload.defaultWallet = patch.defaultWallet.slice(0, 80);
       if (patch.maxDiscountPercent !== undefined) {
         updatePayload.maxDiscountPercent = Math.min(100, Math.max(0, Number(patch.maxDiscountPercent) || 0));
@@ -4306,7 +4384,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (patch.hideCustomerBalances !== undefined) updatePayload.hideCustomerBalances = patch.hideCustomerBalances;
       if (patch.canManageProgram !== undefined) updatePayload.canManageProgram = patch.canManageProgram;
       if (patch.canBackup !== undefined) updatePayload.canBackup = patch.canBackup;
-      if (patch.canRestoreBackup !== undefined) updatePayload.canRestoreBackup = patch.canRestoreBackup;
+      if (patch.canRestoreBackup !== undefined) updatePayload.canRestoreBackup = false;
       if (patch.canEditInvoiceNumbers !== undefined) updatePayload.canEditInvoiceNumbers = patch.canEditInvoiceNumbers;
       if (patch.canEditDateTime !== undefined) updatePayload.canEditDateTime = patch.canEditDateTime;
       if (patch.canSendEInvoices !== undefined) updatePayload.canSendEInvoices = patch.canSendEInvoices;
@@ -4760,7 +4838,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 hasFin = true;
               }
             }
-            if (hasFin && canViewCostsSessionFlag) {
+            if (hasFin && canWriteCostsSessionFlag) {
               ops.push({ col: 'transactionFinancials', id: safeId, data: finData });
             }
           }
@@ -4818,6 +4896,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : [...rawAllowedTabs, 'whatsapp_inbox']
       : rawAllowedTabs.filter((t) => t !== 'whatsapp_inbox');
   const canViewCosts = isOwner ? true : Boolean(currentAppUser?.canViewCosts);
+  const canEditCosts = canWriteCostsSessionFlag;
   useEffect(() => {
     setActiveCurrencySymbol(settings.currencySymbol);
   }, [settings.currencySymbol]);
@@ -5007,6 +5086,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isOwner,
       allowedTabs,
       canViewCosts,
+      canEditCosts,
       authNotice,
       clearAuthNotice: () => setAuthNotice(null),
       signIn,
@@ -5089,6 +5169,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       isOwner,
       allowedTabs,
       canViewCosts,
+      canEditCosts,
       authNotice,
       products,
       sales,

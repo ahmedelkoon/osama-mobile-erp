@@ -61,6 +61,7 @@ interface FormState {
   // Tab 2-7 core & granular
   allowedTabs: NavSection[];
   canViewCosts: boolean;
+  canEditCosts: boolean;
   defaultWallet: string;
   maxDiscountPercent: number;
   maxDiscountAmount: number;
@@ -276,7 +277,7 @@ export function UserPermissionsModal({
         active: true,
         canManageProgram: true,
         canBackup: true,
-        canRestoreBackup: true,
+        canRestoreBackup: false,
         canEditInvoiceNumbers: true,
         canEditDateTime: true,
         todaySalesOnly: false,
@@ -287,6 +288,7 @@ export function UserPermissionsModal({
         forcedTransferTargetWallet: '',
         allowedTabs: [...ALL_NAV_TABS],
         canViewCosts: true,
+        canEditCosts: true,
         defaultWallet: walletOptions[0] || 'خزينة المحل',
         maxDiscountPercent: 0,
         maxDiscountAmount: 0,
@@ -313,7 +315,7 @@ export function UserPermissionsModal({
           editingUser.canManageProgram ??
           (editingUser.role === 'manager' || editingUser.allowedTabs.includes('settings')),
         canBackup: editingUser.canBackup ?? editingUser.role === 'manager',
-        canRestoreBackup: editingUser.canRestoreBackup ?? editingUser.role === 'manager',
+        canRestoreBackup: false,
         canEditInvoiceNumbers: editingUser.canEditInvoiceNumbers ?? false,
         canEditDateTime: editingUser.canEditDateTime ?? editingUser.role === 'manager',
         todaySalesOnly: Boolean(editingUser.todaySalesOnly),
@@ -332,6 +334,7 @@ export function UserPermissionsModal({
           ? [...editingUser.allowedTabs]
           : [...DEFAULT_ROLE_TABS[editingUser.role]],
         canViewCosts: Boolean(editingUser.canViewCosts),
+        canEditCosts: Boolean(editingUser.canEditCosts) && editingUser.role === 'manager',
         defaultWallet: editingUser.defaultWallet || walletOptions[0] || 'خزينة المحل',
         maxDiscountPercent: editingUser.maxDiscountPercent ?? 0,
         maxDiscountAmount: editingUser.maxDiscountAmount ?? 0,
@@ -366,6 +369,7 @@ export function UserPermissionsModal({
       forcedTransferTargetWallet: '',
       allowedTabs: [...DEFAULT_ROLE_TABS.cashier],
       canViewCosts: false,
+      canEditCosts: false,
       defaultWallet: walletOptions[0] || 'خزينة المحل',
       maxDiscountPercent: 0,
       maxDiscountAmount: 0,
@@ -445,10 +449,11 @@ export function UserPermissionsModal({
       allowedTabs: [...DEFAULT_ROLE_TABS[role]],
       canManageProgram: isMgr,
       canBackup: isMgr,
-      canRestoreBackup: isMgr,
+      canRestoreBackup: false,
       canEditDateTime: isMgr,
       canSendEInvoices: isMgr,
       canViewCosts: isMgr,
+      canEditCosts: false,
       maxDiscountPercent: 0,
       maxDiscountAmount: 0,
       canEditSalePrice: isMgr || role === 'cashier',
@@ -508,6 +513,7 @@ export function UserPermissionsModal({
           active: form.active,
           allowedTabs: finalTabs,
           canViewCosts: form.canViewCosts,
+          canEditCosts: form.role === 'manager' ? form.canEditCosts : false,
           defaultWallet: form.defaultWallet,
           maxDiscountPercent: form.maxDiscountPercent,
           maxDiscountAmount: form.maxDiscountAmount,
@@ -519,7 +525,7 @@ export function UserPermissionsModal({
           hideCustomerBalances: form.hideCustomerBalances,
           canManageProgram: form.canManageProgram,
           canBackup: form.canBackup,
-          canRestoreBackup: form.canRestoreBackup,
+          canRestoreBackup: false,
           canEditInvoiceNumbers: form.canEditInvoiceNumbers,
           canEditDateTime: form.canEditDateTime,
           canSendEInvoices: form.canSendEInvoices,
@@ -541,6 +547,7 @@ export function UserPermissionsModal({
           active: form.active,
           allowedTabs: finalTabs,
           canViewCosts: form.canViewCosts,
+          canEditCosts: form.role === 'manager' ? form.canEditCosts : false,
           defaultWallet: form.defaultWallet,
           maxDiscountPercent: form.maxDiscountPercent,
           maxDiscountAmount: form.maxDiscountAmount,
@@ -552,7 +559,7 @@ export function UserPermissionsModal({
           hideCustomerBalances: form.hideCustomerBalances,
           canManageProgram: form.canManageProgram,
           canBackup: form.canBackup,
-          canRestoreBackup: form.canRestoreBackup,
+          canRestoreBackup: false,
           canEditInvoiceNumbers: form.canEditInvoiceNumbers,
           canEditDateTime: form.canEditDateTime,
           canSendEInvoices: form.canSendEInvoices,
@@ -911,11 +918,11 @@ export function UserPermissionsModal({
           const allTopFlagsOn =
             form.canManageProgram &&
             form.canBackup &&
-            form.canRestoreBackup &&
             form.canEditInvoiceNumbers &&
             form.canEditDateTime &&
             form.canSendEInvoices &&
             form.canViewCosts &&
+            (form.role !== 'manager' || form.canEditCosts) &&
             form.canEditSalePrice &&
             form.allowCreditSale &&
             !form.todaySalesOnly &&
@@ -940,11 +947,12 @@ export function UserPermissionsModal({
               allowedTabs: enable ? [...ALL_NAV_TABS] : (['dashboard'] as NavSection[]),
               canManageProgram: enable,
               canBackup: enable,
-              canRestoreBackup: enable,
+              canRestoreBackup: false,
               canEditInvoiceNumbers: enable,
               canEditDateTime: enable,
               canSendEInvoices: enable,
               canViewCosts: enable,
+              canEditCosts: enable && prev.role === 'manager',
               canEditSalePrice: enable,
               allowCreditSale: enable,
               todaySalesOnly: !enable,
@@ -1052,16 +1060,16 @@ export function UserPermissionsModal({
                     <span>عمل نسخة احتياطية</span>
                   </label>
 
-                  <label className="inline-flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">
+                  <label className="inline-flex items-center gap-2 cursor-not-allowed font-extrabold text-slate-400 dark:text-slate-500">
                     <Dot color="red" />
                     <input
                       type="checkbox"
-                      checked={form.canRestoreBackup}
-                      disabled={isLocked}
-                      onChange={(e) => setForm({ ...form, canRestoreBackup: e.target.checked })}
+                      checked={false}
+                      disabled={true}
+                      readOnly
                       className="w-4 h-4 accent-blue-600"
                     />
-                    <span>استرجاع نسخة احتياطية</span>
+                    <span>استرجاع نسخة احتياطية (مقتصر على المالك فقط)</span>
                   </label>
                 </div>
               </div>
@@ -1883,7 +1891,19 @@ export function UserPermissionsModal({
                     onChange={(e) => setForm({ ...form, canViewCosts: e.target.checked })}
                     className="w-4 h-4 accent-blue-600"
                   />
-                  <span>يمكنه معرفة تكلفة الأصناف</span>
+                  <span>يمكنه معرفة تكلفة الأصناف (قراءة فقط)</span>
+                </label>
+
+                <label className={`flex items-center gap-2 font-extrabold ${form.role === 'manager' ? 'cursor-pointer text-slate-800 dark:text-slate-100' : 'cursor-not-allowed text-slate-400 dark:text-slate-500'}`}>
+                  <Dot color="red" />
+                  <input
+                    type="checkbox"
+                    checked={form.role === 'manager' && form.canEditCosts}
+                    disabled={isLocked || form.role !== 'manager'}
+                    onChange={(e) => setForm({ ...form, canEditCosts: e.target.checked })}
+                    className="w-4 h-4 accent-blue-600"
+                  />
+                  <span>يمكنه تعديل أسعار التكلفة واعتماد المشتريات (للمدير فقط)</span>
                 </label>
 
                 <label className="flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">

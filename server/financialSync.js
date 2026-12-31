@@ -92,7 +92,6 @@ export async function syncFinancialRecord(
       costTotal,
       profit,
       lineCosts,
-      ...(missingProductIds.length > 0 ? { missingCostCount: missingProductIds.length } : {}),
       updatedAt: nowIso,
     });
     // Return zero financial numbers in response so unauthorized cashier never sees them!
@@ -181,6 +180,44 @@ export async function syncFinancialRecord(
     return { ok: true, kind: 'trade_in_product', id: cleanId, financialDocWritten: true };
   }
 
+  if (kind === 'transfer_product') {
+    const prod = await adapter.getDoc('products', cleanId);
+    if (!prod || prod.ownerId !== cleanOwner) {
+      return { ok: false, status: 404, code: 'PRODUCT_NOT_FOUND', error: 'الصنف غير موجود.' };
+    }
+    const sourceProductId = String(prod.sourceProductId || '').trim();
+    if (!sourceProductId) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'TRANSFER_SOURCE_REQUIRED',
+        error: 'الصنف المحوّل لا يحمل sourceProductId.',
+      };
+    }
+    const { cost, found } = await readCostForProduct(sourceProductId);
+    if (strictCosts && !found) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'MISSING_PRODUCT_COST',
+        error: 'تعذر إيجاد تكلفة الصنف المصدر للتحويل.',
+        missingCostCount: missingProductIds.length,
+      };
+    }
+    await adapter.setDoc('productFinancials', cleanId, {
+      ownerId: cleanOwner,
+      costPrice: r2(cost),
+      updatedAt: nowIso,
+    });
+    return {
+      ok: true,
+      kind: 'transfer_product',
+      id: cleanId,
+      financialDocWritten: true,
+      missingCostCount: missingProductIds.length,
+    };
+  }
+
   if (kind === 'transaction_return') {
     const tx = await adapter.getDoc('transactions', cleanId);
     if (!tx || tx.ownerId !== cleanOwner) {
@@ -238,7 +275,6 @@ export async function syncFinancialRecord(
       ownerId: cleanOwner,
       costTotal: -returnedCost,
       profit: -returnedProfit,
-      ...(missingProductIds.length > 0 ? { missingCostCount: missingProductIds.length } : {}),
       updatedAt: nowIso,
     });
     return {

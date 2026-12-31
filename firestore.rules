@@ -174,7 +174,7 @@ service cloud.firestore {
           'condition', 'unit', 'alternatives', 'monthlyTarget', 'qty', 'minQty', 'costPrice',
           'minPrice', 'retailPrice', 'wholesalePrice', 'superWholesalePrice',
           'defaultDiscountPercent', 'isService', 'isQuickItem', 'inactive',
-          'showInStore', 'storePrice', 'notes', 'customFields', 'updatedAt'
+          'showInStore', 'storePrice', 'notes', 'customFields', 'sourceSaleId', 'sourceProductId', 'updatedAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.sku, 64)
@@ -204,6 +204,8 @@ service cloud.firestore {
         && isNonNegativeNumber(data.storePrice)
         && isOptionalString(data.notes, 500)
         && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && (!('sourceSaleId' in data) || isOptionalString(data.sourceSaleId, 128))
+        && (!('sourceProductId' in data) || isOptionalString(data.sourceProductId, 128))
         && isNonEmptyString(data.updatedAt, 64);
     }
 
@@ -372,7 +374,7 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data, [
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'costTotal', 'profit', 'originalRefNo',
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'costTotal', 'profit', 'originalRefNo', 'originalSaleId',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
           'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
@@ -395,6 +397,7 @@ service cloud.firestore {
         && (!('costTotal' in data) || (data.costTotal is number && data.costTotal >= -1000000000 && data.costTotal <= 1000000000))
         && (!('profit' in data) || (data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000))
         && (!('originalRefNo' in data) || isOptionalString(data.originalRefNo, 64))
+        && (!('originalSaleId' in data) || isOptionalString(data.originalSaleId, 128))
         && (!('voided' in data) || data.voided is bool)
         && (!('voidedAt' in data) || isOptionalString(data.voidedAt, 64))
         && (!('voidedBy' in data) || isOptionalString(data.voidedBy, 120))
@@ -449,7 +452,7 @@ service cloud.firestore {
         ])
         && hasOnlyAllowedFields(data, [
           'uid', 'ownerId', 'username', 'email', 'displayName',
-          'staffId', 'staffName', 'role', 'allowedTabs', 'canViewCosts',
+          'staffId', 'staffName', 'role', 'allowedTabs', 'canViewCosts', 'canEditCosts',
           'defaultWallet', 'maxDiscountPercent', 'maxDiscountAmount',
           'canEditSalePrice', 'allowCreditSale', 'todaySalesOnly',
           'editTodaySalesOnly', 'hideTreasuryBalance', 'hideCustomerBalances',
@@ -476,6 +479,7 @@ service cloud.firestore {
           'reports', 'whatsapp_inbox', 'settings'
         ])
         && data.canViewCosts is bool
+        && (!('canEditCosts' in data) || data.canEditCosts is bool)
         && (!('defaultWallet' in data) || isOptionalString(data.defaultWallet, 80))
         && (!('maxDiscountPercent' in data) || (data.maxDiscountPercent is number && data.maxDiscountPercent >= 0 && data.maxDiscountPercent <= 100))
         && (!('maxDiscountAmount' in data) || isNonNegativeNumber(data.maxDiscountAmount))

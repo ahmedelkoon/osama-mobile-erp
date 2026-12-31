@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -8,7 +10,7 @@ import {
   runFinancialMigration,
 } from '../scripts/migrate-financials.mjs';
 import { syncFinancialRecord } from '../server/financialSync.js';
-import { mergeIsolatedErpFinancials } from '../server/erpDataProvider.js';
+import { createFirestoreErpDataProvider, mergeIsolatedErpFinancials } from '../server/erpDataProvider.js';
 import { buildDailyReport } from '../server/agentService.js';
 
 function makeMockAdapter(seed) {
@@ -551,4 +553,133 @@ test('11. Server wires POST /api/financial-sync and StoreContext closes transact
   assert.match(privacyTs, /export function sanitizeTransactionNote/);
   assert.ok(pkg.devDependencies['firebase-tools'], 'firebase-tools must be pinned in devDependencies');
   assert.ok(pkg.devDependencies['@firebase/rules-unit-testing'], '@firebase/rules-unit-testing must be in devDependencies');
+});
+
+test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/financial-sync auth, and StoreContext canWriteCosts guards', async () => {
+  // 1) transfer_product sync copies authoritative source cost without leaking costPrice
+  const adapter = makeMockAdapter({
+    products: {
+      p_src: { ownerId: 'o1', name: 'Cable' },
+      p_dst: { ownerId: 'o1', name: 'Cable', sourceProductId: 'p_src' },
+    },
+    productFinancials: { p_src: { ownerId: 'o1', costPrice: 42.5 } },
+  });
+  const trRes = await syncFinancialRecord(adapter, { kind: 'transfer_product', entityId: 'p_dst', ownerId: 'o1' });
+  assert.equal(trRes.ok, true);
+  assert.equal('costPrice' in trRes, false);
+  assert.equal(adapter.store.productFinancials.p_dst.costPrice, 42.5);
+
+  // Also ensure saleFinancials/transactionFinancials persisted docs never carry extra field `missingCostCount`
+  adapter.store.sales.s_clean = { ownerId: 'o1', subtotal: 100, items: [{ productId: 'p_missing', qty: 1 }] };
+  const sCleanRes = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_clean', ownerId: 'o1' });
+  assert.equal(sCleanRes.ok, true);
+  assert.equal(sCleanRes.missingCostCount, 1);
+  assert.equal('missingCostCount' in adapter.store.saleFinancials.s_clean, false);
+
+  // 2) resolveAuthenticatedWorkspace works WITHOUT ERP_WORKSPACE_OWNER_ID
+  const mockDocs = {
+    'appUsers/u_active': { ownerId: { stringValue: 'owner_ws' }, role: { stringValue: 'cashier' }, active: { booleanValue: true }, displayName: { stringValue: 'Cashier' } },
+    'appUsers/u_inactive': { ownerId: { stringValue: 'owner_ws' }, role: { stringValue: 'cashier' }, active: { booleanValue: false } },
+    'settings/u_owner': { ownerId: { stringValue: 'u_owner' } },
+  };
+  const provider = createFirestoreErpDataProvider({
+    projectId: 'test-proj',
+    databaseId: 'test-db',
+    ownerId: '',
+    tokenProvider: async () => 'fake-token',
+    fetchImpl: async (url) => {
+      const m = String(url).match(/documents\/([^/]+)\/([^/?]+)$/);
+      const key = m ? `${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}` : '';
+      if (!mockDocs[key]) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify({ name: `projects/test-proj/databases/test-db/documents/${key}`, fields: mockDocs[key] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  const activeWs = await provider.resolveAuthenticatedWorkspace('u_active');
+  assert.deepEqual(activeWs, { uid: 'u_active', ownerId: 'owner_ws', role: 'cashier', active: true, displayName: 'Cashier' });
+  const inactiveWs = await provider.resolveAuthenticatedWorkspace('u_inactive');
+  assert.equal(inactiveWs.active, false);
+  const ownerWs = await provider.resolveAuthenticatedWorkspace('u_owner');
+  assert.deepEqual(ownerWs, { uid: 'u_owner', ownerId: 'u_owner', role: 'owner', active: true, displayName: 'owner' });
+  const unknownWs = await provider.resolveAuthenticatedWorkspace('u_unknown');
+  assert.equal(unknownWs, null);
+
+  // 3) Live HTTP test of server.js POST /api/financial-sync
+  const port = 18500 + Math.floor(Math.random() * 1000);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'erp-fin-sync-test-'));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      WA_AGENT_STORE_BACKEND: 'file',
+      WA_AGENT_STATE_FILE: path.join(tmpDir, 'state.json'),
+      ALLOW_TEST_AUTH: 'true',
+      ERP_WORKSPACE_OWNER_ID: 'owner_test',
+      TEST_AUTH_USERS_JSON: JSON.stringify({
+        'tok-inactive': { uid: 'u1', ownerId: 'owner_test', role: 'cashier', active: false },
+        'tok-active': { uid: 'u2', ownerId: 'owner_test', role: 'cashier', active: true },
+      }),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('server.js startup timeout')), 10_000);
+      child.stdout.on('data', (chunk) => {
+        if (String(chunk).includes('Server listening')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`server.js exited early with code ${code}`));
+      });
+    });
+
+    const base = `http://127.0.0.1:${port}`;
+    const rUnauth = await fetch(`${base}/api/financial-sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'sale', entityId: 's1' }),
+    });
+    assert.equal(rUnauth.status, 401);
+    assert.equal((await rUnauth.json()).code, 'UNAUTHORIZED');
+
+    const rInactive = await fetch(`${base}/api/financial-sync`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-inactive', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'sale', entityId: 's1' }),
+    });
+    assert.equal(rInactive.status, 403);
+    assert.equal((await rInactive.json()).code, 'FORBIDDEN');
+
+    const rBadKind = await fetch(`${base}/api/financial-sync`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-active', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'evil_kind', entityId: 's1' }),
+    });
+    assert.equal(rBadKind.status, 400);
+    assert.equal((await rBadKind.json()).code, 'INVALID_PARAMS');
+  } finally {
+    child.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 4) StoreContext static checks: read-only canViewCosts vs write canWriteCostsSessionFlag + owner-only restore
+  const storeCtx = fs.readFileSync(path.join(process.cwd(), 'src/context/StoreContext.tsx'), 'utf8');
+  assert.match(storeCtx, /const canWriteCostsSessionFlag =/);
+  assert.match(storeCtx, /sourceSaleId: saleRef\.id/);
+  assert.match(storeCtx, /originalSaleId: sale\.id/);
+  assert.match(storeCtx, /sourceProductId: prod\.id/);
+  assert.match(storeCtx, /notifyServerFinancialSync\('trade_in_product'/);
+  assert.match(storeCtx, /notifyServerFinancialSync\('transaction_return'/);
+  assert.match(storeCtx, /notifyServerFinancialSync\('repair'/);
+  assert.match(storeCtx, /notifyServerFinancialSync\('transfer_product'/);
+  assert.match(storeCtx, /if \(!isOwner\) \{\s*pushToast\('استعادة النسخة الاحتياطية مقتصرة على المالك فقط\.'/);
+  assert.doesNotMatch(storeCtx, /if \(canViewCostsSessionFlag\)\s*\{\s*(?:batch|transaction|trx)\.set/);
 });

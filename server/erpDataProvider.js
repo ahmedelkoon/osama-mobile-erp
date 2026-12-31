@@ -465,10 +465,39 @@ export function createFirestoreErpDataProvider(options = {}) {
     };
   };
 
+  /**
+   * Resolves a verified Firebase Auth UID to its workspace ownerId and role (read-only).
+   * Unlike getAppUserRole(), this works on Cloud Run even when ERP_WORKSPACE_OWNER_ID is not set,
+   * deriving ownerId strictly from Firestore `appUsers/{uid}` or `settings/{uid}`.
+   */
+  const resolveAuthenticatedWorkspace = async (uid) => {
+    const cleanUid = String(uid || '').trim();
+    if (!cleanUid || !projectId || !databaseId) return null;
+    if (ownerId && cleanUid === ownerId) {
+      return { uid: cleanUid, ownerId, role: 'owner', active: true, displayName: 'owner' };
+    }
+    const userDoc = await getDocument('appUsers', cleanUid);
+    if (userDoc && typeof userDoc.ownerId === 'string' && userDoc.ownerId.trim()) {
+      return {
+        uid: cleanUid,
+        ownerId: String(userDoc.ownerId).trim(),
+        role: String(userDoc.role || 'viewer'),
+        active: userDoc.active !== false,
+        displayName: String(userDoc.displayName || userDoc.username || cleanUid),
+      };
+    }
+    const settingsDoc = await getDocument('settings', cleanUid);
+    if (settingsDoc && String(settingsDoc.ownerId || '').trim() === cleanUid) {
+      return { uid: cleanUid, ownerId: cleanUid, role: 'owner', active: true, displayName: 'owner' };
+    }
+    return null;
+  };
+
   return {
     isConfigured,
     getProjectInfo: () => ({ projectId, databaseId, hasOwnerId: Boolean(ownerId) }),
     fetchDataset,
     getAppUserRole,
+    resolveAuthenticatedWorkspace,
   };
 }
