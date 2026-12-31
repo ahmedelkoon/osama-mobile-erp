@@ -296,3 +296,56 @@ test('6. Public docs: legacy sensitive fields unreadable to unauthorized and unw
   await assertSucceeds(cashierDb.collection('products').doc('p_legacy').get());
   await assertSucceeds(cashierDb.collection('sales').doc('s_legacy').set(makeSaleDoc(OWNER_ID, nowIso, { status: 'partial_returned' })));
 });
+
+test('7. v2.48 legacy write payloads are DENIED; stripped v2.49 payloads remain ALLOWED', async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  const nowIso = new Date().toISOString();
+
+  const product = {
+    ownerId: OWNER_ID, sku: 'COMPAT-1', name: 'صنف توافق', warehouse: 'parts',
+    category: 'قطع', brand: '', imei: '', condition: '', qty: 5, minQty: 1,
+    retailPrice: 100, wholesalePrice: 90, showInStore: false, storePrice: 100,
+    notes: '', updatedAt: nowIso,
+  };
+  const repair = {
+    ownerId: OWNER_ID, ticketNo: 'COMPAT-R1', customerName: 'عميل',
+    customerPhone: '', deviceBrand: 'X', deviceModel: 'Y', imei: '',
+    issue: 'عطل', technician: '', status: 'received', deposit: 0,
+    estimatedCost: 200, finalCost: 0, warrantyDays: 14, notes: '',
+    createdAt: nowIso, updatedAt: nowIso,
+  };
+  const transaction = {
+    ownerId: OWNER_ID, refNo: 'COMPAT-T1', type: 'purchase',
+    direction: 'out', walletName: 'خزينة المحل', amount: 500, fee: 0,
+    partyName: 'مورد', category: 'شراء', note: 'فاتورة شراء',
+    createdAt: nowIso,
+  };
+
+  // The v2.48 schema writes financial cost fields into public ERP documents.
+  // These writes must remain blocked: Firestore cannot redact individual fields
+  // from a document returned to a client.
+  await assertFails(ownerDb.collection('products').doc('compat_old_product').set({
+    ...product, costPrice: 60,
+  }));
+  await assertFails(ownerDb.collection('sales').doc('compat_old_sale').set(
+    makeSaleDoc(OWNER_ID, nowIso, { costTotal: 60, profit: 40 }),
+  ));
+  await assertFails(ownerDb.collection('repairs').doc('compat_old_repair').set({
+    ...repair, partsCost: 150,
+  }));
+  await assertFails(ownerDb.collection('transactions').doc('compat_old_transaction').set({
+    ...transaction, costTotal: 500, profit: 0,
+  }));
+
+  // The stripped schema used by the new client is accepted for the same
+  // document families, so the safe path is a coordinated client/rules cutover.
+  await assertSucceeds(ownerDb.collection('products').doc('compat_clean_product').set(product));
+  await assertSucceeds(ownerDb.collection('sales').doc('compat_clean_sale').set(
+    makeSaleDoc(OWNER_ID, nowIso),
+  ));
+  await assertSucceeds(ownerDb.collection('repairs').doc('compat_clean_repair').set(repair));
+  await assertSucceeds(ownerDb.collection('transactions').doc('compat_clean_transaction').set(transaction));
+});
