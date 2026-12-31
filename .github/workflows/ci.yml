@@ -47,8 +47,11 @@ jobs:
       - name: Financial isolation and migration tests
         run: npm run test:isolation
 
-      - name: Audit and client privacy tests
+      - name: Audit tests
         run: npm run test:audit
+
+      - name: Financial privacy client tests
+        run: npm run test:privacy
 
       - name: WhatsApp agent tests
         run: npm run test:whatsapp
