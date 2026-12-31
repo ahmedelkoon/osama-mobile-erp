@@ -1,4 +1,4 @@
-import type { Product, RepairTicket, Sale, SaleLineItem } from '../types';
+import type { Product, RepairTicket, Sale, SaleLineItem, Transaction } from '../types';
 
 export interface ProductFinancialDoc {
   ownerId: string;
@@ -18,6 +18,15 @@ export interface RepairFinancialDoc {
   ownerId: string;
   partsCost: number;
   lineCosts?: number[];
+  updatedAt?: string;
+}
+
+export interface TransactionFinancialDoc {
+  ownerId: string;
+  costTotal?: number;
+  profit?: number;
+  priorCostPrices?: number[];
+  purchaseUnitCosts?: number[];
   updatedAt?: string;
 }
 
@@ -142,4 +151,56 @@ export function mergeRepairWithFinancials(
       })
     : repair.partsLog;
   return { ...repair, partsCost, ...(partsLog ? { partsLog } : {}) };
+}
+
+export function stripTransactionFinancials<T extends Partial<Transaction>>(
+  tx: T
+): Omit<T, 'costTotal' | 'profit' | 'items'> & { items?: Transaction['items'] } {
+  const { costTotal: _ct, profit: _p, items, ...safe } = tx;
+  if (!Array.isArray(items)) return safe;
+  const isPurchaseDoc = String(tx.type || '') === 'purchase' || String(tx.type || '') === 'purchase_return';
+  return {
+    ...safe,
+    items: items.map((li) => {
+      const { priorCostPrice: _pc, ...safeLine } = li;
+      return isPurchaseDoc ? { ...safeLine, unitPrice: 0 } : safeLine;
+    }),
+  };
+}
+
+export function mergeTransactionWithFinancials(
+  tx: Transaction,
+  fin: TransactionFinancialDoc | undefined,
+  canViewCosts: boolean
+): Transaction {
+  if (!canViewCosts) {
+    return stripTransactionFinancials(tx) as Transaction;
+  }
+  const isPurchaseDoc = String(tx.type || '') === 'purchase' || String(tx.type || '') === 'purchase_return';
+  const costTotal =
+    fin?.costTotal !== undefined ? Number(fin.costTotal) : tx.costTotal;
+  const profit = fin?.profit !== undefined ? Number(fin.profit) : tx.profit;
+  const items = Array.isArray(tx.items)
+    ? tx.items.map((li, idx) => {
+        const priorCostPrice =
+          fin?.priorCostPrices?.[idx] !== undefined
+            ? Number(fin.priorCostPrices[idx])
+            : li.priorCostPrice;
+        const unitPrice =
+          isPurchaseDoc && fin?.purchaseUnitCosts?.[idx] !== undefined
+            ? Number(fin.purchaseUnitCosts[idx])
+            : li.unitPrice;
+        return {
+          ...li,
+          unitPrice,
+          ...(priorCostPrice !== undefined ? { priorCostPrice } : {}),
+        };
+      })
+    : tx.items;
+  return {
+    ...tx,
+    ...(costTotal !== undefined ? { costTotal } : {}),
+    ...(profit !== undefined ? { profit } : {}),
+    ...(items ? { items } : {}),
+  };
 }

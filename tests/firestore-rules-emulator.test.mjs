@@ -112,6 +112,7 @@ beforeEach(async () => {
     await db.collection('productFinancials').doc('p1').set({ ownerId: OWNER_ID, costPrice: 60 });
     await db.collection('saleFinancials').doc('s1').set({ ownerId: OWNER_ID, costTotal: 60, profit: 40, lineCosts: [60] });
     await db.collection('repairFinancials').doc('r1').set({ ownerId: OWNER_ID, partsCost: 150, lineCosts: [150] });
+    await db.collection('transactionFinancials').doc('t1').set({ ownerId: OWNER_ID, costTotal: 500, purchaseUnitCosts: [50], priorCostPrices: [45] });
     await db.collection('salePrivateNotes').doc('s1').set({ ownerId: OWNER_ID, internalNote: 'سري للمدير فقط' });
   });
 });
@@ -152,7 +153,7 @@ test('3. Invalid createdAt strings and impossible calendar dates are DENIED even
   }
 });
 
-test('4. Restricted financial & private-note collections enforce read/write RBAC and schema allowlists', async () => {
+test('4. Restricted financial & private-note collections (incl. transactionFinancials) enforce read/write RBAC and schema allowlists', async () => {
   const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const costDb = testEnv.authenticatedContext(COST_STAFF_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
   const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
@@ -161,29 +162,36 @@ test('4. Restricted financial & private-note collections enforce read/write RBAC
     firebase: { sign_in_provider: 'google.com' },
   }).firestore();
 
-  // Unauthorized cashier DENIED read AND write on all 4 collections
+  // Unauthorized cashier DENIED read AND write on all 5 collections
   await assertFails(cashierDb.collection('productFinancials').doc('p1').get());
   await assertFails(cashierDb.collection('saleFinancials').doc('s1').get());
   await assertFails(cashierDb.collection('repairFinancials').doc('r1').get());
+  await assertFails(cashierDb.collection('transactionFinancials').doc('t1').get());
   await assertFails(cashierDb.collection('salePrivateNotes').doc('s1').get());
   await assertFails(cashierDb.collection('productFinancials').doc('p2').set({ ownerId: OWNER_ID, costPrice: 10 }));
   await assertFails(cashierDb.collection('saleFinancials').doc('s2').set({ ownerId: OWNER_ID, costTotal: 10, profit: 5 }));
+  await assertFails(cashierDb.collection('transactionFinancials').doc('t2').set({ ownerId: OWNER_ID, costTotal: 100 }));
   await assertFails(cashierDb.collection('salePrivateNotes').doc('s2').set({ ownerId: OWNER_ID, internalNote: 'no' }));
 
-  // Cost-authorized staff ALLOWED on 3 cost collections, DENIED on salePrivateNotes
+  // Cost-authorized staff ALLOWED on 4 cost collections, DENIED on salePrivateNotes
   await assertSucceeds(costDb.collection('productFinancials').doc('p1').get());
   await assertSucceeds(costDb.collection('saleFinancials').doc('s1').get());
   await assertSucceeds(costDb.collection('repairFinancials').doc('r1').get());
+  await assertSucceeds(costDb.collection('transactionFinancials').doc('t1').get());
   await assertFails(costDb.collection('salePrivateNotes').doc('s1').get());
 
   // Schema allowlist rejects extra keys and immutable ownerId mutation
   await assertFails(mgrDb.collection('productFinancials').doc('p_bad').set({ ownerId: OWNER_ID, costPrice: 50, evil: true }));
+  await assertFails(mgrDb.collection('transactionFinancials').doc('t_bad').set({ ownerId: OWNER_ID, costTotal: 50, evil: true }));
+  await assertFails(mgrDb.collection('transactionFinancials').doc('t1').update({ ownerId: 'other-owner' }));
   await assertFails(mgrDb.collection('salePrivateNotes').doc('s1').update({ ownerId: 'other-owner' }));
 
-  // Manager & Owner ALLOWED on all 4
+  // Manager & Owner ALLOWED on all 5
   await assertSucceeds(mgrDb.collection('productFinancials').doc('p1').get());
+  await assertSucceeds(mgrDb.collection('transactionFinancials').doc('t1').get());
   await assertSucceeds(mgrDb.collection('salePrivateNotes').doc('s1').get());
   await assertSucceeds(ownerDb.collection('saleFinancials').doc('s1').get());
+  await assertSucceeds(ownerDb.collection('transactionFinancials').doc('t1').get());
   await assertSucceeds(ownerDb.collection('salePrivateNotes').doc('s1').get());
 });
 

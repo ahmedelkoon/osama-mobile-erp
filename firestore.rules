@@ -683,6 +683,26 @@ service cloud.firestore {
       allow delete: if isWorkspaceManager(resource.data.ownerId);
     }
 
+    match /transactionFinancials/{txId} {
+      allow get, list: if canViewCostFinancials(resource.data.ownerId);
+      allow create: if canViewCostFinancials(request.resource.data.ownerId)
+        && request.resource.data.keys().hasAll(['ownerId'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'updatedAt'])
+        && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
+        && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
+        && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
+        && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
+        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
+      allow update: if canViewCostFinancials(resource.data.ownerId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'updatedAt'])
+        && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
+        && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
+        && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
+        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
+      allow delete: if isWorkspaceManager(resource.data.ownerId);
+    }
+
     match /salePrivateNotes/{saleId} {
       allow get, list: if isWorkspaceManager(resource.data.ownerId);
       allow create: if isWorkspaceManager(request.resource.data.ownerId)

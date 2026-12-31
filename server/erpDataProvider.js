@@ -155,6 +155,80 @@ export function createGoogleAccessTokenProvider({
  * - Exposes ONLY query/get methods — ZERO write/patch/delete/commit capability.
  * - Workspace ownerId is ALWAYS server-configured (callers can NEVER override ownerId).
  */
+/**
+ * Pure helper merging isolated read-only financial collections into public ERP docs
+ * exclusively for server-side authorized owner reporting.
+ */
+export function mergeIsolatedErpFinancials({
+  products = [],
+  sales = [],
+  repairs = [],
+  transactions = [],
+  productFinancials = [],
+  saleFinancials = [],
+  repairFinancials = [],
+  transactionFinancials = [],
+}) {
+  const byId = (arr) => {
+    const map = new Map();
+    for (const d of arr) if (d?.id) map.set(d.id, d);
+    return map;
+  };
+  const pf = byId(productFinancials);
+  const sf = byId(saleFinancials);
+  const rf = byId(repairFinancials);
+  const tf = byId(transactionFinancials);
+
+  return {
+    products: products.map((p) => {
+      const f = pf.get(p.id);
+      return f && f.costPrice !== undefined ? { ...p, costPrice: Number(f.costPrice) || 0 } : p;
+    }),
+    sales: sales.map((s) => {
+      const f = sf.get(s.id);
+      if (!f) return s;
+      const items = Array.isArray(s.items)
+        ? s.items.map((li, idx) =>
+            f.lineCosts?.[idx] !== undefined ? { ...li, costPrice: Number(f.lineCosts[idx]) || 0 } : li
+          )
+        : s.items;
+      return {
+        ...s,
+        ...(f.costTotal !== undefined ? { costTotal: Number(f.costTotal) || 0 } : {}),
+        ...(f.profit !== undefined ? { profit: Number(f.profit) || 0 } : {}),
+        ...(items ? { items } : {}),
+      };
+    }),
+    repairs: repairs.map((r) => {
+      const f = rf.get(r.id);
+      return f && f.partsCost !== undefined ? { ...r, partsCost: Number(f.partsCost) || 0 } : r;
+    }),
+    transactions: transactions.map((t) => {
+      const f = tf.get(t.id);
+      if (!f) return t;
+      const isPurchaseDoc = t.type === 'purchase' || t.type === 'purchase_return';
+      const items = Array.isArray(t.items)
+        ? t.items.map((li, idx) => ({
+            ...li,
+            ...(isPurchaseDoc && f.purchaseUnitCosts?.[idx] !== undefined
+              ? { unitPrice: Number(f.purchaseUnitCosts[idx]) || 0 }
+              : {}),
+            ...(f.priorCostPrices?.[idx] !== undefined
+              ? { priorCostPrice: Number(f.priorCostPrices[idx]) || 0 }
+              : {}),
+          }))
+        : t.items;
+      return {
+        ...t,
+        ...(f.costTotal !== undefined ? { costTotal: Number(f.costTotal) || 0 } : {}),
+        ...(f.profit !== undefined ? { profit: Number(f.profit) || 0 } : {}),
+        ...(items ? { items } : {}),
+      };
+    }),
+  };
+}
+
+
 export function createFirestoreErpDataProvider(options = {}) {
   const cfg = loadFirebaseConfig();
   const projectId = String(options.projectId || process.env.FIRESTORE_PROJECT_ID || cfg.projectId || '').trim();
@@ -255,14 +329,21 @@ export function createFirestoreErpDataProvider(options = {}) {
 
   /**
    * Fetches the full read-only ERP dataset for the configured workspace ownerId.
-   * Paginates past 5000 docs and reports any collection hitting the hard ceiling via `_meta.truncatedCollections`.
+   * Merges isolated financial collections strictly server-side for authorized owner reports.
    * Never mutates any ERP document.
    */
   const fetchDataset = async () => {
     if (!isConfigured()) {
       throw new Error('ERP_DATA_PROVIDER_NOT_CONFIGURED');
     }
-    const [salesR, txR, custR, prodR, repR, instR, settingsDoc] =
+    const safeQuery = async (col) => {
+      try {
+        return await queryByOwner(col);
+      } catch {
+        return { docs: [], truncated: false };
+      }
+    };
+    const [salesR, txR, custR, prodR, repR, instR, pfR, sfR, rfR, tfR, settingsDoc] =
       await Promise.all([
         queryByOwner('sales'),
         queryByOwner('transactions'),
@@ -270,6 +351,10 @@ export function createFirestoreErpDataProvider(options = {}) {
         queryByOwner('products'),
         queryByOwner('repairs'),
         queryByOwner('installments'),
+        safeQuery('productFinancials'),
+        safeQuery('saleFinancials'),
+        safeQuery('repairFinancials'),
+        safeQuery('transactionFinancials'),
         getDocument('settings', ownerId),
       ]);
 
@@ -281,12 +366,23 @@ export function createFirestoreErpDataProvider(options = {}) {
     if (repR.truncated) truncatedCollections.push('repairs');
     if (instR.truncated) truncatedCollections.push('installments');
 
-    return {
-      sales: salesR.docs,
-      transactions: txR.docs,
-      customers: custR.docs,
+    const merged = mergeIsolatedErpFinancials({
       products: prodR.docs,
+      sales: salesR.docs,
       repairs: repR.docs,
+      transactions: txR.docs,
+      productFinancials: pfR.docs,
+      saleFinancials: sfR.docs,
+      repairFinancials: rfR.docs,
+      transactionFinancials: tfR.docs,
+    });
+
+    return {
+      sales: merged.sales,
+      transactions: merged.transactions,
+      customers: custR.docs,
+      products: merged.products,
+      repairs: merged.repairs,
       installments: instR.docs,
       settings: settingsDoc || {},
       _meta: {

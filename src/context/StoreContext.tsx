@@ -47,13 +47,16 @@ import {
   mergeProductWithFinancials,
   mergeRepairWithFinancials,
   mergeSaleWithFinancials,
+  mergeTransactionWithFinancials,
   stripProductFinancials,
   stripRepairFinancials,
   stripSaleFinancials,
+  stripTransactionFinancials,
   type ProductFinancialDoc,
   type RepairFinancialDoc,
   type SaleFinancialDoc,
   type SalePrivateNoteDoc,
+  type TransactionFinancialDoc,
 } from '../utils/financialPrivacy';
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
 import { playToastSound } from '../utils/sounds';
@@ -445,9 +448,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [saleFinancials, setSaleFinancials] = useState<Record<string, SaleFinancialDoc>>({});
   const [repairFinancials, setRepairFinancials] = useState<Record<string, RepairFinancialDoc>>({});
   const [salePrivateNotes, setSalePrivateNotes] = useState<Record<string, SalePrivateNoteDoc>>({});
+  const [transactionFinancials, setTransactionFinancials] = useState<Record<string, TransactionFinancialDoc>>({});
   const [installments, setInstallments] = useState<InstallmentContract[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [rawTransactions, setRawTransactions] = useState<Transaction[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [shifts, setShifts] = useState<ShiftSession[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -471,6 +475,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const repairs = useMemo<RepairTicket[]>(
     () => rawRepairs.map((r) => mergeRepairWithFinancials(r, repairFinancials[r.id], canViewCostsSessionFlag)),
     [rawRepairs, repairFinancials, canViewCostsSessionFlag]
+  );
+  const transactions = useMemo<Transaction[]>(
+    () => rawTransactions.map((t) => mergeTransactionWithFinancials(t, transactionFinancials[t.id], canViewCostsSessionFlag)),
+    [rawTransactions, transactionFinancials, canViewCostsSessionFlag]
   );
   const [settings, setSettings] = useState<ShopSettings>({
     ...DEFAULT_SETTINGS,
@@ -520,9 +528,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setSaleFinancials({});
       setRepairFinancials({});
       setSalePrivateNotes({});
+      setTransactionFinancials({});
       setInstallments([]);
       setCustomers([]);
-      setTransactions([]);
+      setRawTransactions([]);
       setStaff([]);
       setAppUsers([]);
       setSettings({ ...DEFAULT_SETTINGS, ownerId: '', updatedAt: nowIso() });
@@ -809,9 +818,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (hasAnyTab(['dashboard', 'transfers', 'sales', 'reports'])) {
-        subscribeCol<Transaction>('transactions', setTransactions);
+        const q = query(collection(db, 'transactions'), where('ownerId', '==', activeOwnerId));
+        unsubs.push(
+          onSnapshot(
+            q,
+            (snap) => {
+              const list = snap.docs
+                .map((d) => {
+                  const raw = { id: d.id, ...(d.data() as Omit<Transaction, 'id'>) } as Transaction;
+                  return canViewCostsSession ? raw : (stripTransactionFinancials(raw) as Transaction);
+                })
+                .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+              setRawTransactions(list);
+            },
+            (err) => {
+              try {
+                handleFirestoreError(err, OperationType.LIST, 'transactions');
+              } catch {
+                pushToast('تعذّر تحميل بيانات transactions', 'error');
+              }
+            }
+          )
+        );
+        if (canViewCostsSession) {
+          subscribeMap<TransactionFinancialDoc & Record<string, unknown>>('transactionFinancials', setTransactionFinancials as never);
+        } else {
+          setTransactionFinancials({});
+        }
       } else {
-        setTransactions([]);
+        setRawTransactions([]);
+        setTransactionFinancials({});
       }
 
       subscribeCol<ShiftSession>('shifts', setShifts);
@@ -2232,8 +2268,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         items: returnedLineItems.slice(0, 100),
         invoiceTotal: sale.total,
         discountAmount: sale.discount || 0,
-        costTotal: -Math.abs(Number(sale.costTotal) || 0),
-        profit: -(Number(sale.profit) || 0),
         ...(sale.salespersonId ? { salespersonId: sale.salespersonId } : {}),
         ...(sale.salespersonName ? { salespersonName: sale.salespersonName } : {}),
         originalRefNo: sale.invoiceNo,
@@ -2241,6 +2275,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
+      if (canViewCostsSessionFlag) {
+        batch.set(doc(db, 'transactionFinancials', txRef.id), {
+          ownerId: u.uid,
+          costTotal: -Math.abs(Number(sale.costTotal) || 0),
+          profit: -(Number(sale.profit) || 0),
+          updatedAt: ts,
+        });
+      }
       await batch.commit();
       pushToast(
         restockedCount > 0
@@ -2488,8 +2530,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           })),
           invoiceTotal: totalRefund,
           discountAmount: Math.round((rawItemsValue - afterDisc) * 100) / 100,
-          costTotal: -returnedCostTotal,
-          profit: -returnedProfit,
           ...(freshSale.salespersonId ? { salespersonId: freshSale.salespersonId } : {}),
           ...(freshSale.salespersonName ? { salespersonName: freshSale.salespersonName } : {}),
           originalRefNo: freshSale.invoiceNo,
@@ -2497,6 +2537,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdAt: ts,
         };
         transaction.set(txRef, txPayload);
+        if (canViewCostsSessionFlag) {
+          transaction.set(doc(db, 'transactionFinancials', txRef.id), {
+            ownerId: u.uid,
+            costTotal: -returnedCostTotal,
+            profit: -returnedProfit,
+            updatedAt: ts,
+          });
+        }
         return { id: txRef.id, ...txPayload } as Transaction;
       });
 
@@ -3360,21 +3408,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: supplier?.name || supplierName || 'مورد نقدي',
         category: remainingDebt > 0 ? 'فاتورة شراء (آجل / جزئي)' : 'فاتورة شراء نقدي',
         note: `${note ? `${note} — ` : ''}${summary} | إجمالي ${netTotal.toLocaleString('en-US')} ${cur}${cleanDiscount > 0 ? ` (خصم ${cleanDiscount})` : ''}${remainingDebt > 0 ? ` | متبقي للمورد ${remainingDebt.toLocaleString('en-US')} ${cur}` : ''}`.slice(0, 490),
-        items: valid.map((i) => {
-          const prod = products.find((p) => p.id === i.productId);
-          return {
-            productId: i.productId,
-            sku: i.sku || '',
-            name: i.name,
-            qty: i.qty,
-            unitPrice: Math.round(i.unitCost * netFactor * 100) / 100,
-            ...(prod ? { priorCostPrice: Math.max(0, Number(prod.costPrice) || 0) } : {}),
-          };
-        }),
+        items: valid.map((i) => ({
+          productId: i.productId,
+          sku: i.sku || '',
+          name: i.name,
+          qty: i.qty,
+          unitPrice: canViewCostsSessionFlag ? Math.round(i.unitCost * netFactor * 100) / 100 : 0,
+        })),
         invoiceTotal: netTotal,
         discountAmount: cleanDiscount,
         extraChargesTotal: cleanExtra,
-        costTotal: netTotal,
         ...(cleanExtraList.length > 0 ? { extraCharges: cleanExtraList } : {}),
         ...(salespersonId ? { salespersonId: String(salespersonId).slice(0, 128) } : {}),
         ...(salespersonName ? { salespersonName: String(salespersonName).trim().slice(0, 160) } : {}),
@@ -3382,6 +3425,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
+      if (canViewCostsSessionFlag) {
+        batch.set(doc(db, 'transactionFinancials', txRef.id), {
+          ownerId: u.uid,
+          costTotal: netTotal,
+          purchaseUnitCosts: valid.map((i) => Math.round(i.unitCost * netFactor * 100) / 100),
+          priorCostPrices: valid.map((i) => {
+            const prod = products.find((p) => p.id === i.productId);
+            return prod ? Math.max(0, Number(prod.costPrice) || 0) : 0;
+          }),
+          updatedAt: ts,
+        });
+      }
 
       await batch.commit();
       pushToast(`تم اعتماد فاتورة الشراء ${refNo} (${valid.length} صنف) وحساب متوسط التكلفة المرجح بنجاح!`, 'success');
