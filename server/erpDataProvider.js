@@ -174,38 +174,64 @@ export function mergeIsolatedErpFinancials({
     for (const d of arr) if (d?.id) map.set(d.id, d);
     return map;
   };
+  const sameOwner = (pub, fin) =>
+    !pub?.ownerId || !fin?.ownerId || String(pub.ownerId) === String(fin.ownerId);
+
   const pf = byId(productFinancials);
   const sf = byId(saleFinancials);
   const rf = byId(repairFinancials);
   const tf = byId(transactionFinancials);
 
+  const missingSaleFinancialIds = [];
+
+  const mergedSales = sales.map((s) => {
+    const f = sf.get(s.id);
+    if (!f || !sameOwner(s, f)) {
+      if (s.status === 'completed' && s.costTotal === undefined && s.profit === undefined) {
+        missingSaleFinancialIds.push(s.id);
+      }
+      return s;
+    }
+    const items = Array.isArray(s.items)
+      ? s.items.map((li, idx) =>
+          f.lineCosts?.[idx] !== undefined ? { ...li, costPrice: Number(f.lineCosts[idx]) || 0 } : li
+        )
+      : s.items;
+    return {
+      ...s,
+      ...(f.costTotal !== undefined ? { costTotal: Number(f.costTotal) || 0 } : {}),
+      ...(f.profit !== undefined ? { profit: Number(f.profit) || 0 } : {}),
+      ...(items ? { items } : {}),
+    };
+  });
+
   return {
     products: products.map((p) => {
       const f = pf.get(p.id);
-      return f && f.costPrice !== undefined ? { ...p, costPrice: Number(f.costPrice) || 0 } : p;
+      return f && sameOwner(p, f) && f.costPrice !== undefined
+        ? { ...p, costPrice: Number(f.costPrice) || 0 }
+        : p;
     }),
-    sales: sales.map((s) => {
-      const f = sf.get(s.id);
-      if (!f) return s;
-      const items = Array.isArray(s.items)
-        ? s.items.map((li, idx) =>
-            f.lineCosts?.[idx] !== undefined ? { ...li, costPrice: Number(f.lineCosts[idx]) || 0 } : li
-          )
-        : s.items;
-      return {
-        ...s,
-        ...(f.costTotal !== undefined ? { costTotal: Number(f.costTotal) || 0 } : {}),
-        ...(f.profit !== undefined ? { profit: Number(f.profit) || 0 } : {}),
-        ...(items ? { items } : {}),
-      };
-    }),
+    sales: mergedSales,
     repairs: repairs.map((r) => {
       const f = rf.get(r.id);
-      return f && f.partsCost !== undefined ? { ...r, partsCost: Number(f.partsCost) || 0 } : r;
+      if (!f || !sameOwner(r, f)) return r;
+      const partsLog = Array.isArray(r.partsLog)
+        ? r.partsLog.map((pl, idx) =>
+            f.lineCosts?.[idx] !== undefined
+              ? { ...pl, cost: Number(f.lineCosts[idx]) || 0 }
+              : pl
+          )
+        : r.partsLog;
+      return {
+        ...r,
+        ...(f.partsCost !== undefined ? { partsCost: Number(f.partsCost) || 0 } : {}),
+        ...(partsLog ? { partsLog } : {}),
+      };
     }),
     transactions: transactions.map((t) => {
       const f = tf.get(t.id);
-      if (!f) return t;
+      if (!f || !sameOwner(t, f)) return t;
       const isPurchaseDoc = t.type === 'purchase' || t.type === 'purchase_return';
       const items = Array.isArray(t.items)
         ? t.items.map((li, idx) => ({
@@ -225,6 +251,10 @@ export function mergeIsolatedErpFinancials({
         ...(items ? { items } : {}),
       };
     }),
+    _financialWarnings: {
+      missingSaleFinancialCount: missingSaleFinancialIds.length,
+      missingSaleFinancialIds: missingSaleFinancialIds.slice(0, 50),
+    },
   };
 }
 
@@ -336,11 +366,15 @@ export function createFirestoreErpDataProvider(options = {}) {
     if (!isConfigured()) {
       throw new Error('ERP_DATA_PROVIDER_NOT_CONFIGURED');
     }
-    const safeQuery = async (col) => {
+    const financialFetchErrors = [];
+    const trackedFinancialQuery = async (col) => {
       try {
         return await queryByOwner(col);
-      } catch {
-        return { docs: [], truncated: false };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || 'unknown');
+        financialFetchErrors.push({ collection: col, error: msg });
+        console.error(`[ERP_FINANCIAL_FETCH_ERROR] collection=${col} error=${msg}`);
+        return { docs: [], truncated: false, failed: true };
       }
     };
     const [salesR, txR, custR, prodR, repR, instR, pfR, sfR, rfR, tfR, settingsDoc] =
@@ -351,10 +385,10 @@ export function createFirestoreErpDataProvider(options = {}) {
         queryByOwner('products'),
         queryByOwner('repairs'),
         queryByOwner('installments'),
-        safeQuery('productFinancials'),
-        safeQuery('saleFinancials'),
-        safeQuery('repairFinancials'),
-        safeQuery('transactionFinancials'),
+        trackedFinancialQuery('productFinancials'),
+        trackedFinancialQuery('saleFinancials'),
+        trackedFinancialQuery('repairFinancials'),
+        trackedFinancialQuery('transactionFinancials'),
         getDocument('settings', ownerId),
       ]);
 
@@ -365,6 +399,10 @@ export function createFirestoreErpDataProvider(options = {}) {
     if (prodR.truncated) truncatedCollections.push('products');
     if (repR.truncated) truncatedCollections.push('repairs');
     if (instR.truncated) truncatedCollections.push('installments');
+    if (pfR.truncated) truncatedCollections.push('productFinancials');
+    if (sfR.truncated) truncatedCollections.push('saleFinancials');
+    if (rfR.truncated) truncatedCollections.push('repairFinancials');
+    if (tfR.truncated) truncatedCollections.push('transactionFinancials');
 
     const merged = mergeIsolatedErpFinancials({
       products: prodR.docs,
@@ -377,6 +415,17 @@ export function createFirestoreErpDataProvider(options = {}) {
       transactionFinancials: tfR.docs,
     });
 
+    const financialDegraded =
+      financialFetchErrors.length > 0 ||
+      truncatedCollections.some((c) => c.endsWith('Financials')) ||
+      merged._financialWarnings.missingSaleFinancialCount > 0;
+
+    if (options.strictFinancials && financialFetchErrors.length > 0) {
+      throw new Error(
+        `ERP_FINANCIAL_FETCH_FAILED: ${financialFetchErrors.map((e) => e.collection).join(', ')}`
+      );
+    }
+
     return {
       sales: merged.sales,
       transactions: merged.transactions,
@@ -388,6 +437,10 @@ export function createFirestoreErpDataProvider(options = {}) {
       _meta: {
         truncatedCollections,
         truncated: truncatedCollections.length > 0,
+        financialFetchErrors,
+        missingSaleFinancialCount: merged._financialWarnings.missingSaleFinancialCount,
+        missingSaleFinancialIds: merged._financialWarnings.missingSaleFinancialIds,
+        financialDegraded,
       },
     };
   };

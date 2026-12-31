@@ -8,6 +8,10 @@ import { createPersistentStore } from './server/persistentStore.js';
 import { createFirestoreStore } from './server/firestoreStore.js';
 import { createFirestoreErpDataProvider } from './server/erpDataProvider.js';
 import {
+  syncFinancialRecord,
+  createFirestoreFinancialSyncAdapter,
+} from './server/financialSync.js';
+import {
   createWhatsAppService,
   handleWebhookVerify,
   normalizePhoneDigits,
@@ -50,6 +54,11 @@ if (persistentStore.isDegraded()) {
 
 // Strictly read-only Firestore REST ERP data provider (NEVER writes to ERP collections)
 const erpDataProvider = createFirestoreErpDataProvider();
+const erpProjectInfo = erpDataProvider.getProjectInfo();
+const financialSyncAdapter = createFirestoreFinancialSyncAdapter({
+  projectId: erpProjectInfo.projectId,
+  databaseId: erpProjectInfo.databaseId,
+});
 
 // Server-side-only instances (dryRun=true by default; zero real messages sent until Ahmed approves)
 const agentService = createAgentService({
@@ -668,6 +677,77 @@ app.post('/api/whatsapp-agent/restore', requireOwnerKey, async (req, res) => {
   } catch (err) {
     console.error('[RESTORE_ERROR]', err instanceof Error ? err.message : 'unknown');
     res.status(400).json({ ok: false, code: 'INVALID_BACKUP', error: 'النسخة الاحتياطية غير صالحة أو تعذر استعادتها.' });
+  }
+});
+
+/**
+ * Authenticated authoritative financial-sync endpoint for workspace members (owner/manager/cashier/technician).
+ * - Derives `ownerId` strictly server-side (never trusts caller body `ownerId`).
+ * - Returns ONLY `{ ok, kind, id, financialDocWritten, missingCostCount }` — NEVER any cost/profit numbers!
+ */
+app.post('/api/financial-sync', async (req, res) => {
+  try {
+    let authOwnerId = String(process.env.ERP_WORKSPACE_OWNER_ID || '').trim();
+    const configuredOwnerKey = process.env.OWNER_ADMIN_KEY || '';
+    const providedOwnerKey = req.get('X-Owner-Admin-Key') || '';
+    const isOwnerKey =
+      Boolean(configuredOwnerKey && providedOwnerKey && timingSafeEqualsStr(providedOwnerKey, configuredOwnerKey));
+
+    if (!isOwnerKey) {
+      const authHeader = req.get('Authorization') || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearer) {
+        return res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required' });
+      }
+      const testUser = getTestAuthUser(bearer);
+      let userRoleInfo = null;
+      if (testUser) {
+        userRoleInfo = testUser;
+      } else {
+        const verified = await verifyFirebaseIdToken(bearer);
+        if (!verified) {
+          return res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Invalid or expired token' });
+        }
+        userRoleInfo = await erpDataProvider.getAppUserRole(verified.uid);
+      }
+      if (!userRoleInfo || userRoleInfo.active === false) {
+        return res.status(403).json({ ok: false, code: 'FORBIDDEN', error: 'الحساب غير مفعّل أو غير مصرح له' });
+      }
+      authOwnerId = String(userRoleInfo.ownerId || authOwnerId).trim();
+    }
+
+    if (!authOwnerId || !financialSyncAdapter.isConfigured()) {
+      return res.status(503).json({
+        ok: false,
+        code: 'FINANCIAL_SYNC_NOT_CONFIGURED',
+        error: 'خدمة المزامنة المالية الخادمية غير مهيأة حالياً.',
+      });
+    }
+
+    const kind = String(req.body?.kind || '').trim();
+    const entityId = String(req.body?.entityId || '').trim();
+    const allowedKinds = new Set(['sale', 'repair', 'trade_in_product', 'transaction_return']);
+    if (!allowedKinds.has(kind) || !entityId) {
+      return res.status(400).json({ ok: false, code: 'INVALID_PARAMS', error: 'نوع العملية أو معرف المستند غير صالح.' });
+    }
+
+    const result = await syncFinancialRecord(financialSyncAdapter, {
+      kind,
+      entityId,
+      ownerId: authOwnerId,
+      strictCosts: req.body?.strictCosts === true,
+    });
+    if (!result.ok) {
+      return res.status(result.status || 400).json(result);
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error('[FINANCIAL_SYNC_ERROR]', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({
+      ok: false,
+      code: 'FINANCIAL_SYNC_FAILED',
+      error: 'تعذرت المزامنة المالية الخادمية حالياً.',
+    });
   }
 });
 

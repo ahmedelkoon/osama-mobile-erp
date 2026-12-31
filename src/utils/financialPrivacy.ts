@@ -153,19 +153,37 @@ export function mergeRepairWithFinancials(
   return { ...repair, partsCost, ...(partsLog ? { partsLog } : {}) };
 }
 
+export function sanitizeTransactionNote(note: string | undefined, isPurchaseDoc: boolean): string | undefined {
+  if (typeof note !== 'string') return note;
+  if (!isPurchaseDoc) return note;
+  // Strip inline purchase unit-cost annotations like "@ 50", "بسعر 50 ج.م", "×10 @ 50"
+  return note
+    .replace(/\s*@\s*[0-9]+(?:[.,][0-9]+)?/g, '')
+    .replace(/بسعر\s+[0-9]+(?:[.,][0-9]+)?(?:\s*[^\s|=،]+)?/g, 'بسعر [محجوب]')
+    .trim();
+}
+
 export function stripTransactionFinancials<T extends Partial<Transaction>>(
   tx: T
 ): Omit<T, 'costTotal' | 'profit' | 'items'> & { items?: Transaction['items'] } {
-  const { costTotal: _ct, profit: _p, items, ...safe } = tx;
-  if (!Array.isArray(items)) return safe;
-  const isPurchaseDoc = String(tx.type || '') === 'purchase' || String(tx.type || '') === 'purchase_return';
-  return {
+  const { costTotal: _ct, profit: _p, items, note, ...safe } = tx;
+  const isPurchaseDoc =
+    String(tx.type || '') === 'purchase' ||
+    String(tx.type || '') === 'purchase_return' ||
+    String(tx.category || '').includes('شراء');
+  const safeNote = sanitizeTransactionNote(note, isPurchaseDoc);
+  const out: Record<string, unknown> = {
     ...safe,
+    ...(safeNote !== undefined ? { note: safeNote } : {}),
+  };
+  if (!Array.isArray(items)) return out as Omit<T, 'costTotal' | 'profit' | 'items'> & { items?: Transaction['items'] };
+  return {
+    ...out,
     items: items.map((li) => {
       const { priorCostPrice: _pc, ...safeLine } = li;
       return isPurchaseDoc ? { ...safeLine, unitPrice: 0 } : safeLine;
     }),
-  };
+  } as Omit<T, 'costTotal' | 'profit' | 'items'> & { items?: Transaction['items'] };
 }
 
 export function mergeTransactionWithFinancials(

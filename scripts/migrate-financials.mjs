@@ -1,7 +1,12 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { decodeFirestoreDoc, encodeFirestoreValue } from '../server/erpDataProvider.js';
+import {
+  decodeFirestoreDoc,
+  encodeFirestoreValue,
+  createGoogleAccessTokenProvider,
+} from '../server/erpDataProvider.js';
 
 /**
  * One-time, reversible, resumable migration engine isolating sensitive fields out of
@@ -141,47 +146,65 @@ export function buildFinancialMigrationPlan({
 
   for (const t of transactions) {
     if (!t?.id || !t.ownerId) continue;
-    const isPurchaseDoc = t.type === 'purchase' || t.type === 'purchase_return';
+    const isPurchaseDoc =
+      t.type === 'purchase' ||
+      t.type === 'purchase_return' ||
+      String(t.category || '').includes('شراء');
     const hasCost = t.costTotal !== undefined;
     const hasProfit = t.profit !== undefined;
     const hasPriorCosts = Array.isArray(t.items) && t.items.some((li) => li && li.priorCostPrice !== undefined);
     const hasPurchaseUnitCosts = isPurchaseDoc && Array.isArray(t.items) && t.items.some((li) => li && Number(li.unitPrice) > 0);
-    if (!hasCost && !hasProfit && !hasPriorCosts && !hasPurchaseUnitCosts) continue;
+    const rawNote = typeof t.note === 'string' ? t.note : '';
+    const sanitizedNote = isPurchaseDoc
+      ? rawNote
+          .replace(/\s*@\s*[0-9]+(?:[.,][0-9]+)?/g, '')
+          .replace(/بسعر\s+[0-9]+(?:[.,][0-9]+)?(?:\s*[^\s|=،]+)?/g, 'بسعر [محجوب]')
+          .trim()
+      : rawNote;
+    const hasSensitiveNote = isPurchaseDoc && rawNote && sanitizedNote !== rawNote;
+
+    if (!hasCost && !hasProfit && !hasPriorCosts && !hasPurchaseUnitCosts && !hasSensitiveNote) continue;
 
     backup.transactions[t.id] = {
       ownerId: t.ownerId,
       ...(hasCost ? { costTotal: t.costTotal } : {}),
       ...(hasProfit ? { profit: t.profit } : {}),
+      ...(hasSensitiveNote ? { note: rawNote } : {}),
       ...(Array.isArray(t.items) ? { items: structuredClone(t.items) } : {}),
     };
 
-    const finData = { ownerId: t.ownerId, updatedAt: nowIso };
-    if (hasCost) finData.costTotal = Number(t.costTotal) || 0;
-    if (hasProfit) finData.profit = Number(t.profit) || 0;
-    if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => Math.max(0, Number(li?.priorCostPrice) || 0));
-    if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => Math.max(0, Number(li?.unitPrice) || 0));
+    if (hasCost || hasProfit || hasPriorCosts || hasPurchaseUnitCosts) {
+      const finData = { ownerId: t.ownerId, updatedAt: nowIso };
+      if (hasCost) finData.costTotal = Number(t.costTotal) || 0;
+      if (hasProfit) finData.profit = Number(t.profit) || 0;
+      if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => Math.max(0, Number(li?.priorCostPrice) || 0));
+      if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => Math.max(0, Number(li?.unitPrice) || 0));
 
-    writes.push({
-      collection: 'transactionFinancials',
-      id: t.id,
-      data: finData,
-    });
+      writes.push({
+        collection: 'transactionFinancials',
+        id: t.id,
+        data: finData,
+      });
+    }
 
     const deleteFields = [];
     if (hasCost) deleteFields.push('costTotal');
     if (hasProfit) deleteFields.push('profit');
-    const cleanItems =
-      hasPriorCosts || hasPurchaseUnitCosts
-        ? t.items.map((li) => {
-            const { priorCostPrice: _pc, ...rest } = li || {};
-            return isPurchaseDoc ? { ...rest, unitPrice: 0 } : rest;
-          })
-        : undefined;
+    const setFields = {};
+    if (hasPriorCosts || hasPurchaseUnitCosts) {
+      setFields.items = t.items.map((li) => {
+        const { priorCostPrice: _pc, ...rest } = li || {};
+        return isPurchaseDoc ? { ...rest, unitPrice: 0 } : rest;
+      });
+    }
+    if (hasSensitiveNote) {
+      setFields.note = sanitizedNote;
+    }
     strips.push({
       collection: 'transactions',
       id: t.id,
       deleteFields,
-      ...(cleanItems ? { setFields: { items: cleanItems } } : {}),
+      ...(Object.keys(setFields).length > 0 ? { setFields } : {}),
     });
   }
 
@@ -209,11 +232,35 @@ export async function runFinancialMigration(
   } = {}
 ) {
   if (mode === 'rollback') {
+    if (!String(confirmOwner || '').trim()) {
+      return {
+        ok: false,
+        code: 'CONFIRM_OWNER_REQUIRED',
+        error: 'يلزم تمرير confirmOwner مطابق لمالك مساحة العمل قبل أي رجوع.',
+      };
+    }
     if (!backupPath) return { ok: false, code: 'ROLLBACK_BACKUP_REQUIRED', error: 'مسار النسخة الاحتياطية مطلوب للرجوع.' };
     const bk =
       typeof adapter.loadBackup === 'function'
         ? await adapter.loadBackup(backupPath)
         : JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+
+    const checkOwners = [
+      ...Object.values(bk.products || {}),
+      ...Object.values(bk.sales || {}),
+      ...Object.values(bk.repairs || {}),
+      ...Object.values(bk.transactions || {}),
+    ];
+    for (const d of checkOwners) {
+      if (d?.ownerId && String(d.ownerId) !== String(confirmOwner).trim()) {
+        return {
+          ok: false,
+          code: 'CONFIRM_OWNER_MISMATCH',
+          error: `تأكيد المالك (${confirmOwner}) لا يطابق ownerId داخل النسخة الاحتياطية (${d.ownerId}).`,
+        };
+      }
+    }
+
     let restored = 0;
     for (const [id, data] of Object.entries(bk.products || {})) {
       await adapter.patchDoc('products', id, { costPrice: data.costPrice });
@@ -239,6 +286,7 @@ export async function runFinancialMigration(
       const patch = {};
       if ('costTotal' in data) patch.costTotal = data.costTotal;
       if ('profit' in data) patch.profit = data.profit;
+      if ('note' in data) patch.note = data.note;
       if ('items' in data) patch.items = data.items;
       await adapter.patchDoc('transactions', id, patch);
       restored += 1;
@@ -311,12 +359,18 @@ export async function runFinancialMigration(
   }
 
   // 1) Save full reversible backup ONLY when creating a new run (NEVER overwrite existing backup on resume!)
+  const serializedBackup = JSON.stringify(plan.backup, null, 2);
+  summary.backupChecksum = crypto.createHash('sha256').update(serializedBackup, 'utf8').digest('hex');
   if (!backupExists) {
     if (typeof adapter.saveBackup === 'function') {
       await adapter.saveBackup(backupPath, plan.backup);
     } else {
       fs.mkdirSync(path.dirname(backupPath), { recursive: true });
-      fs.writeFileSync(backupPath, JSON.stringify(plan.backup, null, 2), { encoding: 'utf8', flag: 'wx' });
+      fs.writeFileSync(backupPath, serializedBackup, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(`${backupPath}.sha256`, `${summary.backupChecksum}  ${path.basename(backupPath)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
     }
   }
 
@@ -340,10 +394,47 @@ export async function runFinancialMigration(
     }
   };
 
-  // 2) Copy sensitive fields to isolated collections (skips already-copied keys on safe resume)
+  // Helper checking if an already-existing isolated document conflicts with the migration payload
+  const hasConflict = (existing, expected, collection) => {
+    if (!existing) return false;
+    if (existing.ownerId && existing.ownerId !== expected.ownerId) return true;
+    if (collection === 'productFinancials' && Number(existing.costPrice) !== Number(expected.costPrice)) return true;
+    if (
+      collection === 'saleFinancials' &&
+      (Number(existing.costTotal) !== Number(expected.costTotal) ||
+        Number(existing.profit) !== Number(expected.profit))
+    ) {
+      return true;
+    }
+    if (collection === 'repairFinancials' && Number(existing.partsCost) !== Number(expected.partsCost)) return true;
+    if (
+      collection === 'transactionFinancials' &&
+      ((expected.costTotal !== undefined &&
+        existing.costTotal !== undefined &&
+        Number(existing.costTotal) !== Number(expected.costTotal)) ||
+        (expected.profit !== undefined &&
+          existing.profit !== undefined &&
+          Number(existing.profit) !== Number(expected.profit)))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  // 2) Copy sensitive fields to isolated collections (detects conflicts instead of silent overwrite!)
   for (const w of plan.writes) {
     const key = `${w.collection}:${w.id}`;
     if (copiedSet.has(key)) continue;
+    const existing = await adapter.getDoc(w.collection, w.id);
+    if (hasConflict(existing, w.data, w.collection)) {
+      return {
+        ok: false,
+        code: 'ISOLATED_DOC_CONFLICT_ABORTED',
+        error: `تعارض في المستند المعزول ${w.collection}/${w.id} — تم الإيقاف بدلاً من الكتابة فوق بيانات مختلفة.`,
+        conflict: { collection: w.collection, id: w.id },
+        ...summary,
+      };
+    }
     await adapter.setDoc(w.collection, w.id, w.data);
     copiedSet.add(key);
     await persistState();
@@ -492,7 +583,17 @@ export function createFirestoreRestMigrationAdapter({
 }
 
 function parseCliArgs(argv) {
-  const out = { mode: 'dry-run', confirmOwner: '', backupOut: '', rollbackFile: '', resume: false, resumeState: '' };
+  const out = {
+    mode: 'dry-run',
+    confirmOwner: '',
+    backupOut: '',
+    rollbackFile: '',
+    resume: false,
+    resumeState: '',
+    projectId: process.env.FIRESTORE_PROJECT_ID || '',
+    databaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
+    ownerId: process.env.ERP_WORKSPACE_OWNER_ID || '',
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--apply') out.mode = 'apply';
@@ -504,6 +605,9 @@ function parseCliArgs(argv) {
       out.rollbackFile = argv[++i] || '';
     } else if (a === '--confirm-owner') out.confirmOwner = argv[++i] || '';
     else if (a === '--backup-out') out.backupOut = argv[++i] || '';
+    else if (a === '--project') out.projectId = argv[++i] || '';
+    else if (a === '--database') out.databaseId = argv[++i] || '(default)';
+    else if (a === '--owner') out.ownerId = argv[++i] || '';
   }
   return out;
 }
@@ -514,6 +618,34 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('Refusing --apply without BOTH --confirm-owner <ownerId> and --backup-out <path.json>.');
     process.exit(1);
   }
+  if (args.mode === 'rollback' && (!args.confirmOwner || !args.rollbackFile)) {
+    console.error('Refusing --rollback without BOTH --confirm-owner <ownerId> and --rollback <backup.json>.');
+    process.exit(1);
+  }
+
+  const staticToken = String(process.env.FIRESTORE_ACCESS_TOKEN || '').trim();
+  const hasCreds = Boolean(staticToken || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  if (args.projectId && args.ownerId && hasCreds) {
+    const getAccessToken = staticToken
+      ? async () => staticToken
+      : createGoogleAccessTokenProvider({ scope: 'https://www.googleapis.com/auth/datastore' });
+    const adapter = createFirestoreRestMigrationAdapter({
+      projectId: args.projectId,
+      databaseId: args.databaseId,
+      ownerId: args.ownerId,
+      getAccessToken,
+    });
+    const result = await runFinancialMigration(adapter, {
+      mode: args.mode,
+      confirmOwner: args.confirmOwner,
+      backupPath: args.mode === 'rollback' ? args.rollbackFile : args.backupOut,
+      resume: args.resume,
+      resumeStatePath: args.resumeState,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    process.exit(result.ok ? 0 : 1);
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -521,7 +653,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         mode: args.mode,
         resume: args.resume,
         notice:
-          'لم يُنفَّذ أي تعديل على قاعدة الإنتاج. لتنفيذ الترحيل بعد موافقة أحمد ومراجعة زين، استخدم createFirestoreRestMigrationAdapter مع توكن Admin ومرر --confirm-owner و--backup-out.',
+          'لم يُنفَّذ أي تعديل على قاعدة الإنتاج. للتنفيذ الفعلي على مشروع اختباري أو بعد موافقة أحمد، مرّر --project و--owner و--confirm-owner و--backup-out مع FIRESTORE_ACCESS_TOKEN أو GOOGLE_APPLICATION_CREDENTIALS.',
       },
       null,
       2

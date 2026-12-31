@@ -48,6 +48,7 @@ import {
   mergeRepairWithFinancials,
   mergeSaleWithFinancials,
   mergeTransactionWithFinancials,
+  sanitizeTransactionNote,
   stripProductFinancials,
   stripRepairFinancials,
   stripSaleFinancials,
@@ -58,6 +59,33 @@ import {
   type SalePrivateNoteDoc,
   type TransactionFinancialDoc,
 } from '../utils/financialPrivacy';
+
+/**
+ * Triggers authoritative server-side financial-record sync via POST /api/financial-sync
+ * when an unauthorized user (e.g. cashier/tech without canViewCosts) commits a write.
+ * Never expects or reads any cost/profit numbers in the response.
+ */
+async function notifyServerFinancialSync(
+  kind: 'sale' | 'repair' | 'trade_in_product' | 'transaction_return',
+  entityId: string
+): Promise<boolean> {
+  try {
+    const token = await auth.currentUser?.getIdToken?.();
+    if (!token || !entityId) return false;
+    const resp = await fetch('/api/financial-sync', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ kind, entityId }),
+    });
+    return resp.ok;
+  } catch (err) {
+    console.warn('[FINANCIAL_SYNC_CLIENT_WARN]', kind, entityId, err instanceof Error ? err.message : 'unknown');
+    return false;
+  }
+}
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
 import { playToastSound } from '../utils/sounds';
 import type {
@@ -1689,6 +1717,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       await batch.commit();
+      if (!canViewCostsSessionFlag) {
+        void notifyServerFinancialSync('sale', saleRef.id);
+      }
       for (const pid of depletedStoreIds) {
         void deleteDoc(doc(db, 'publicStoreItems', pid)).catch(() => {});
       }
@@ -3119,12 +3150,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: supplier?.name || supplierName || 'مورد نقدي',
         category: isCredit ? `توريد آجل - ${prod.category}` : `توريد ${prod.category}`,
         note: (
-          note ||
-          `شراء ${isCredit ? '(آجل) ' : ''}${prod.name} (×${qty}) بسعر ${unitCost} ${cur} = ${totalCost.toLocaleString('en-US')} ${cur}`
+          note
+            ? sanitizeTransactionNote(note, true) || ''
+            : `شراء ${isCredit ? '(آجل) ' : ''}${prod.name} (×${qty})`
         ).slice(0, 480),
         createdByName: getActorDisplayName(),
         createdAt: ts,
       });
+      if (canViewCostsSessionFlag) {
+        batch.set(doc(db, 'transactionFinancials', txRef.id), {
+          ownerId: u.uid,
+          costTotal: totalCost,
+          purchaseUnitCosts: [unitCost],
+          priorCostPrices: [Math.max(0, Number(prod.costPrice) || 0)],
+          updatedAt: ts,
+        });
+      }
       await batch.commit();
       pushToast(
         isCredit
@@ -3200,8 +3241,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: supplier?.name || supplierName || 'مورد',
         category: isCredit ? 'مرتجع شراء (خصم من حساب المورد)' : 'مرتجع شراء نقدي',
         note: (
-          note ||
-          `مرتجع شراء ${prod.name} (×${qty} @ ${unitCost}) = ${totalRefund.toLocaleString('en-US')} ${cur}`
+          note
+            ? sanitizeTransactionNote(note, true) || ''
+            : `مرتجع شراء ${prod.name} (×${qty})`
         ).slice(0, 480),
         items: [
           {
@@ -3209,7 +3251,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             sku: prod.sku || '',
             name: prod.name,
             qty,
-            unitPrice: unitCost,
+            unitPrice: 0,
           },
         ],
         invoiceTotal: totalRefund,
@@ -3217,6 +3259,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
+      batch.set(doc(db, 'transactionFinancials', txRef.id), {
+        ownerId: u.uid,
+        costTotal: -totalRefund,
+        purchaseUnitCosts: [unitCost],
+        updatedAt: ts,
+      });
       await batch.commit();
       pushToast(`تم إصدار فاتورة مرتجع شراء ${txPayload.refNo} وخصم ${qty} من المخزن`, 'warning');
       return { id: txRef.id, ...txPayload };
@@ -3395,7 +3443,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      const summary = valid.map((i) => `${i.name} (×${i.qty} @ ${i.unitCost})`).join('، ');
+      const summary = valid.map((i) => `${i.name} (×${i.qty})`).join('، ');
       const txRef = doc(collection(db, 'transactions'));
       const txPayload: Omit<Transaction, 'id'> = {
         ownerId: u.uid,
@@ -3407,13 +3455,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         fee: 0,
         partyName: supplier?.name || supplierName || 'مورد نقدي',
         category: remainingDebt > 0 ? 'فاتورة شراء (آجل / جزئي)' : 'فاتورة شراء نقدي',
-        note: `${note ? `${note} — ` : ''}${summary} | إجمالي ${netTotal.toLocaleString('en-US')} ${cur}${cleanDiscount > 0 ? ` (خصم ${cleanDiscount})` : ''}${remainingDebt > 0 ? ` | متبقي للمورد ${remainingDebt.toLocaleString('en-US')} ${cur}` : ''}`.slice(0, 490),
+        note: `${note ? `${sanitizeTransactionNote(note, true) || ''} — ` : ''}${summary} | إجمالي ${netTotal.toLocaleString('en-US')} ${cur}${cleanDiscount > 0 ? ` (خصم ${cleanDiscount})` : ''}${remainingDebt > 0 ? ` | متبقي للمورد ${remainingDebt.toLocaleString('en-US')} ${cur}` : ''}`.slice(0, 490),
         items: valid.map((i) => ({
           productId: i.productId,
           sku: i.sku || '',
           name: i.name,
           qty: i.qty,
-          unitPrice: canViewCostsSessionFlag ? Math.round(i.unitCost * netFactor * 100) / 100 : 0,
+          unitPrice: 0,
         })),
         invoiceTotal: netTotal,
         discountAmount: cleanDiscount,
@@ -3672,7 +3720,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           });
         }
 
-        const summaryText = resolvedItems.map((i) => `${i.name} (×${i.qty} @ ${i.unitPrice})`).join('، ');
+        const summaryText = resolvedItems.map((i) => `${i.name} (×${i.qty})`).join('، ');
         const txPayload: Omit<Transaction, 'id'> = {
           ownerId: u.uid,
           refNo: generateCode('PRET-'),
@@ -3683,14 +3731,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           fee: 0,
           partyName: matchedSupplier?.name || freshPur.partyName || 'مورد',
           category: isCredit ? 'مرتجع شراء (خصم من حساب المورد)' : 'مرتجع شراء نقدي',
-          note: `${note ? `${note} — ` : ''}مرتجع شراء من ${freshPur.refNo}: ${summaryText} = ${totalRefund.toLocaleString('en-US')} ${cur}`.slice(0, 480),
-          items: resolvedItems.slice(0, 100),
+          note: `${note ? `${sanitizeTransactionNote(note, true) || ''} — ` : ''}مرتجع شراء من ${freshPur.refNo}: ${summaryText} = ${totalRefund.toLocaleString('en-US')} ${cur}`.slice(0, 480),
+          items: resolvedItems.slice(0, 100).map((li) => ({ ...li, unitPrice: 0 })),
           invoiceTotal: totalRefund,
           originalRefNo: freshPur.refNo,
           createdByName: actorName,
           createdAt: ts,
         };
         transaction.set(retTxRef, txPayload);
+        if (canViewCostsSessionFlag) {
+          transaction.set(doc(db, 'transactionFinancials', retTxRef.id), {
+            ownerId: u.uid,
+            costTotal: -totalRefund,
+            purchaseUnitCosts: resolvedItems.slice(0, 100).map((li) => li.unitPrice),
+            updatedAt: ts,
+          });
+        }
         return { id: retTxRef.id, ...txPayload } as Transaction;
       });
 
@@ -3982,13 +4038,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           category: 'قيد عكسي لإلغاء شراء',
           note: `قيد عكسي لإلغاء فاتورة الشراء ${purchaseData.refNo} — السبب: ${cleanReason}`.slice(0, 490),
           invoiceTotal: invTotal,
-          costTotal: -invTotal,
           originalRefNo: purchaseData.refNo,
           reversesRefNo: purchaseData.refNo,
           createdByName: actorName,
           createdAt: ts,
         };
         trx.set(revRef, revPayload);
+        if (canViewCostsSessionFlag) {
+          trx.set(doc(db, 'transactionFinancials', revRef.id), {
+            ownerId: u.uid,
+            costTotal: -invTotal,
+            updatedAt: ts,
+          });
+        }
 
         const auditRef = doc(collection(db, 'auditLogs'));
         trx.set(auditRef, {
@@ -4661,18 +4723,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(backup.transactions)) {
         backup.transactions.forEach((t) => {
           const { id: tid, ...rest } = t;
-          const clean = Object.fromEntries(
-            Object.entries(rest).filter(([, v]) => v !== undefined)
+          const safeId = isValidDocId(tid) ? tid : undefined;
+          const safeTx = stripTransactionFinancials(rest as Partial<Transaction>);
+          const cleanSafe = Object.fromEntries(
+            Object.entries(safeTx).filter(([, v]) => v !== undefined)
           );
           ops.push({
             col: 'transactions',
-            id: isValidDocId(tid) ? tid : undefined,
+            id: safeId,
             data: {
-              ...clean,
+              ...cleanSafe,
               ownerId: u.uid,
               createdAt: String(t.createdAt || ts).slice(0, 64),
             },
           });
+          if (safeId) {
+            const isPurchaseDoc =
+              String(t.type || '') === 'purchase' || String(t.type || '') === 'purchase_return';
+            const finData: Record<string, unknown> = { ownerId: u.uid, updatedAt: ts };
+            let hasFin = false;
+            if (typeof t.costTotal === 'number' && Number.isFinite(t.costTotal)) {
+              finData.costTotal = t.costTotal;
+              hasFin = true;
+            }
+            if (typeof t.profit === 'number' && Number.isFinite(t.profit)) {
+              finData.profit = t.profit;
+              hasFin = true;
+            }
+            if (Array.isArray(t.items) && t.items.length > 0) {
+              if (t.items.some((li) => li?.priorCostPrice !== undefined)) {
+                finData.priorCostPrices = t.items.map((li) => Math.max(0, Number(li?.priorCostPrice) || 0));
+                hasFin = true;
+              }
+              if (isPurchaseDoc && t.items.some((li) => li?.unitPrice !== undefined)) {
+                finData.purchaseUnitCosts = t.items.map((li) => Math.max(0, Number(li?.unitPrice) || 0));
+                hasFin = true;
+              }
+            }
+            if (hasFin && canViewCostsSessionFlag) {
+              ops.push({ col: 'transactionFinancials', id: safeId, data: finData });
+            }
+          }
         });
       }
 
