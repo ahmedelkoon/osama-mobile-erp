@@ -24,6 +24,7 @@ function makeMockAdapter(seed) {
     repairFinancials: structuredClone(seed.repairFinancials || {}),
     transactionFinancials: structuredClone(seed.transactionFinancials || {}),
     salePrivateNotes: structuredClone(seed.salePrivateNotes || {}),
+    auditLogs: structuredClone(seed.auditLogs || {}),
   };
   let corruptField = null;
   let backups = new Map();
@@ -42,6 +43,7 @@ function makeMockAdapter(seed) {
     async setDoc(col, id, data) {
       const next = structuredClone(data);
       if (corruptField) corruptField(col, id, next);
+      if (!store[col]) store[col] = {};
       store[col][id] = next;
     },
     async getDoc(col, id) {
@@ -74,6 +76,15 @@ function makeMockAdapter(seed) {
     },
   };
 }
+
+const NOW_ISO = () => new Date().toISOString();
+const OLD_ISO = () => new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+const CASHIER = { uid: 'u_cashier', role: 'cashier', active: true, displayName: 'Cashier A', staffId: 'staff_cashier' };
+const TECHNICIAN = { uid: 'u_tech', role: 'technician', active: true, displayName: 'Tech A' };
+const VIEWER = { uid: 'u_viewer', role: 'viewer', active: true, displayName: 'Viewer A' };
+const MANAGER_NO_EDIT = { uid: 'u_mgr', role: 'manager', active: true, displayName: 'Manager A', canViewCosts: true, canEditCosts: false };
+const MANAGER_EDIT = { uid: 'u_mgr_edit', role: 'manager', active: true, displayName: 'Manager B', canViewCosts: true, canEditCosts: true };
+const OWNER = { uid: 'o1', role: 'owner', active: true, displayName: 'owner', canViewCosts: true, canEditCosts: true };
 
 test('1. Migration dry-run counts products, sales, repairs, AND transactions with ZERO writes', async () => {
   const adapter = makeMockAdapter({
@@ -242,6 +253,8 @@ test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on
     sales: {
       s_cashier: {
         ownerId: 'o1',
+        createdAt: NOW_ISO(),
+        createdByName: 'Cashier A',
         subtotal: 200,
         discount: 20,
         deliveryFee: 10,
@@ -253,12 +266,16 @@ test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on
     repairs: {
       r_tech: {
         ownerId: 'o1',
-        partsLog: [{ productId: 'p1', name: 'Cable', cost: 0, at: 't' }],
+        createdAt: OLD_ISO(),
+        updatedAt: NOW_ISO(),
+        partsLog: [{ productId: 'p1', name: 'Cable', cost: 0, at: NOW_ISO() }],
       },
     },
     transactions: {
       t_ret: {
         ownerId: 'o1',
+        createdAt: NOW_ISO(),
+        createdByName: 'Cashier A',
         type: 'sale',
         direction: 'out',
         invoiceTotal: 100,
@@ -268,7 +285,7 @@ test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on
   });
 
   // Sale sync: 2*40=80 cost; profit = 200 - 20 + 10 - 80 = 110
-  const sRes = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_cashier', ownerId: 'o1' });
+  const sRes = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_cashier', ownerId: 'o1', actor: CASHIER });
   assert.equal(sRes.ok, true);
   assert.equal('costTotal' in sRes, false); // NEVER leaked in response!
   assert.equal('profit' in sRes, false);
@@ -277,20 +294,20 @@ test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on
   assert.deepEqual(adapter.store.saleFinancials.s_cashier.lineCosts, [40]);
 
   // Repair part sync
-  const rRes = await syncFinancialRecord(adapter, { kind: 'repair', entityId: 'r_tech', ownerId: 'o1' });
+  const rRes = await syncFinancialRecord(adapter, { kind: 'repair', entityId: 'r_tech', ownerId: 'o1', actor: TECHNICIAN });
   assert.equal(rRes.ok, true);
   assert.equal('partsCost' in rRes, false);
   assert.equal(adapter.store.repairFinancials.r_tech.partsCost, 40);
 
   // Return transaction sync
-  const tRes = await syncFinancialRecord(adapter, { kind: 'transaction_return', entityId: 't_ret', ownerId: 'o1' });
+  const tRes = await syncFinancialRecord(adapter, { kind: 'transaction_return', entityId: 't_ret', ownerId: 'o1', actor: CASHIER });
   assert.equal(tRes.ok, true);
   assert.equal(adapter.store.transactionFinancials.t_ret.costTotal, -40);
   assert.equal(adapter.store.transactionFinancials.t_ret.profit, -60);
 
   // Trade-in product sync reads authoritative sale.tradeInCredit
-  adapter.store.products.trd1 = { ownerId: 'o1', name: 'Used Phone', sourceSaleId: 's_cashier' };
-  const trdRes = await syncFinancialRecord(adapter, { kind: 'trade_in_product', entityId: 'trd1', ownerId: 'o1' });
+  adapter.store.products.trd1 = { ownerId: 'o1', name: 'Used Phone', sourceSaleId: 's_cashier', updatedAt: NOW_ISO() };
+  const trdRes = await syncFinancialRecord(adapter, { kind: 'trade_in_product', entityId: 'trd1', ownerId: 'o1', actor: CASHIER });
   assert.equal(trdRes.ok, true);
   assert.equal(adapter.store.productFinancials.trd1.costPrice, 50);
 });
@@ -495,6 +512,8 @@ test('10. syncFinancialRecord multiplies repair qty, prefers original saleFinanc
     sales: {
       s1: {
         ownerId: 'o1',
+        createdAt: OLD_ISO(),
+        createdByName: 'Cashier A',
         subtotal: 200,
         items: [{ productId: 'p1', qty: 1, unitPrice: 200 }],
       },
@@ -503,11 +522,13 @@ test('10. syncFinancialRecord multiplies repair qty, prefers original saleFinanc
       s1: { ownerId: 'o1', costTotal: 80, profit: 120, lineCosts: [80] },
     },
     repairs: {
-      r1: { ownerId: 'o1', partsLog: [{ productId: 'p1', qty: 2, name: 'Battery' }] },
+      r1: { ownerId: 'o1', createdAt: OLD_ISO(), updatedAt: NOW_ISO(), partsLog: [{ productId: 'p1', qty: 2, name: 'Battery', at: NOW_ISO() }] },
     },
     transactions: {
       t_ret: {
         ownerId: 'o1',
+        createdAt: NOW_ISO(),
+        createdByName: 'Cashier A',
         type: 'sale',
         direction: 'out',
         originalSaleId: 's1',
@@ -517,26 +538,28 @@ test('10. syncFinancialRecord multiplies repair qty, prefers original saleFinanc
     },
   });
 
-  const retRes = await syncFinancialRecord(adapter, { kind: 'transaction_return', entityId: 't_ret', ownerId: 'o1' });
+  const retRes = await syncFinancialRecord(adapter, { kind: 'transaction_return', entityId: 't_ret', ownerId: 'o1', actor: CASHIER });
   assert.equal(retRes.ok, true);
   // MUST use original sale cost (80), NOT current product cost (999)!
   assert.equal(adapter.store.transactionFinancials.t_ret.costTotal, -80);
   assert.equal(adapter.store.transactionFinancials.t_ret.profit, -120);
 
-  const repRes = await syncFinancialRecord(adapter, { kind: 'repair', entityId: 'r1', ownerId: 'o1' });
+  const repRes = await syncFinancialRecord(adapter, { kind: 'repair', entityId: 'r1', ownerId: 'o1', actor: TECHNICIAN });
   assert.equal(repRes.ok, true);
   assert.equal(adapter.store.repairFinancials.r1.partsCost, 1998); // 2 * 999
 
   // Strict mode fails cleanly when a product cost is missing
-  adapter.store.sales.s_bad = { ownerId: 'o1', subtotal: 50, items: [{ productId: 'p_missing', qty: 1 }] };
+  adapter.store.sales.s_bad = { ownerId: 'o1', createdAt: NOW_ISO(), createdByName: 'Cashier A', subtotal: 50, items: [{ productId: 'p_missing', qty: 1 }] };
   const strictRes = await syncFinancialRecord(adapter, {
     kind: 'sale',
     entityId: 's_bad',
     ownerId: 'o1',
+    actor: CASHIER,
     strictCosts: true,
   });
   assert.equal(strictRes.ok, false);
   assert.equal(strictRes.code, 'MISSING_PRODUCT_COST');
+  assert.equal(adapter.store.saleFinancials.s_bad, undefined); // no final profit written
 });
 
 test('11. Server wires POST /api/financial-sync and StoreContext closes transaction note/item/restore leaks', () => {
@@ -559,26 +582,34 @@ test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/f
   // 1) transfer_product sync copies authoritative source cost without leaking costPrice
   const adapter = makeMockAdapter({
     products: {
-      p_src: { ownerId: 'o1', name: 'Cable' },
-      p_dst: { ownerId: 'o1', name: 'Cable', sourceProductId: 'p_src' },
+      p_src: { ownerId: 'o1', name: 'Cable', updatedAt: NOW_ISO() },
+      p_dst: { ownerId: 'o1', name: 'Cable', sourceProductId: 'p_src', updatedAt: NOW_ISO() },
     },
     productFinancials: { p_src: { ownerId: 'o1', costPrice: 42.5 } },
   });
-  const trRes = await syncFinancialRecord(adapter, { kind: 'transfer_product', entityId: 'p_dst', ownerId: 'o1' });
+  const trRes = await syncFinancialRecord(adapter, { kind: 'transfer_product', entityId: 'p_dst', ownerId: 'o1', actor: CASHIER });
   assert.equal(trRes.ok, true);
   assert.equal('costPrice' in trRes, false);
   assert.equal(adapter.store.productFinancials.p_dst.costPrice, 42.5);
 
-  // Also ensure saleFinancials/transactionFinancials persisted docs never carry extra field `missingCostCount`
-  adapter.store.sales.s_clean = { ownerId: 'o1', subtotal: 100, items: [{ productId: 'p_missing', qty: 1 }] };
-  const sCleanRes = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_clean', ownerId: 'o1' });
-  assert.equal(sCleanRes.ok, true);
+  // strictCosts is the DEFAULT: a missing cost rejects and writes NO final profit,
+  // even when the caller tries to relax it with strictCosts: false.
+  adapter.store.sales.s_clean = { ownerId: 'o1', createdAt: NOW_ISO(), createdByName: 'Cashier A', subtotal: 100, items: [{ productId: 'p_missing', qty: 1 }] };
+  const sCleanRes = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_clean', ownerId: 'o1', actor: CASHIER });
+  assert.equal(sCleanRes.ok, false);
+  assert.equal(sCleanRes.code, 'MISSING_PRODUCT_COST');
   assert.equal(sCleanRes.missingCostCount, 1);
-  assert.equal('missingCostCount' in adapter.store.saleFinancials.s_clean, false);
+  assert.equal(adapter.store.saleFinancials.s_clean, undefined);
+  const sRelaxedRes = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_clean', ownerId: 'o1', actor: CASHIER, strictCosts: false });
+  assert.equal(sRelaxedRes.ok, false);
+  assert.equal(sRelaxedRes.code, 'MISSING_PRODUCT_COST');
+  assert.equal(adapter.store.saleFinancials.s_clean, undefined);
 
   // 2) resolveAuthenticatedWorkspace works WITHOUT ERP_WORKSPACE_OWNER_ID
   const mockDocs = {
-    'appUsers/u_active': { ownerId: { stringValue: 'owner_ws' }, role: { stringValue: 'cashier' }, active: { booleanValue: true }, displayName: { stringValue: 'Cashier' } },
+    // cashier with canEditCosts=true in the doc must be normalized to false (manager-only)
+    'appUsers/u_active': { ownerId: { stringValue: 'owner_ws' }, role: { stringValue: 'cashier' }, active: { booleanValue: true }, displayName: { stringValue: 'Cashier' }, staffId: { stringValue: 'staff_1' }, canViewCosts: { booleanValue: true }, canEditCosts: { booleanValue: true } },
+    'appUsers/u_manager': { ownerId: { stringValue: 'owner_ws' }, role: { stringValue: 'manager' }, active: { booleanValue: true }, displayName: { stringValue: 'Manager' }, canEditCosts: { booleanValue: true } },
     'appUsers/u_inactive': { ownerId: { stringValue: 'owner_ws' }, role: { stringValue: 'cashier' }, active: { booleanValue: false } },
     'settings/u_owner': { ownerId: { stringValue: 'u_owner' } },
   };
@@ -598,11 +629,15 @@ test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/f
     },
   });
   const activeWs = await provider.resolveAuthenticatedWorkspace('u_active');
-  assert.deepEqual(activeWs, { uid: 'u_active', ownerId: 'owner_ws', role: 'cashier', active: true, displayName: 'Cashier' });
+  assert.deepEqual(activeWs, { uid: 'u_active', ownerId: 'owner_ws', role: 'cashier', active: true, displayName: 'Cashier', username: '', staffId: 'staff_1', staffName: '', canViewCosts: true, canEditCosts: false });
+  const managerWs = await provider.resolveAuthenticatedWorkspace('u_manager');
+  assert.equal(managerWs.role, 'manager');
+  assert.equal(managerWs.canEditCosts, true);
+  assert.equal(managerWs.canViewCosts, true);
   const inactiveWs = await provider.resolveAuthenticatedWorkspace('u_inactive');
   assert.equal(inactiveWs.active, false);
   const ownerWs = await provider.resolveAuthenticatedWorkspace('u_owner');
-  assert.deepEqual(ownerWs, { uid: 'u_owner', ownerId: 'u_owner', role: 'owner', active: true, displayName: 'owner' });
+  assert.deepEqual(ownerWs, { uid: 'u_owner', ownerId: 'u_owner', role: 'owner', active: true, displayName: 'owner', username: '', staffId: '', staffName: '', canViewCosts: true, canEditCosts: true });
   const unknownWs = await provider.resolveAuthenticatedWorkspace('u_unknown');
   assert.equal(unknownWs, null);
 
@@ -620,7 +655,8 @@ test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/f
       ERP_WORKSPACE_OWNER_ID: 'owner_test',
       TEST_AUTH_USERS_JSON: JSON.stringify({
         'tok-inactive': { uid: 'u1', ownerId: 'owner_test', role: 'cashier', active: false },
-        'tok-active': { uid: 'u2', ownerId: 'owner_test', role: 'cashier', active: true },
+        'tok-active': { uid: 'u2', ownerId: 'owner_test', role: 'cashier', active: true, displayName: 'Cashier A' },
+        'tok-viewer': { uid: 'u3', ownerId: 'owner_test', role: 'viewer', active: true },
       }),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -665,6 +701,15 @@ test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/f
     });
     assert.equal(rBadKind.status, 400);
     assert.equal((await rBadKind.json()).code, 'INVALID_PARAMS');
+
+    // Viewer can never trigger a financial write, even for a well-formed request
+    const rViewer = await fetch(`${base}/api/financial-sync`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-viewer', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'sale', entityId: 's1' }),
+    });
+    assert.equal(rViewer.status, 403);
+    assert.equal((await rViewer.json()).code, 'FINANCIAL_SYNC_FORBIDDEN_ROLE');
   } finally {
     child.kill('SIGTERM');
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -682,4 +727,247 @@ test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/f
   assert.match(storeCtx, /notifyServerFinancialSync\('transfer_product'/);
   assert.match(storeCtx, /if \(!isOwner\) \{\s*pushToast\('استعادة النسخة الاحتياطية مقتصرة على المالك فقط\.'/);
   assert.doesNotMatch(storeCtx, /if \(canViewCostsSessionFlag\)\s*\{\s*(?:batch|transaction|trx)\.set/);
+});
+
+test('13. financial-sync gate: viewer/no-actor/old/creator-mismatch/overwrite rejected; privileged overwrite preserves historical lineCosts', async () => {
+  const adapter = makeMockAdapter({
+    products: {
+      p1: { ownerId: 'o1', name: 'Phone', updatedAt: NOW_ISO() },
+      p_src: { ownerId: 'o1', name: 'Cable', updatedAt: NOW_ISO() },
+      p_dst2: { ownerId: 'o1', name: 'Cable', sourceProductId: 'p_src', updatedAt: OLD_ISO() },
+    },
+    // Today's product cost (999) differs sharply from every historical cost below.
+    productFinancials: {
+      p1: { ownerId: 'o1', costPrice: 999 },
+      p_src: { ownerId: 'o1', costPrice: 999 },
+      p_dst2: { ownerId: 'o1', costPrice: 42 },
+    },
+    sales: {
+      s_recent_missing: { ownerId: 'o1', createdAt: NOW_ISO(), createdByName: 'Cashier A', subtotal: 100, items: [{ productId: 'p_missing', qty: 1 }] },
+      s_recent_ok: { ownerId: 'o1', createdAt: NOW_ISO(), createdByName: 'Cashier A', subtotal: 100, items: [{ productId: 'p1', qty: 1 }] },
+      s_old: { ownerId: 'o1', createdAt: OLD_ISO(), createdByName: 'Cashier A', subtotal: 200, items: [{ productId: 'p1', qty: 1 }] },
+      s_other: { ownerId: 'o1', createdAt: NOW_ISO(), createdByName: 'Sara', subtotal: 100, items: [{ productId: 'p1', qty: 1 }] },
+      s_hist: { ownerId: 'o1', createdAt: OLD_ISO(), createdByName: 'Cashier A', subtotal: 200, items: [{ productId: 'p1', qty: 1 }] },
+      s_salesperson: { ownerId: 'o1', createdAt: NOW_ISO(), salespersonId: 'staff_cashier', subtotal: 100, items: [{ productId: 'p1', qty: 1 }] },
+    },
+    saleFinancials: {
+      s_hist: { ownerId: 'o1', costTotal: 80, profit: 120, lineCosts: [80], lineProductIds: ['p1'], updatedAt: OLD_ISO() },
+    },
+    repairs: {
+      r_old_parts: { ownerId: 'o1', createdAt: OLD_ISO(), updatedAt: NOW_ISO(), partsLog: [{ productId: 'p1', qty: 1, at: OLD_ISO() }] },
+    },
+    transactions: {
+      t_ret_old: { ownerId: 'o1', createdAt: NOW_ISO(), createdByName: 'Cashier A', type: 'sale', direction: 'out', originalSaleId: 's_old', invoiceTotal: 200, items: [{ productId: 'p1', qty: 1 }] },
+    },
+  });
+  const auditCodes = () => Object.values(adapter.store.auditLogs).map((a) => a.afterSummary);
+
+  // Default strictCosts: missing cost -> rejection, NO final profit document.
+  const missing = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_recent_missing', ownerId: 'o1', actor: CASHIER });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 422);
+  assert.equal(missing.code, 'MISSING_PRODUCT_COST');
+  assert.equal(adapter.store.saleFinancials.s_recent_missing, undefined);
+
+  // Viewer and missing actor can never write, even a recent first-write.
+  const viewer = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_recent_ok', ownerId: 'o1', actor: VIEWER });
+  assert.equal(viewer.status, 403);
+  assert.equal(viewer.code, 'FINANCIAL_SYNC_FORBIDDEN_ROLE');
+  const noActor = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_recent_ok', ownerId: 'o1' });
+  assert.equal(noActor.status, 403);
+  assert.equal(noActor.code, 'FINANCIAL_SYNC_ACTOR_REQUIRED');
+  assert.equal(adapter.store.saleFinancials.s_recent_ok, undefined);
+
+  // Old entity: normal member rejected; even the owner cannot fabricate its
+  // historical profit from today's cost when no line costs were recorded.
+  const stale = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_old', ownerId: 'o1', actor: CASHIER });
+  assert.equal(stale.status, 403);
+  assert.equal(stale.code, 'FINANCIAL_SYNC_STALE_ENTITY');
+  const ownerOld = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_old', ownerId: 'o1', actor: OWNER });
+  assert.equal(ownerOld.ok, false);
+  assert.equal(ownerOld.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.equal(adapter.store.saleFinancials.s_old, undefined);
+
+  // Recent entity created by someone else: normal sync is creator-only.
+  const other = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_other', ownerId: 'o1', actor: CASHIER });
+  assert.equal(other.status, 403);
+  assert.equal(other.code, 'FINANCIAL_SYNC_CREATOR_MISMATCH');
+  assert.equal(adapter.store.saleFinancials.s_other, undefined);
+  // ...while a recorded salespersonId matching the actor's staffId is accepted.
+  const salesperson = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_salesperson', ownerId: 'o1', actor: CASHIER });
+  assert.equal(salesperson.ok, true);
+
+  // Existing historical financial doc: cashier AND manager-without-canEditCosts
+  // are rejected and history is byte-identical afterwards.
+  const histBefore = structuredClone(adapter.store.saleFinancials.s_hist);
+  for (const actor of [CASHIER, MANAGER_NO_EDIT, VIEWER]) {
+    const res = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_hist', ownerId: 'o1', actor });
+    assert.equal(res.ok, false, actor.role);
+    assert.equal(res.status, 403, actor.role);
+    assert.deepEqual(adapter.store.saleFinancials.s_hist, histBefore);
+  }
+  // Manager WITH canEditCosts may overwrite, but recorded lineCosts (80) are
+  // preserved — today's product cost (999) never rewrites historical profit.
+  const mgrEdit = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_hist', ownerId: 'o1', actor: MANAGER_EDIT });
+  assert.equal(mgrEdit.ok, true);
+  assert.equal(mgrEdit.overwritten, true);
+  assert.equal(mgrEdit.historicalCostPreserved, true);
+  assert.equal(adapter.store.saleFinancials.s_hist.costTotal, 80);
+  assert.equal(adapter.store.saleFinancials.s_hist.profit, 120);
+  assert.deepEqual(adapter.store.saleFinancials.s_hist.lineCosts, [80]);
+
+  // Return today of an old sale with no recorded original line costs: rejected
+  // rather than costed at today's price.
+  const retOld = await syncFinancialRecord(adapter, { kind: 'transaction_return', entityId: 't_ret_old', ownerId: 'o1', actor: CASHIER });
+  assert.equal(retOld.ok, false);
+  assert.equal(retOld.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.equal(adapter.store.transactionFinancials.t_ret_old, undefined);
+
+  // Legacy repair whose parts were consumed long ago with no recorded costs.
+  const repairOld = await syncFinancialRecord(adapter, { kind: 'repair', entityId: 'r_old_parts', ownerId: 'o1', actor: TECHNICIAN });
+  assert.equal(repairOld.ok, false);
+  assert.equal(repairOld.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.equal(adapter.store.repairFinancials.r_old_parts, undefined);
+
+  // Transfer product with an existing historical cost: member rejected; owner
+  // overwrite preserves 42 instead of copying today's source cost (999).
+  const transferMember = await syncFinancialRecord(adapter, { kind: 'transfer_product', entityId: 'p_dst2', ownerId: 'o1', actor: CASHIER });
+  assert.equal(transferMember.status, 403);
+  assert.equal(adapter.store.productFinancials.p_dst2.costPrice, 42);
+  const transferOwner = await syncFinancialRecord(adapter, { kind: 'transfer_product', entityId: 'p_dst2', ownerId: 'o1', actor: OWNER });
+  assert.equal(transferOwner.ok, true);
+  assert.equal(transferOwner.historicalCostPreserved, true);
+  assert.equal(adapter.store.productFinancials.p_dst2.costPrice, 42);
+
+  // Clear audit trail for rejections + privileged overwrite, with no cost numbers.
+  const codes = auditCodes().join('\n');
+  for (const expected of [
+    'MISSING_PRODUCT_COST',
+    'FINANCIAL_SYNC_FORBIDDEN_ROLE',
+    'FINANCIAL_SYNC_ACTOR_REQUIRED',
+    'FINANCIAL_SYNC_STALE_ENTITY',
+    'HISTORICAL_COST_UNAVAILABLE',
+    'FINANCIAL_SYNC_CREATOR_MISMATCH',
+    'FINANCIAL_SYNC_OVERWRITE_FORBIDDEN',
+    'PRIVILEGED_OVERWRITE',
+  ]) {
+    assert.match(codes, new RegExp(expected), expected);
+  }
+  assert.doesNotMatch(JSON.stringify(adapter.store.auditLogs), /999/);
+});
+
+test('14. Live HTTP /api/financial-sync: rejection, strictCosts cannot be relaxed, history not overwritten', async () => {
+  const port = 19500 + Math.floor(Math.random() * 1000);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'erp-fin-sync-http-'));
+  const stateFile = path.join(tmpDir, 'financial-store.json');
+  const seed = {
+    products: { p1: { ownerId: 'owner_test', name: 'Phone', updatedAt: NOW_ISO() } },
+    productFinancials: { p1: { ownerId: 'owner_test', costPrice: 999 } },
+    sales: {
+      s_recent: { ownerId: 'owner_test', createdAt: NOW_ISO(), createdByName: 'Cashier A', subtotal: 100, items: [{ productId: 'p1', qty: 1 }] },
+      s_missing: { ownerId: 'owner_test', createdAt: NOW_ISO(), createdByName: 'Cashier A', subtotal: 100, items: [{ productId: 'p_missing', qty: 1 }] },
+      s_old: { ownerId: 'owner_test', createdAt: OLD_ISO(), createdByName: 'Cashier A', subtotal: 200, items: [{ productId: 'p1', qty: 1 }] },
+      s_hist: { ownerId: 'owner_test', createdAt: OLD_ISO(), createdByName: 'Cashier A', subtotal: 200, items: [{ productId: 'p1', qty: 1 }] },
+    },
+    saleFinancials: {
+      s_hist: { ownerId: 'owner_test', costTotal: 80, profit: 120, lineCosts: [80], lineProductIds: ['p1'], updatedAt: OLD_ISO() },
+    },
+  };
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PORT: String(port),
+      WA_AGENT_STORE_BACKEND: 'file',
+      WA_AGENT_STATE_FILE: path.join(tmpDir, 'state.json'),
+      ALLOW_TEST_AUTH: 'true',
+      ALLOW_TEST_FINANCIAL_SYNC: 'true',
+      TEST_FINANCIAL_SYNC_STORE_JSON: JSON.stringify(seed),
+      TEST_FINANCIAL_SYNC_STATE_FILE: stateFile,
+      ERP_WORKSPACE_OWNER_ID: 'owner_test',
+      TEST_AUTH_USERS_JSON: JSON.stringify({
+        'tok-cashier': { uid: 'u_cashier', ownerId: 'owner_test', role: 'cashier', active: true, displayName: 'Cashier A' },
+        'tok-viewer': { uid: 'u_viewer', ownerId: 'owner_test', role: 'viewer', active: true },
+        'tok-mgr': { uid: 'u_mgr', ownerId: 'owner_test', role: 'manager', active: true, displayName: 'Manager A', canViewCosts: true, canEditCosts: false },
+        'tok-mgr-edit': { uid: 'u_mgr_edit', ownerId: 'owner_test', role: 'manager', active: true, displayName: 'Manager B', canViewCosts: true, canEditCosts: true },
+      }),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const readState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('server.js startup timeout')), 10_000);
+      child.stdout.on('data', (chunk) => {
+        if (String(chunk).includes('Server listening')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`server.js exited early with code ${code}`));
+      });
+    });
+    const base = `http://127.0.0.1:${port}`;
+    const sync = async (token, body) => {
+      const resp = await fetch(`${base}/api/financial-sync`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: resp.status, json: await resp.json() };
+    };
+
+    const viewer = await sync('tok-viewer', { kind: 'sale', entityId: 's_recent' });
+    assert.equal(viewer.status, 403);
+    assert.equal(viewer.json.code, 'FINANCIAL_SYNC_FORBIDDEN_ROLE');
+    assert.equal(readState().saleFinancials.s_recent, undefined);
+
+    const stale = await sync('tok-cashier', { kind: 'sale', entityId: 's_old' });
+    assert.equal(stale.status, 403);
+    assert.equal(stale.json.code, 'FINANCIAL_SYNC_STALE_ENTITY');
+    assert.equal(readState().saleFinancials.s_old, undefined);
+
+    for (const token of ['tok-cashier', 'tok-mgr']) {
+      const overwrite = await sync(token, { kind: 'sale', entityId: 's_hist' });
+      assert.equal(overwrite.status, 403, token);
+      assert.equal(overwrite.json.code, 'FINANCIAL_SYNC_OVERWRITE_FORBIDDEN', token);
+      assert.equal(readState().saleFinancials.s_hist.costTotal, 80);
+      assert.equal(readState().saleFinancials.s_hist.profit, 120);
+    }
+
+    // Caller-supplied strictCosts:false (and a spoofed role) must be ignored.
+    const missing = await sync('tok-cashier', { kind: 'sale', entityId: 's_missing', strictCosts: false, role: 'owner', canEditCosts: true });
+    assert.equal(missing.status, 422);
+    assert.equal(missing.json.code, 'MISSING_PRODUCT_COST');
+    assert.equal(readState().saleFinancials.s_missing, undefined);
+
+    // Legitimate recent first-write by its creator still works, leaking no numbers.
+    const recent = await sync('tok-cashier', { kind: 'sale', entityId: 's_recent' });
+    assert.equal(recent.status, 200);
+    assert.equal(recent.json.ok, true);
+    assert.equal('profit' in recent.json, false);
+    assert.equal('costTotal' in recent.json, false);
+    assert.ok(readState().saleFinancials.s_recent);
+
+    // Manager + canEditCosts overwrite preserves historical 80/120, not today's 999.
+    const privileged = await sync('tok-mgr-edit', { kind: 'sale', entityId: 's_hist' });
+    assert.equal(privileged.status, 200);
+    assert.equal(privileged.json.overwritten, true);
+    assert.equal(privileged.json.historicalCostPreserved, true);
+    const state = readState();
+    assert.equal(state.saleFinancials.s_hist.costTotal, 80);
+    assert.equal(state.saleFinancials.s_hist.profit, 120);
+    const auditText = JSON.stringify(state.auditLogs || {});
+    assert.match(auditText, /FINANCIAL_SYNC_STALE_ENTITY/);
+    assert.match(auditText, /FINANCIAL_SYNC_OVERWRITE_FORBIDDEN/);
+    assert.match(auditText, /MISSING_PRODUCT_COST/);
+    assert.match(auditText, /PRIVILEGED_OVERWRITE/);
+    assert.doesNotMatch(auditText, /999/);
+  } finally {
+    child.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

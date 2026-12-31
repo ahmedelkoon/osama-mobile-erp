@@ -171,7 +171,7 @@ service cloud.firestore {
         ])
         && hasOnlyAllowedFields(data, [
           'ownerId', 'sku', 'barcode2', 'name', 'warehouse', 'branch', 'category', 'brand', 'imei',
-          'condition', 'unit', 'alternatives', 'monthlyTarget', 'qty', 'minQty', 'costPrice',
+          'condition', 'unit', 'alternatives', 'monthlyTarget', 'qty', 'minQty',
           'minPrice', 'retailPrice', 'wholesalePrice', 'superWholesalePrice',
           'defaultDiscountPercent', 'isService', 'isQuickItem', 'inactive',
           'showInStore', 'storePrice', 'notes', 'customFields', 'sourceSaleId', 'sourceProductId', 'updatedAt'
@@ -191,7 +191,6 @@ service cloud.firestore {
         && (!('monthlyTarget' in data) || isNonNegativeNumber(data.monthlyTarget))
         && isNonNegativeNumber(data.qty)
         && isNonNegativeNumber(data.minQty)
-        && (!('costPrice' in data) || isNonNegativeNumber(data.costPrice))
         && (!('minPrice' in data) || isNonNegativeNumber(data.minPrice))
         && isNonNegativeNumber(data.retailPrice)
         && isNonNegativeNumber(data.wholesalePrice)
@@ -228,8 +227,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
-          'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total', 'costTotal',
-          'profit', 'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'internalNote', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
+          'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total',
+          'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
         && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
         && data.invoiceNo is string && data.invoiceNo.size() > 0 && data.invoiceNo.size() <= 64
@@ -252,16 +251,13 @@ service cloud.firestore {
         && data.itemsSummary is string && data.itemsSummary.size() <= 1000
         && data.customerId is string && data.customerId.size() <= 128
         && isConsistentSaleTotal(data)
-        && (!('costTotal' in data) || (data.costTotal is number && data.costTotal >= 0 && data.costTotal <= 1000000000))
-        && (!('profit' in data) || (data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000))
-        && (!('internalNote' in data) || (data.internalNote is string && data.internalNote.size() <= 500))
         && (!('items' in data) || (data.items is list && data.items.size() <= 100));
     }
 
     function isValidSaleStatusTransition() {
       return resource.data.status in ['completed', 'partial_returned']
         && request.resource.data.status in ['completed', 'partial_returned', 'returned']
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedItems', 'items']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedItems', 'items', 'costTotal', 'profit', 'internalNote']);
     }
 
     function isValidRepair(data) {
@@ -274,7 +270,7 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data, [
           'ownerId', 'ticketNo', 'customerName', 'customerPhone', 'deviceBrand',
           'deviceModel', 'imei', 'issue', 'technician', 'status', 'deposit',
-          'paidAmount', 'estimatedCost', 'partsCost', 'partsLog', 'finalCost', 'warrantyDays', 'notes',
+          'paidAmount', 'estimatedCost', 'partsLog', 'finalCost', 'warrantyDays', 'notes',
           'createdAt', 'updatedAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
@@ -290,7 +286,6 @@ service cloud.firestore {
         && isNonNegativeNumber(data.deposit)
         && (!('paidAmount' in data) || isNonNegativeNumber(data.paidAmount))
         && isNonNegativeNumber(data.estimatedCost)
-        && (!('partsCost' in data) || isNonNegativeNumber(data.partsCost))
         && (!('partsLog' in data) || (data.partsLog is list && data.partsLog.size() <= 50))
         && isNonNegativeNumber(data.finalCost)
         && data.warrantyDays is number && data.warrantyDays >= 0 && data.warrantyDays <= 3650
@@ -374,7 +369,7 @@ service cloud.firestore {
         && hasOnlyAllowedFields(data, [
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'costTotal', 'profit', 'originalRefNo', 'originalSaleId',
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
           'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
@@ -388,14 +383,13 @@ service cloud.firestore {
         && isOptionalString(data.partyName, 160)
         && isOptionalString(data.category, 80)
         && isOptionalString(data.note, 500)
+        && (data.type != 'purchase' || !data.note.matches('.*(@|بسعر).*'))
         && (!('items' in data) || (data.items is list && data.items.size() <= 100))
         && (!('returnStatus' in data) || data.returnStatus in ['none', 'partial_returned', 'returned'])
         && (!('invoiceTotal' in data) || isNonNegativeNumber(data.invoiceTotal))
         && (!('discountAmount' in data) || isNonNegativeNumber(data.discountAmount))
         && (!('extraCharges' in data) || (data.extraCharges is list && data.extraCharges.size() <= 10))
         && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
-        && (!('costTotal' in data) || (data.costTotal is number && data.costTotal >= -1000000000 && data.costTotal <= 1000000000))
-        && (!('profit' in data) || (data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000))
         && (!('originalRefNo' in data) || isOptionalString(data.originalRefNo, 64))
         && (!('originalSaleId' in data) || isOptionalString(data.originalSaleId, 128))
         && (!('voided' in data) || data.voided is bool)
@@ -611,28 +605,6 @@ service cloud.firestore {
         && isValidSettingsLists(data);
     }
 
-    match /products/{productId} {
-      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.qty <= 0;
-      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
-        && isValidProduct(request.resource.data);
-      allow update: if (
-          canWriteWithAnyTab(resource.data.ownerId, ['inventory'])
-          || (canWriteWithAnyTab(resource.data.ownerId, ['storefront'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['showInStore', 'storePrice', 'updatedAt']))
-          || (canWriteWithAnyTab(resource.data.ownerId, ['pos'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
-          || (canWriteWithAnyTab(resource.data.ownerId, ['repairs', 'installments'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
-          || (canWriteWithAnyTab(resource.data.ownerId, ['sales'])
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'updatedAt']))
-          || (isWorkspaceManager(resource.data.ownerId)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'costPrice', 'showInStore', 'updatedAt']))
-        )
-        && areImmutableFieldsUnchanged(['ownerId'])
-        && isValidProduct(request.resource.data);
-    }
-
     function canViewCostFinancials(ownerId) {
       return isWorkspaceManager(ownerId)
         || (isActiveWorkspaceMember(ownerId) && memberDoc().get('canViewCosts', false) == true);
@@ -642,6 +614,42 @@ service cloud.firestore {
     function canWriteCostFinancials(ownerId) {
       return isWorkspaceOwner(ownerId)
         || (isWorkspaceManager(ownerId) && memberDoc().get('canEditCosts', false) == true);
+    }
+
+    // Legacy sensitive fields must never remain readable by unauthorized staff.
+    // Firestore has no field-level read redaction, so a public document that
+    // still carries one is readable only by cost-authorized/manager sessions
+    // until migration/deleteField cleanup removes it. New writes are rejected
+    // by the validators above because these keys are no longer allowlisted.
+    function publicDocHasLegacySensitive(data, fields) {
+      return data.keys().hasAny(fields);
+    }
+
+    function canReadPublicDoc(ownerId, tabs, data, sensitiveFields) {
+      return canReadWithAnyTab(ownerId, tabs)
+        && (!publicDocHasLegacySensitive(data, sensitiveFields) || canViewCostFinancials(ownerId));
+    }
+
+    match /products/{productId} {
+      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice']);
+      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.qty <= 0;
+      allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
+        && isValidProduct(request.resource.data);
+      allow update: if (
+          canWriteWithAnyTab(resource.data.ownerId, ['inventory'])
+          || (canWriteWithAnyTab(resource.data.ownerId, ['storefront'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['showInStore', 'storePrice', 'costPrice', 'updatedAt']))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['pos'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['repairs', 'installments'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
+          || (canWriteWithAnyTab(resource.data.ownerId, ['sales'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
+          || (isWorkspaceManager(resource.data.ownerId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt']))
+        )
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidProduct(request.resource.data);
     }
 
     // Restricted data-level financial & private-note collections (zero access for unauthorized cashiers)
@@ -813,14 +821,14 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
-      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers']);
+      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers'], resource.data, ['costTotal', 'profit', 'internalNote']);
       allow delete: if isWorkspaceManager(resource.data.ownerId);
       allow create: if canCreateSale(request.resource.data);
       allow update: if canUpdateSale(resource.data, request.resource.data);
     }
 
     match /repairs/{repairId} {
-      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'repairs', 'reports', 'customers', 'staff']);
+      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'repairs', 'reports', 'customers', 'staff'], resource.data, ['partsCost']);
       allow delete: if isWorkspaceManager(resource.data.ownerId);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['repairs'])
         && isValidRepair(request.resource.data);
@@ -863,7 +871,7 @@ service cloud.firestore {
     }
 
     match /transactions/{transactionId} {
-      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports']);
+      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports'], resource.data, ['costTotal', 'profit']);
       allow delete: if false;
       allow create: if canCreateTransaction(request.resource.data)
         && isValidTransaction(request.resource.data);
@@ -879,13 +887,13 @@ service cloud.firestore {
             && resource.data.get('voided', false) == false
             && request.resource.data.voided == true
             && isNonEmptyString(request.resource.data.voidReason, 300)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'costTotal', 'profit']))
           || (resource.data.type == 'purchase'
             && resource.data.direction == 'out'
             && resource.data.get('voided', false) == false
             && (isWorkspaceManager(resource.data.ownerId)
               || canWriteWithAnyTab(resource.data.ownerId, ['sales', 'transfers']))
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus', 'costTotal', 'profit']))
         );
     }
 

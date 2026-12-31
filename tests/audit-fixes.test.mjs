@@ -76,10 +76,14 @@ test('B1.4: firestore.rules allowedTabs accepts ALL 17 NavSection tabs and harde
   assert.match(rules, /allowedTabs\.size\(\) <= 20/);
   assert.match(rules, /SHF-\.\*/);
   assert.match(rules, /memberDoc\(\)\.role in \['manager', 'cashier', 'technician'\]/);
+  // Public product validator no longer allowlists costPrice at all; the only
+  // remaining mention in update paths is the deleteField() cleanup key, and
+  // the validator rejects any resulting document that still carries it.
   assert.doesNotMatch(
-    rules.slice(rules.indexOf("canWriteWithAnyTab(resource.data.ownerId, ['sales'])"), rules.indexOf("isWorkspaceManager(resource.data.ownerId)\n            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty', 'costPrice'")),
+    rules.slice(rules.indexOf('function isValidProduct'), rules.indexOf('function isConsistentSaleTotal')),
     /'costPrice'/
   );
+  assert.match(rules, /canReadPublicDoc\(resource\.data\.ownerId, \['dashboard', 'pos', 'repairs'/);
   assert.match(rules, /resource\.data\.get\('voided', false\) == false/);
 });
 

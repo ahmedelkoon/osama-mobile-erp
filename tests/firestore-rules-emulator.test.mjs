@@ -240,3 +240,59 @@ test('5. Sales create & update (stripped doc) work cleanly for manager and cashi
   await assertFails(cashierDb.collection('sales').doc('s_up').update({ createdAt: '2025-01-01T00:00:00Z' }));
   await assertSucceeds(mgrDb.collection('sales').doc('s_up').update({ status: 'returned' }));
 });
+
+test('6. Public docs: legacy sensitive fields unreadable to unauthorized and unwritable by anyone', async () => {
+  const nowIso = new Date().toISOString();
+  const product = {
+    ownerId: OWNER_ID, sku: 'SKU-1', name: 'صنف', warehouse: 'parts', category: 'قطع', brand: '', imei: '',
+    condition: '', qty: 5, minQty: 1, retailPrice: 100, wholesalePrice: 90, showInStore: false,
+    storePrice: 100, notes: '', updatedAt: nowIso,
+  };
+  const repair = {
+    ownerId: OWNER_ID, ticketNo: 'R-1', customerName: 'عميل', customerPhone: '', deviceBrand: 'X',
+    deviceModel: 'Y', imei: '', issue: 'عطل', technician: '', status: 'received', deposit: 0,
+    estimatedCost: 200, finalCost: 0, warrantyDays: 14, notes: '', createdAt: nowIso, updatedAt: nowIso,
+  };
+  const tx = {
+    ownerId: OWNER_ID, refNo: 'PUR-1', type: 'purchase', direction: 'out', walletName: 'خزينة المحل',
+    amount: 500, fee: 0, partyName: 'مورد', category: 'شراء', note: 'فاتورة شراء', createdAt: nowIso,
+  };
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection('products').doc('p_legacy').set({ ...product, costPrice: 60 });
+    await db.collection('products').doc('p_clean').set(product);
+    await db.collection('sales').doc('s_legacy').set(makeSaleDoc(OWNER_ID, nowIso, { costTotal: 60, profit: 40, internalNote: 'سري' }));
+    await db.collection('repairs').doc('r_legacy').set({ ...repair, partsCost: 150 });
+    await db.collection('transactions').doc('t_legacy').set({ ...tx, costTotal: 500, profit: 0 });
+  });
+  const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const costDb = testEnv.authenticatedContext(COST_STAFF_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, { email_verified: true, firebase: { sign_in_provider: 'google.com' } }).firestore();
+
+  // Legacy docs: unauthorized cashier cannot read them at all (no field redaction in Firestore).
+  await assertFails(cashierDb.collection('sales').doc('s_legacy').get());
+  await assertFails(cashierDb.collection('products').doc('p_legacy').get());
+  // Clean public doc remains readable; cost-authorized/manager can read legacy during migration window.
+  await assertSucceeds(cashierDb.collection('products').doc('p_clean').get());
+  await assertSucceeds(costDb.collection('sales').doc('s_legacy').get());
+  await assertSucceeds(mgrDb.collection('sales').doc('s_legacy').get());
+
+  // Nobody may write sensitive fields back onto public docs — not cashier,
+  // not manager without canEditCosts, not even owner (isolated collections only).
+  await assertFails(cashierDb.collection('sales').doc('s_bad1').set(makeSaleDoc(OWNER_ID, nowIso, { costTotal: 60 })));
+  await assertFails(mgrDb.collection('sales').doc('s_bad2').set(makeSaleDoc(OWNER_ID, nowIso, { profit: 40 })));
+  await assertFails(ownerDb.collection('sales').doc('s_bad3').set(makeSaleDoc(OWNER_ID, nowIso, { internalNote: 'سري' })));
+  await assertFails(costDb.collection('products').doc('p_bad').set({ ...product, sku: 'SKU-2', costPrice: 60 }));
+  await assertFails(mgrDb.collection('repairs').doc('r_bad').set({ ...repair, ticketNo: 'R-2', partsCost: 150 }));
+  await assertFails(mgrDb.collection('transactions').doc('t_bad').set({ ...tx, refNo: 'PUR-2', costTotal: 500 }));
+  await assertFails(mgrDb.collection('transactions').doc('t_bad_note').set({ ...tx, refNo: 'PUR-3', note: 'شراء ×10 @ 50' }));
+
+  // Clean writes still work, and a legacy doc can be cleaned by rewriting it
+  // without the sensitive fields (deleteField transition equivalent).
+  await assertSucceeds(costDb.collection('products').doc('p_new').set({ ...product, sku: 'SKU-3' }));
+  await assertFails(mgrDb.collection('products').doc('p_legacy').update({ qty: 4 }));
+  await assertSucceeds(mgrDb.collection('products').doc('p_legacy').set({ ...product, qty: 4 }));
+  await assertSucceeds(cashierDb.collection('products').doc('p_legacy').get());
+  await assertSucceeds(cashierDb.collection('sales').doc('s_legacy').set(makeSaleDoc(OWNER_ID, nowIso, { status: 'partial_returned' })));
+});

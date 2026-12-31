@@ -259,6 +259,43 @@ export function mergeIsolatedErpFinancials({
 }
 
 
+
+/**
+ * Normalizes an appUsers document into the server-side actor shape used for RBAC.
+ * `canEditCosts` is honoured ONLY for managers (owner is implicitly privileged);
+ * `canViewCosts` alone is read-only and never grants a financial write.
+ */
+function actorFromAppUserDoc(cleanUid, ownerId, userDoc) {
+  const role = String(userDoc.role || 'viewer');
+  return {
+    uid: cleanUid,
+    ownerId,
+    role,
+    active: userDoc.active !== false,
+    displayName: String(userDoc.displayName || userDoc.username || cleanUid),
+    username: String(userDoc.username || ''),
+    staffId: String(userDoc.staffId || ''),
+    staffName: String(userDoc.staffName || ''),
+    canViewCosts: role === 'manager' || userDoc.canViewCosts === true,
+    canEditCosts: role === 'manager' && userDoc.canEditCosts === true,
+  };
+}
+
+function ownerActor(cleanUid, ownerId) {
+  return {
+    uid: cleanUid,
+    ownerId,
+    role: 'owner',
+    active: true,
+    displayName: 'owner',
+    username: '',
+    staffId: '',
+    staffName: '',
+    canViewCosts: true,
+    canEditCosts: true,
+  };
+}
+
 export function createFirestoreErpDataProvider(options = {}) {
   const cfg = loadFirebaseConfig();
   const projectId = String(options.projectId || process.env.FIRESTORE_PROJECT_ID || cfg.projectId || '').trim();
@@ -452,17 +489,11 @@ export function createFirestoreErpDataProvider(options = {}) {
     const cleanUid = String(uid || '').trim();
     if (!cleanUid || !isConfigured()) return null;
     if (cleanUid === ownerId) {
-      return { uid: cleanUid, ownerId, role: 'owner', active: true };
+      return ownerActor(cleanUid, ownerId);
     }
     const userDoc = await getDocument('appUsers', cleanUid);
     if (!userDoc || userDoc.ownerId !== ownerId) return null;
-    return {
-      uid: cleanUid,
-      ownerId,
-      role: String(userDoc.role || 'viewer'),
-      active: userDoc.active !== false,
-      displayName: String(userDoc.displayName || userDoc.username || cleanUid),
-    };
+    return actorFromAppUserDoc(cleanUid, ownerId, userDoc);
   };
 
   /**
@@ -474,21 +505,15 @@ export function createFirestoreErpDataProvider(options = {}) {
     const cleanUid = String(uid || '').trim();
     if (!cleanUid || !projectId || !databaseId) return null;
     if (ownerId && cleanUid === ownerId) {
-      return { uid: cleanUid, ownerId, role: 'owner', active: true, displayName: 'owner' };
+      return ownerActor(cleanUid, ownerId);
     }
     const userDoc = await getDocument('appUsers', cleanUid);
     if (userDoc && typeof userDoc.ownerId === 'string' && userDoc.ownerId.trim()) {
-      return {
-        uid: cleanUid,
-        ownerId: String(userDoc.ownerId).trim(),
-        role: String(userDoc.role || 'viewer'),
-        active: userDoc.active !== false,
-        displayName: String(userDoc.displayName || userDoc.username || cleanUid),
-      };
+      return actorFromAppUserDoc(cleanUid, String(userDoc.ownerId).trim(), userDoc);
     }
     const settingsDoc = await getDocument('settings', cleanUid);
     if (settingsDoc && String(settingsDoc.ownerId || '').trim() === cleanUid) {
-      return { uid: cleanUid, ownerId: cleanUid, role: 'owner', active: true, displayName: 'owner' };
+      return ownerActor(cleanUid, cleanUid);
     }
     return null;
   };
