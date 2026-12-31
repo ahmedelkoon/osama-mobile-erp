@@ -700,6 +700,17 @@ export function createWhatsAppService(options = {}) {
         }
         if (!preApproved && approvalId && approvalConsumer) {
           reservedApproval = Boolean(approvalConsumer(approvalId, ''));
+          if (!reservedApproval) {
+            sendTimestamps = prevTimestamps;
+            releaseReportReservation();
+            return {
+              ok: false,
+              status: 503,
+              code: 'APPROVAL_CONSUME_FAILED',
+              retryable: true,
+              error: 'فشل استهلاك وحفظ الموافقة قبل الإرسال — أُوقف الإرسال لمنع التكرار.',
+            };
+          }
         }
         const preFlush = flush();
         if (preFlush && preFlush.ok === false) {

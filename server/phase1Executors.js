@@ -228,7 +228,14 @@ export function createPhase1Executor({
         return { ok: false, status: 400, code: 'MISSING_PHONE', error: 'رقم المستلم إجباري.' };
       }
       if (rec.actionType === 'send_template') {
-        const params = Array.isArray(payload.templateParams) ? payload.templateParams : [];
+        const params = Array.isArray(payload.templateParams)
+          ? payload.templateParams.map((p) => String(p))
+          : Array.isArray(rec.templateParams)
+          ? rec.templateParams.map((p) => String(p))
+          : [];
+        if (params.length === 0) {
+          return { ok: false, status: 400, code: 'MISSING_TEMPLATE_PARAMS', error: 'معاملات القالب المبصومة مفقودة — أُوقف الإرسال.' };
+        }
         return whatsappService.sendMessage({
           to,
           templateKey: rec.templateKey,

@@ -58,6 +58,7 @@ const agentService = createAgentService({
   store: persistentStore,
   rateLimitPerMinute: Number(process.env.AGENT_RATE_LIMIT_PER_MIN) || 60,
   workspaceOwnerId: erpDataProvider.getOwnerId(),
+  requireReferences: true,
   referenceResolver: erpDataProvider.isConfigured()
     ? (collection, id) => erpDataProvider.getEntity(collection, id)
     : null,

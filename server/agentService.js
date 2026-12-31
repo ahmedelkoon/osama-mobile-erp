@@ -1199,10 +1199,22 @@ export function createAgentService(options = {}) {
     let previewFallback = '';
     if (isTemplate) {
       let paramsArr = [];
-      if (Array.isArray(payload.templateParams)) {
-        paramsArr = payload.templateParams.map((p) => String(p));
-      } else if (Array.isArray(payload.payload?.templateParams)) {
-        paramsArr = payload.payload.templateParams.map((p) => String(p));
+      const topParams = Array.isArray(payload.templateParams) ? payload.templateParams.map((p) => String(p)) : null;
+      const innerParams = Array.isArray(payload.payload?.templateParams)
+        ? payload.payload.templateParams.map((p) => String(p))
+        : null;
+      if (topParams && innerParams && JSON.stringify(topParams) !== JSON.stringify(innerParams)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'DISPLAY_PAYLOAD_MISMATCH',
+          error: 'معاملات القالب في المستوى الأعلى لا تطابق payload.templateParams.',
+        };
+      }
+      if (topParams) {
+        paramsArr = topParams;
+      } else if (innerParams) {
+        paramsArr = innerParams;
       } else if (payload.contentToApprove !== undefined) {
         paramsArr = Array.isArray(payload.contentToApprove)
           ? payload.contentToApprove.map((p) => String(p))
@@ -1217,6 +1229,8 @@ export function createAgentService(options = {}) {
       if (paramsArr.length === 0 || paramsArr.every((p) => p.trim() === '')) {
         return { ok: false, status: 400, error: 'معاملات القالب (templateParams) إجبارية ولا تقبل فارغة.' };
       }
+      // Persist canonical templateParams inside fingerprinted payload so executors send EXACTLY what owner approved
+      actionPayload.templateParams = paramsArr;
       canonicalContent = canonicalizeApprovalContent({ isTemplate: true, templateParams: paramsArr });
       previewFallback = paramsArr.join(' | ');
       serverPreview = `إرسال قالب ${templateKey} إلى ${targetPhone}: ${previewFallback}`;
@@ -1899,8 +1913,24 @@ export function createAgentService(options = {}) {
     return { ok: true, doc };
   };
 
-  const verifyReferences = async (actionType, actionPayload = {}) => {
-    if (!referenceResolver) return { ok: true };
+  const verifyReferences = async (actionType, actionPayload = {}, opts = {}) => {
+    const enforceRef = Boolean(opts.requireReferences ?? options.requireReferences);
+    const needsRef =
+      actionType === 'update_price' ||
+      actionType === 'create_draft_purchase' ||
+      (actionType === 'create_internal_task' && Boolean(actionPayload.customerId || actionPayload.assignedTo || actionPayload.repairTicketId)) ||
+      (actionType === 'update_conversation_meta' && Boolean(actionPayload.assignedTo || actionPayload.linkedCustomerId));
+    if (!referenceResolver) {
+      if (enforceRef && needsRef) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'REFERENCE_RESOLVER_REQUIRED',
+          error: 'خدمة التحقق المرجعي الحي من بيانات ERP غير متاحة — تم رفض الاقتراح أو التنفيذ التزاماً بمبدأ الفشل الآمن.',
+        };
+      }
+      return { ok: true };
+    }
     const safeResolve = async (collection, id) => {
       try {
         return await referenceResolver(collection, String(id).trim());
@@ -1909,7 +1939,7 @@ export function createAgentService(options = {}) {
       }
     };
     const checkOne = async (collection, id, label, expectedKind = collection) => {
-      if (!id) return { ok: true, doc: null };
+      if (!id) return { ok: false, status: 400, code: 'MISSING_REFERENCE_ID', error: `معرف ثابت إجباري (${label}) — لا يُقبل الاسم أو SKU وحده.` };
       const doc = await safeResolve(collection, id);
       if (doc?.__lookupError) {
         return { ok: false, status: 503, code: 'REFERENCE_LOOKUP_FAILED', error: `تعذر التحقق المرجعي الحي من (${label}).` };
@@ -1920,13 +1950,26 @@ export function createAgentService(options = {}) {
     if (actionType === 'update_price') {
       const items = Array.isArray(actionPayload.items)
         ? actionPayload.items
-        : actionPayload.productId
-        ? [{ productId: actionPayload.productId, oldPrice: actionPayload.oldPrice }]
-        : [];
+        : [
+            {
+              productId: actionPayload.productId,
+              sku: actionPayload.sku,
+              productName: actionPayload.productName,
+              oldPrice: actionPayload.oldPrice,
+            },
+          ];
       for (const it of items) {
-        if (!it?.productId) continue;
+        if (!it?.productId || !String(it.productId).trim()) {
+          return { ok: false, status: 400, code: 'MISSING_REFERENCE_ID', error: 'تعديل السعر يتطلب معرف الصنف الثابت (productId) — لا يُقبل SKU أو الاسم وحده.' };
+        }
         const r = await checkOne('products', it.productId, `product:${it.productId}`);
         if (!r.ok) return r;
+        if (it.sku && r.doc.sku && String(it.sku).trim() !== String(r.doc.sku).trim()) {
+          return { ok: false, status: 409, code: 'REFERENCE_MISMATCH', error: `الرمز (sku) لا يطابق الصنف المرجعي (${it.productId}).` };
+        }
+        if (it.productName && r.doc.name && String(it.productName).trim() !== String(r.doc.name).trim()) {
+          return { ok: false, status: 409, code: 'REFERENCE_MISMATCH', error: `اسم الصنف المعروض لا يطابق الاسم الفعلي للصنف (${it.productId}).` };
+        }
         const livePrice = Number(r.doc.retailPrice ?? r.doc.salePrice ?? r.doc.price);
         if (it.oldPrice !== undefined && Number.isFinite(livePrice) && Math.abs(livePrice - Number(it.oldPrice)) > 0.001) {
           return {
@@ -1938,14 +1981,25 @@ export function createAgentService(options = {}) {
         }
       }
     } else if (actionType === 'create_draft_purchase') {
-      if (actionPayload.supplierId) {
-        const sr = await checkOne('customers', actionPayload.supplierId, `supplier:${actionPayload.supplierId}`, 'suppliers');
-        if (!sr.ok) return sr;
+      if (!actionPayload.supplierId || !String(actionPayload.supplierId).trim()) {
+        return { ok: false, status: 400, code: 'MISSING_REFERENCE_ID', error: 'مسودة الشراء تتطلب معرف المورد الثابت (supplierId) — لا يُقبل الاسم وحده.' };
+      }
+      const sr = await checkOne('customers', actionPayload.supplierId, `supplier:${actionPayload.supplierId}`, 'suppliers');
+      if (!sr.ok) return sr;
+      if (actionPayload.supplierName && sr.doc.name && String(actionPayload.supplierName).trim() !== String(sr.doc.name).trim()) {
+        return { ok: false, status: 409, code: 'REFERENCE_MISMATCH', error: `اسم المورد المعروض لا يطابق السجل المرجعي (${actionPayload.supplierId}).` };
       }
       for (const it of actionPayload.items || []) {
-        if (it?.productId) {
-          const pr = await checkOne('products', it.productId, `product:${it.productId}`);
-          if (!pr.ok) return pr;
+        if (!it?.productId || !String(it.productId).trim()) {
+          return { ok: false, status: 400, code: 'MISSING_REFERENCE_ID', error: 'كل بند في مسودة الشراء يتطلب معرف الصنف الثابت (productId).' };
+        }
+        const pr = await checkOne('products', it.productId, `product:${it.productId}`);
+        if (!pr.ok) return pr;
+        if (it.sku && pr.doc.sku && String(it.sku).trim() !== String(pr.doc.sku).trim()) {
+          return { ok: false, status: 409, code: 'REFERENCE_MISMATCH', error: `الرمز (sku) في بند مسودة الشراء لا يطابق الصنف (${it.productId}).` };
+        }
+        if (it.name && pr.doc.name && String(it.name).trim() !== String(pr.doc.name).trim()) {
+          return { ok: false, status: 409, code: 'REFERENCE_MISMATCH', error: `اسم الصنف في بند مسودة الشراء لا يطابق الصنف (${it.productId}).` };
         }
       }
     } else if (actionType === 'create_internal_task') {
@@ -1975,7 +2029,7 @@ export function createAgentService(options = {}) {
   };
 
   const requestApprovalAsync = async (rawKey, payload = {}) => {
-    if (!isAsyncStore && !referenceResolver) return requestApproval(rawKey, payload);
+    if (!isAsyncStore && !referenceResolver && !options.requireReferences) return requestApproval(rawKey, payload);
     const auth = isAsyncStore ? await authenticateAsync(rawKey) : authenticate(rawKey);
     if (!auth.ok) return auth;
     const built = buildProposalFromValidated(auth, payload);

@@ -1090,4 +1090,190 @@ test('21. Legacy consumeApprovalRecord & releaseApprovalReservation fail closed 
   assert.equal(store.getState().agent.approvals[aprR.approval.id].status, 'approved');
 });
 
+test('22. Transient approvalConsumer save failure aborts WhatsApp send immediately; retry after recovery sends ONCE only', async () => {
+  const store = createPersistentStore(makeTempStorePath('wa-consume-fail'));
+  const ag = createAgentService({ store });
+  let consumerFailOnce = true;
+  let metaCalls = 0;
+  const wa = createWhatsAppService({
+    store,
+    dryRun: false,
+    phoneNumberId: '123456',
+    accessToken: 'EAA_TEST_TOKEN_CONSUME_FAIL_12345',
+    approvalVerifier: (id, ctx) => ag.verifyApprovalRecord(id, ctx),
+    approvalConsumer: (id, msgId) => {
+      if (consumerFailOnce) return false;
+      return ag.consumeApprovalRecord(id, msgId);
+    },
+    approvalReleaser: (id, reason) => ag.releaseApprovalReservation(id, reason),
+    fetchImpl: async () => {
+      metaCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.ONCE.22' }] }) };
+    },
+  });
+
+  const reg = ag.registerAgent({ name: 'wa-bot', role: 'propose_only', scopes: ['whatsapp'] });
+  wa.recordConsent('201055556666', true, 'ahmed');
+  const prop = ag.requestApproval(reg.apiKey, {
+    actionType: 'send_template',
+    targetPhone: '201055556666',
+    templateKey: 'repair_ready',
+    templateParams: ['R-22', 'iPhone 15'],
+  });
+  assert.equal(prop.ok, true);
+  ag.decideApproval(prop.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+
+  // First attempt: approvalConsumer returns false -> MUST abort BEFORE Meta dispatch!
+  const first = await wa.sendMessage({
+    to: '201055556666',
+    templateKey: 'repair_ready',
+    templateParams: ['R-22', 'iPhone 15'],
+    approvalId: prop.approval.id,
+  });
+  assert.equal(first.ok, false);
+  assert.equal(first.status, 503);
+  assert.equal(first.code, 'APPROVAL_CONSUME_FAILED');
+  assert.equal(metaCalls, 0);
+
+  // Recover -> retry sends ONCE only
+  consumerFailOnce = false;
+  const second = await wa.sendMessage({
+    to: '201055556666',
+    templateKey: 'repair_ready',
+    templateParams: ['R-22', 'iPhone 15'],
+    approvalId: prop.approval.id,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(metaCalls, 1);
+
+  // Replay MUST be rejected (still 1 Meta call total)
+  const third = await wa.sendMessage({
+    to: '201055556666',
+    templateKey: 'repair_ready',
+    templateParams: ['R-22', 'iPhone 15'],
+    approvalId: prop.approval.id,
+  });
+  assert.equal(third.ok, false);
+  assert.equal(metaCalls, 1);
+});
+
+test('23. requireReferences fails closed without resolver, rejects sku/name-only IDs, and rejects mismatched product/supplier names', async () => {
+  // Missing resolver with requireReferences:true -> 503 REFERENCE_RESOLVER_REQUIRED
+  const storeNoRef = createPersistentStore(makeTempStorePath('no-ref-res'));
+  const agNoRef = createAgentService({ store: storeNoRef, requireReferences: true });
+  const reg0 = agNoRef.registerAgent({ name: 'strict', role: 'propose_only', scopes: ['inventory', 'purchases'] });
+  const blockedNoRef = await agNoRef.requestApprovalAsync(reg0.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'p1:10->20',
+    payload: { productId: 'p1', oldPrice: 10, newPrice: 20 },
+  });
+  assert.equal(blockedNoRef.ok, false);
+  assert.equal(blockedNoRef.status, 503);
+  assert.equal(blockedNoRef.code, 'REFERENCE_RESOLVER_REQUIRED');
+
+  // With resolver: reject sku-only, supplierName-only, and mismatched names/skus
+  const storeRef = createPersistentStore(makeTempStorePath('strict-ref'));
+  const db = {
+    products: { p1: { ownerId: 'o1', sku: 'SKU-1', name: 'كابل تايب سي', retailPrice: 100, active: true } },
+    customers: { sup1: { ownerId: 'o1', kind: 'supplier', name: 'مورد النور', active: true } },
+  };
+  const agRef = createAgentService({
+    store: storeRef,
+    workspaceOwnerId: 'o1',
+    requireReferences: true,
+    referenceResolver: async (col, id) => db[col]?.[id] || null,
+  });
+  const reg = agRef.registerAgent({ name: 'strict-ref', role: 'propose_only', scopes: ['inventory', 'purchases'] });
+
+  const skuOnly = await agRef.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'sku only',
+    payload: { sku: 'SKU-1', oldPrice: 100, newPrice: 120 },
+  });
+  assert.equal(skuOnly.ok, false);
+  assert.equal(skuOnly.code, 'MISSING_REFERENCE_ID');
+
+  const nameOnlyPo = await agRef.requestApprovalAsync(reg.apiKey, {
+    actionType: 'create_draft_purchase',
+    contentToApprove: 'po',
+    payload: { supplierName: 'مورد النور', items: [{ productId: 'p1', name: 'كابل تايب سي', qty: 2, unitPrice: 50 }] },
+  });
+  assert.equal(nameOnlyPo.ok, false);
+  assert.equal(nameOnlyPo.code, 'MISSING_REFERENCE_ID');
+
+  const badProdName = await agRef.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'bad name',
+    payload: { productId: 'p1', productName: 'صنف مختلف', oldPrice: 100, newPrice: 120 },
+  });
+  assert.equal(badProdName.ok, false);
+  assert.equal(badProdName.code, 'REFERENCE_MISMATCH');
+
+  const badSupName = await agRef.requestApprovalAsync(reg.apiKey, {
+    actionType: 'create_draft_purchase',
+    contentToApprove: 'po',
+    payload: { supplierId: 'sup1', supplierName: 'مورد وهمي', items: [{ productId: 'p1', name: 'كابل تايب سي', qty: 2, unitPrice: 50 }] },
+  });
+  assert.equal(badSupName.ok, false);
+  assert.equal(badSupName.code, 'REFERENCE_MISMATCH');
+
+  const badSku = await agRef.requestApprovalAsync(reg.apiKey, {
+    actionType: 'update_price',
+    contentToApprove: 'bad sku',
+    payload: { productId: 'p1', sku: 'SKU-999', oldPrice: 100, newPrice: 120 },
+  });
+  assert.equal(badSku.ok, false);
+  assert.equal(badSku.code, 'REFERENCE_MISMATCH');
+});
+
+test('24. Top-level send_template templateParams are fingerprinted, mismatched dual params rejected, and exact approved params sent to Meta', async () => {
+  const shared = makeMockAsyncStore();
+  let capturedBody = null;
+  const ag = createAgentService({ store: shared });
+  const wa = createWhatsAppService({
+    store: shared,
+    dryRun: false,
+    phoneNumberId: '123456',
+    accessToken: 'EAA_TEST_TOKEN_TEMPLATE_PARAMS_12345',
+    approvalVerifier: (id, ctx) => ag.verifyApprovalRecord(id, ctx),
+    fetchImpl: async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body || '{}'));
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.TPL.24' }] }) };
+    },
+  });
+  const executor = createPhase1Executor({ store: shared, whatsappService: wa });
+  const reg = await ag.registerAgentAsync({ name: 'wa-tpl', role: 'propose_only', scopes: ['whatsapp'] });
+  await wa.updateConversationMetaAsync('201055556666', { optedIn: true }, 'ahmed');
+
+  // Dual mismatched params MUST be rejected
+  const mismatch = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'send_template',
+    targetPhone: '201055556666',
+    templateKey: 'repair_ready',
+    templateParams: ['R-1', 'iPhone'],
+    payload: { to: '201055556666', templateKey: 'repair_ready', templateParams: ['R-2', 'Samsung'] },
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.code, 'DISPLAY_PAYLOAD_MISMATCH');
+
+  // Top-level-only templateParams MUST persist into fingerprinted payload and reach Meta body verbatim!
+  const prop = await ag.requestApprovalAsync(reg.apiKey, {
+    actionType: 'send_template',
+    targetPhone: '201055556666',
+    templateKey: 'repair_ready',
+    templateParams: ['R-24', 'Galaxy S25'],
+  });
+  assert.equal(prop.ok, true);
+  assert.deepEqual(prop.approval.payload.templateParams, ['R-24', 'Galaxy S25']);
+
+  await ag.decideApprovalAsync(prop.approval.id, { decision: 'approve', decidedBy: 'ahmed' });
+  const exec = await ag.executeApprovedByOwnerAsync(prop.approval.id, { actor: 'ahmed', executor });
+  assert.equal(exec.ok, true);
+  assert.equal(capturedBody.type, 'template');
+  assert.equal(capturedBody.template.name, 'repair_ready_ar');
+  const sentParams = capturedBody.template.components[0].parameters.map((p) => p.text);
+  assert.deepEqual(sentParams, ['R-24', 'Galaxy S25']);
+});
+
+
 
