@@ -166,7 +166,7 @@ test('B3.2: InventoryAndStorePage uses real SVG barcode & gates costs behind can
   const invSrc = fs.readFileSync(new URL('../src/pages/InventoryAndStorePage.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(invSrc, /printList\.slice\(0, 48\)/);
   assert.match(invSrc, /generateBarcodeSvgString\(codeVal/);
-  assert.match(invSrc, /canViewCosts \? \{ 'آخر سعر شراء': p\.costPrice \}/);
+  assert.match(invSrc, /costPrice: \{ header: 'سعر الشراء', getValue: \(p: Product\) => p\.costPrice \}/);
   assert.match(invSrc, /\{canViewCosts && <option value="cost">/);
 });
 

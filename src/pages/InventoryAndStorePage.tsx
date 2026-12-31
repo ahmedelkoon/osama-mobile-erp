@@ -98,6 +98,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   const [barcodePrintScope, setBarcodePrintScope] = useState<'screen' | 'selected'>('screen');
   const [barcodeMenuOpen, setBarcodeMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [visibleColumnKeys, setVisibleColumnKeys] = useState<string[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [autoCalcPriceFromCost, setAutoCalcPriceFromCost] = useState(false);
@@ -517,24 +518,112 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
       pushToast('لا توجد أصناف لتصديرها بهذا الاختيار', 'warning');
       return;
     }
-    const data = source.map((p, idx) => ({
-      '#': idx + 1,
-      'رقم الصنف': p.sku,
-      'اسم الصنف': p.name,
-      'إجمالى الكمية': p.qty,
-      ...(canViewCosts ? { 'آخر سعر شراء': p.costPrice } : {}),
-      'التصنيف': p.category,
-      'بدائل': p.alternatives || '',
-      'كمية تكفي شهر': p.monthlyTarget ?? 4,
-      'سعر القطاعي': p.retailPrice,
-      'سعر الجملة': p.wholesalePrice,
-    }));
+
+    const colExtractors: Record<
+      string,
+      { header: string; getValue: (p: Product) => string | number }
+    > = {
+      sku: { header: 'رقم الصنف', getValue: (p) => p.sku },
+      name: { header: 'اسم الصنف', getValue: (p) => p.name },
+      alternatives: {
+        header: 'البدائل / IMEI',
+        getValue: (p) =>
+          [p.alternatives || '', p.imei ? `IMEI: ${p.imei}` : ''].filter(Boolean).join(' | '),
+      },
+      warehouse: {
+        header: 'المخزن',
+        getValue: (p) => {
+          const names: Record<WarehouseType, string> = {
+            devices: 'الأجهزة',
+            accessories: 'الإكسسوارات',
+            parts: 'قطع الغيار',
+            assets: 'الأصول الثابتة',
+          };
+          return names[p.warehouse] || p.warehouse;
+        },
+      },
+      category: { header: 'التصنيف', getValue: (p) => p.category },
+      brand: { header: 'الموديل / الماركة', getValue: (p) => p.brand || '' },
+      condition: { header: 'الحالة', getValue: (p) => p.condition || 'جديد' },
+      unit: { header: 'الوحدة', getValue: (p) => p.unit || 'قطعة' },
+      qty: { header: 'الكمية المتاحة', getValue: (p) => (p.isService ? 'خدمة' : p.qty) },
+      monthlyTarget: {
+        header: 'يكفي شهر / النواقص',
+        getValue: (p) => p.monthlyTarget ?? 4,
+      },
+      ...(stocktakeMode
+        ? {
+            stocktake: {
+              header: 'الجرد الفعلي',
+              getValue: (p: Product) => countedMap[p.id] ?? p.qty,
+            },
+          }
+        : {}),
+      ...(canViewCosts
+        ? {
+            costPrice: { header: 'سعر الشراء', getValue: (p: Product) => p.costPrice },
+            stockValue: {
+              header: 'قيمة المخزون',
+              getValue: (p: Product) => (p.isService ? 0 : p.costPrice * p.qty),
+            },
+          }
+        : {}),
+      retailPrice: {
+        header: (settings.priceList1 || '').trim() || 'سعر البيع',
+        getValue: (p) => p.retailPrice,
+      },
+      wholesalePrice: {
+        header: (settings.priceList2 || '').trim() || 'سعر الجملة',
+        getValue: (p) => p.wholesalePrice,
+      },
+      minPrice: {
+        header: (settings.priceList4 || '').trim() || 'أقل سعر بيع',
+        getValue: (p) => p.minPrice || 0,
+      },
+    };
+
+    const defaultVisibleKeys = [
+      'sku',
+      'name',
+      'alternatives',
+      ...(warehouseFilter === 'all' ? ['warehouse'] : []),
+      'category',
+      'brand',
+      ...(warehouseFilter === 'devices' ? ['condition'] : []),
+      'qty',
+      'monthlyTarget',
+      ...(stocktakeMode ? ['stocktake'] : []),
+      ...(canViewCosts ? ['costPrice'] : []),
+      'retailPrice',
+      'wholesalePrice',
+    ];
+
+    const activeExportKeys = (visibleColumnKeys ?? defaultVisibleKeys).filter(
+      (key) => key !== 'select' && Boolean(colExtractors[key])
+    );
+
+    if (activeExportKeys.length === 0) {
+      pushToast('لا توجد أعمدة ظاهرة للتصدير حالياً', 'warning');
+      return;
+    }
+
+    const data = source.map((p, idx) => {
+      const row: Record<string, string | number> = { '#': idx + 1 };
+      for (const key of activeExportKeys) {
+        const col = colExtractors[key];
+        row[col.header] = col.getValue(p);
+      }
+      return row;
+    });
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'المخزون');
     const tag = scope === 'selected' ? 'selected' : scope === 'all' ? 'all' : 'filtered';
     XLSX.writeFile(wb, `osama-inventory-${tag}-${new Date().toISOString().slice(0, 10)}.xlsx`);
-    pushToast(`تم تصدير ${source.length} صنف إلى Excel بنجاح`, 'success');
+    pushToast(
+      `تم تصدير ${source.length} صنف (${activeExportKeys.length} عمود ظاهر فقط) إلى Excel بنجاح`,
+      'success'
+    );
     setExportMenuOpen(false);
   };
 
@@ -1405,6 +1494,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
               rows={filtered}
               getRowKey={(p) => p.id}
               columns={invColumns}
+              onVisibleColumnsChange={setVisibleColumnKeys}
               actionsLabel={mode === 'storefront' ? 'الستور' : 'إجراءات'}
               actionsWidth={mode === 'storefront' ? 140 : 155}
               maxRows={250}

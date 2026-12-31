@@ -4486,8 +4486,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const restoreBackupJson: StoreContextValue['restoreBackupJson'] = async (backup) => {
     const u = await ensureUser();
     if (!u) return 0;
-    if (!isOwner && !currentAppUser?.canRestoreBackup) {
-      pushToast('صلاحية استعادة النسخ الاحتياطية مقتصرة على المالك أو من يملك الصلاحية الصريحة.', 'error');
+    if (!isOwner) {
+      pushToast('استعادة النسخة الاحتياطية مقتصرة على المالك فقط.', 'error');
       return 0;
     }
     const clampNum = (v: unknown, min = 0, max = 1000000000) => {

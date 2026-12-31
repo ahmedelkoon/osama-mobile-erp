@@ -173,11 +173,13 @@ test('4. Restricted financial & private-note collections (incl. transactionFinan
   await assertFails(cashierDb.collection('transactionFinancials').doc('t2').set({ ownerId: OWNER_ID, costTotal: 100 }));
   await assertFails(cashierDb.collection('salePrivateNotes').doc('s2').set({ ownerId: OWNER_ID, internalNote: 'no' }));
 
-  // Cost-authorized staff ALLOWED on 4 cost collections, DENIED on salePrivateNotes
+  // Cost-authorized staff ALLOWED on 4 cost collections (READ-ONLY!), DENIED write & DENIED salePrivateNotes
   await assertSucceeds(costDb.collection('productFinancials').doc('p1').get());
   await assertSucceeds(costDb.collection('saleFinancials').doc('s1').get());
   await assertSucceeds(costDb.collection('repairFinancials').doc('r1').get());
   await assertSucceeds(costDb.collection('transactionFinancials').doc('t1').get());
+  await assertFails(costDb.collection('productFinancials').doc('p_ro').set({ ownerId: OWNER_ID, costPrice: 10 }));
+  await assertFails(costDb.collection('transactionFinancials').doc('t_ro').set({ ownerId: OWNER_ID, costTotal: 10 }));
   await assertFails(costDb.collection('salePrivateNotes').doc('s1').get());
 
   // Schema allowlist rejects extra keys and immutable ownerId mutation
