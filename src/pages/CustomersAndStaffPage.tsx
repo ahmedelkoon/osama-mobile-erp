@@ -2562,7 +2562,7 @@ export function CustomersAndStaffPage({
 
               {(() => {
                 const lastSalary = staffMovements
-                  .filter((mv) => mv.staffId === slipTarget.id && mv.kind === 'salary')
+                  .filter((mv) => mv.staffId === slipTarget.id && mv.kind === 'salary' && !mv.voided)
                   .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
                 return (
                   <div className="space-y-2 bg-[#0c1a2e] rounded-2xl p-4 border border-slate-800">
@@ -2704,7 +2704,7 @@ export function CustomersAndStaffPage({
                       {new Date(mv.createdAt).toLocaleDateString('ar-EG')} • {
                         mv.kind === 'advance' ? 'سلفة' : mv.kind === 'deduction' ? 'خصم' :
                         mv.kind === 'salary' ? 'صرف راتب' : mv.kind === 'advance_reversal' ? 'عكس سلفة' : 'عكس خصم'
-                      }{mv.note ? ` — ${mv.note}` : ''}{mv.createdByName ? ` • ${mv.createdByName}` : ''}
+                      }{mv.voided ? ' — ملغي' : ''}{mv.note ? ` — ${mv.note}` : ''}{mv.createdByName ? ` • ${mv.createdByName}` : ''}
                     </span>
                     <span className="font-black shrink-0">{formatEGP(mv.amount)}</span>
                   </div>
