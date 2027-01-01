@@ -397,26 +397,32 @@ export async function runFinancialMigration(
   // Helper checking if an already-existing isolated document conflicts with the migration payload
   const hasConflict = (existing, expected, collection) => {
     if (!existing) return false;
-    if (existing.ownerId && existing.ownerId !== expected.ownerId) return true;
+    // An existing isolated record must be explicitly owned by this workspace.
+    if (existing.ownerId !== expected.ownerId) return true;
     if (collection === 'productFinancials' && Number(existing.costPrice) !== Number(expected.costPrice)) return true;
-    if (
-      collection === 'saleFinancials' &&
-      (Number(existing.costTotal) !== Number(expected.costTotal) ||
-        Number(existing.profit) !== Number(expected.profit))
-    ) {
-      return true;
+    if (collection === 'saleFinancials') {
+      return Number(existing.costTotal) !== Number(expected.costTotal)
+        || Number(existing.profit) !== Number(expected.profit)
+        || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
+          && !arraysEqualNum(existing.lineCosts, expected.lineCosts));
     }
-    if (collection === 'repairFinancials' && Number(existing.partsCost) !== Number(expected.partsCost)) return true;
-    if (
-      collection === 'transactionFinancials' &&
-      ((expected.costTotal !== undefined &&
-        existing.costTotal !== undefined &&
-        Number(existing.costTotal) !== Number(expected.costTotal)) ||
-        (expected.profit !== undefined &&
-          existing.profit !== undefined &&
-          Number(existing.profit) !== Number(expected.profit)))
-    ) {
-      return true;
+    if (collection === 'repairFinancials') {
+      return Number(existing.partsCost) !== Number(expected.partsCost)
+        || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
+          && !arraysEqualNum(existing.lineCosts, expected.lineCosts));
+    }
+    if (collection === 'transactionFinancials') {
+      return (expected.costTotal !== undefined && existing.costTotal !== undefined
+          && Number(existing.costTotal) !== Number(expected.costTotal))
+        || (expected.profit !== undefined && existing.profit !== undefined
+          && Number(existing.profit) !== Number(expected.profit))
+        || (Array.isArray(existing.priorCostPrices) && Array.isArray(expected.priorCostPrices)
+          && !arraysEqualNum(existing.priorCostPrices, expected.priorCostPrices))
+        || (Array.isArray(existing.purchaseUnitCosts) && Array.isArray(expected.purchaseUnitCosts)
+          && !arraysEqualNum(existing.purchaseUnitCosts, expected.purchaseUnitCosts));
+    }
+    if (collection === 'salePrivateNotes') {
+      return String(existing.internalNote ?? '') !== String(expected.internalNote ?? '');
     }
     return false;
   };
