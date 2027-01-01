@@ -5168,10 +5168,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        let salaryMovements: FirebaseFirestore.QuerySnapshot | null = null;
+        let salaryMovements: Awaited<ReturnType<typeof getDocs>> | null = null;
         if (orig.type === 'salary' && orig.staffId) {
           salaryMovements = await transaction.get(query(
             collection(db, 'staffMovements'),
+            where('ownerId', '==', u.uid),
             where('transactionRefNo', '==', orig.refNo)
           ));
         }
