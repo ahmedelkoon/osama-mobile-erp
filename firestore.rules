@@ -812,14 +812,16 @@ service cloud.firestore {
         && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
         && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
         && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
-        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
+        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100))
+        && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 100));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
         && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'lineProductIds', 'updatedAt'])
         && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
         && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
         && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
-        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
+        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100))
+        && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 100));
       allow delete: if isWorkspaceOwner(resource.data.ownerId);
     }
 
@@ -1020,14 +1022,14 @@ service cloud.firestore {
             && resource.data.get('voided', false) == false
             && request.resource.data.voided == true
             && isNonEmptyString(request.resource.data.voidReason, 300)
-            && request.resource.data.diff(resource.data).request.resource.data.amount == resource.data.amount
+            && request.resource.data.amount == resource.data.amount
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'costTotal', 'profit']))
           || (resource.data.type == 'purchase'
             && resource.data.direction == 'out'
             && resource.data.get('voided', false) == false
             && (isWorkspaceManager(resource.data.ownerId)
               || canWriteWithAnyTab(resource.data.ownerId, ['sales', 'transfers']))
-            && request.resource.data.diff(resource.data).request.resource.data.amount >= 0
+            && request.resource.data.amount >= 0
             && request.resource.data.amount <= resource.data.get('invoiceTotal', resource.data.amount)
             && request.resource.data.get('returnedValueTotal', 0) >= 0
             && request.resource.data.get('returnedValueTotal', 0) <= resource.data.get('invoiceTotal', 0)

@@ -3250,7 +3250,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ownerId: u.uid,
           partsCost: Math.max(0, Number(data.partsCost) || 0),
           ...(Array.isArray(data.partsLog)
-            ? { lineCosts: data.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)) }
+            ? { lineCosts: data.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)), lineProductIds: data.partsLog.map((pl) => String(pl.productId || '')) }
             : {}),
           updatedAt: ts,
         });
@@ -3323,7 +3323,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 ) || 0
               ),
               ...(Array.isArray(rest.partsLog)
-                ? { lineCosts: rest.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)) }
+                ? { lineCosts: rest.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)), lineProductIds: rest.partsLog.map((pl) => String(pl.productId || '')) }
                 : {}),
               updatedAt: ts,
             }, { merge: true });
@@ -3392,7 +3392,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ) || 0
           ),
           ...(Array.isArray(rest.partsLog)
-            ? { lineCosts: rest.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)) }
+            ? { lineCosts: rest.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)), lineProductIds: rest.partsLog.map((pl) => String(pl.productId || '')) }
             : {}),
           updatedAt: ts,
         }, { merge: true });
@@ -3457,7 +3457,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           updatedAt: ts,
         });
         if (canWriteCostsSessionFlag) {
-          trx.set(finRef, { ownerId: u.uid, partsCost: nextPartsCost, lineCosts: nextLineCosts, updatedAt: ts }, { merge: true });
+          trx.set(finRef, { ownerId: u.uid, partsCost: nextPartsCost, lineCosts: nextLineCosts, lineProductIds: nextLog.map((pl) => String(pl.productId || '')), updatedAt: ts }, { merge: true });
         }
         if (!freshProd.isService) {
           const nextQty = freshProd.qty - 1;

@@ -182,6 +182,7 @@ export function buildFinancialMigrationPlan({
       if (hasProfit) finData.profit = Number(t.profit) || 0;
       if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => recordedCostOrNull(li?.priorCostPrice));
       if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => recordedCostOrNull(li?.unitPrice));
+      if (hasPriorCosts || hasPurchaseUnitCosts) finData.lineProductIds = t.items.map((li) => String(li?.productId ?? '').trim());
 
       writes.push({
         collection: 'transactionFinancials',
@@ -385,7 +386,7 @@ export async function runFinancialMigration(
   };
 
   if (mode !== 'apply') {
-    return { ok: true, ...summary, sampleWrites: plan.writes.slice(0, 4) };
+    return { ok: true, ...summary }; // never print cost/note samples
   }
 
   // Enforce confirmOwner strictly INSIDE the migration engine (never CLI-only!)
