@@ -1174,3 +1174,35 @@ test('16. Server report merge does not convert unknown isolated line costs into 
   assert.equal(merged.repairs[0].partsLog[0].cost, 25);
   assert.equal('cost' in merged.repairs[0].partsLog[1], false);
 });
+
+
+test('17. Migration resume requires the original backup and matching checkpoint', async () => {
+  const adapter = makeMockAdapter({
+    products: { p1: { ownerId: 'o1', costPrice: 10 } },
+  });
+  const noState = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/no-state.json',
+    resume: true, resumeStatePath: '',
+  });
+  assert.equal(noState.ok, false);
+  assert.equal(noState.code, 'RESUME_STATE_REQUIRED');
+
+  const noBackup = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/missing-backup.json',
+    resume: true, resumeStatePath: '/bk/missing-state.json',
+  });
+  assert.equal(noBackup.ok, false);
+  assert.equal(noBackup.code, 'RESUME_BACKUP_NOT_FOUND');
+
+  const applied = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/resume-safe.json',
+    resumeStatePath: '/bk/resume-safe-state.json',
+  });
+  assert.equal(applied.ok, true);
+  const resumed = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/resume-safe.json',
+    resume: true, resumeStatePath: '/bk/resume-safe-state.json',
+  });
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.backupChecksum, applied.backupChecksum);
+});
