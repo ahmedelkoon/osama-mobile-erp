@@ -304,6 +304,10 @@ export interface StaffMovement {
   period?: string;
   transactionRefNo?: string;
   operationId?: string;
+  voided?: boolean;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
   createdByName?: string;
   createdByUid?: string;
   createdAt: string;
