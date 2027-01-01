@@ -230,18 +230,122 @@ service cloud.firestore {
           && hasCleanCustomFields(items[index]));
     }
 
+    function areCleanLines0To4(items, allowedKeys) {
+      return isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys);
+    }
+
+    function areCleanLines5To9(items, allowedKeys) {
+      return isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys);
+    }
+
+    function areCleanLines10To14(items, allowedKeys) {
+      return isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys);
+    }
+
+    function areCleanLines15To19(items, allowedKeys) {
+      return isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys);
+    }
+
+    function areCleanLines20To24(items, allowedKeys) {
+      return isCleanLineAt(items, 20, allowedKeys) && isCleanLineAt(items, 21, allowedKeys) && isCleanLineAt(items, 22, allowedKeys) && isCleanLineAt(items, 23, allowedKeys) && isCleanLineAt(items, 24, allowedKeys);
+    }
+
+    function areCleanLines25To29(items, allowedKeys) {
+      return isCleanLineAt(items, 25, allowedKeys) && isCleanLineAt(items, 26, allowedKeys) && isCleanLineAt(items, 27, allowedKeys) && isCleanLineAt(items, 28, allowedKeys) && isCleanLineAt(items, 29, allowedKeys);
+    }
+
+    function areCleanLines30To34(items, allowedKeys) {
+      return isCleanLineAt(items, 30, allowedKeys) && isCleanLineAt(items, 31, allowedKeys) && isCleanLineAt(items, 32, allowedKeys) && isCleanLineAt(items, 33, allowedKeys) && isCleanLineAt(items, 34, allowedKeys);
+    }
+
+    function areCleanLines35To39(items, allowedKeys) {
+      return isCleanLineAt(items, 35, allowedKeys) && isCleanLineAt(items, 36, allowedKeys) && isCleanLineAt(items, 37, allowedKeys) && isCleanLineAt(items, 38, allowedKeys) && isCleanLineAt(items, 39, allowedKeys);
+    }
+
+    function areCleanLines40To44(items, allowedKeys) {
+      return isCleanLineAt(items, 40, allowedKeys) && isCleanLineAt(items, 41, allowedKeys) && isCleanLineAt(items, 42, allowedKeys) && isCleanLineAt(items, 43, allowedKeys) && isCleanLineAt(items, 44, allowedKeys);
+    }
+
+    function areCleanLines45To49(items, allowedKeys) {
+      return isCleanLineAt(items, 45, allowedKeys) && isCleanLineAt(items, 46, allowedKeys) && isCleanLineAt(items, 47, allowedKeys) && isCleanLineAt(items, 48, allowedKeys) && isCleanLineAt(items, 49, allowedKeys);
+    }
+
+    function areCleanLines50To54(items, allowedKeys) {
+      return isCleanLineAt(items, 50, allowedKeys) && isCleanLineAt(items, 51, allowedKeys) && isCleanLineAt(items, 52, allowedKeys) && isCleanLineAt(items, 53, allowedKeys) && isCleanLineAt(items, 54, allowedKeys);
+    }
+
+    function areCleanLines55To59(items, allowedKeys) {
+      return isCleanLineAt(items, 55, allowedKeys) && isCleanLineAt(items, 56, allowedKeys) && isCleanLineAt(items, 57, allowedKeys) && isCleanLineAt(items, 58, allowedKeys) && isCleanLineAt(items, 59, allowedKeys);
+    }
+
+    function areCleanLines60To64(items, allowedKeys) {
+      return isCleanLineAt(items, 60, allowedKeys) && isCleanLineAt(items, 61, allowedKeys) && isCleanLineAt(items, 62, allowedKeys) && isCleanLineAt(items, 63, allowedKeys) && isCleanLineAt(items, 64, allowedKeys);
+    }
+
+    function areCleanLines65To69(items, allowedKeys) {
+      return isCleanLineAt(items, 65, allowedKeys) && isCleanLineAt(items, 66, allowedKeys) && isCleanLineAt(items, 67, allowedKeys) && isCleanLineAt(items, 68, allowedKeys) && isCleanLineAt(items, 69, allowedKeys);
+    }
+
+    function areCleanLines70To74(items, allowedKeys) {
+      return isCleanLineAt(items, 70, allowedKeys) && isCleanLineAt(items, 71, allowedKeys) && isCleanLineAt(items, 72, allowedKeys) && isCleanLineAt(items, 73, allowedKeys) && isCleanLineAt(items, 74, allowedKeys);
+    }
+
+    function areCleanLines75To79(items, allowedKeys) {
+      return isCleanLineAt(items, 75, allowedKeys) && isCleanLineAt(items, 76, allowedKeys) && isCleanLineAt(items, 77, allowedKeys) && isCleanLineAt(items, 78, allowedKeys) && isCleanLineAt(items, 79, allowedKeys);
+    }
+
+    function areCleanLines80To84(items, allowedKeys) {
+      return isCleanLineAt(items, 80, allowedKeys) && isCleanLineAt(items, 81, allowedKeys) && isCleanLineAt(items, 82, allowedKeys) && isCleanLineAt(items, 83, allowedKeys) && isCleanLineAt(items, 84, allowedKeys);
+    }
+
+    function areCleanLines85To89(items, allowedKeys) {
+      return isCleanLineAt(items, 85, allowedKeys) && isCleanLineAt(items, 86, allowedKeys) && isCleanLineAt(items, 87, allowedKeys) && isCleanLineAt(items, 88, allowedKeys) && isCleanLineAt(items, 89, allowedKeys);
+    }
+
+    function areCleanLines90To94(items, allowedKeys) {
+      return isCleanLineAt(items, 90, allowedKeys) && isCleanLineAt(items, 91, allowedKeys) && isCleanLineAt(items, 92, allowedKeys) && isCleanLineAt(items, 93, allowedKeys) && isCleanLineAt(items, 94, allowedKeys);
+    }
+
+    function areCleanLines95To99(items, allowedKeys) {
+      return isCleanLineAt(items, 95, allowedKeys) && isCleanLineAt(items, 96, allowedKeys) && isCleanLineAt(items, 97, allowedKeys) && isCleanLineAt(items, 98, allowedKeys) && isCleanLineAt(items, 99, allowedKeys);
+    }
+
+    function areCleanLines0To24(items, allowedKeys) {
+      return areCleanLines0To4(items, allowedKeys) && areCleanLines5To9(items, allowedKeys) && areCleanLines10To14(items, allowedKeys) && areCleanLines15To19(items, allowedKeys) && areCleanLines20To24(items, allowedKeys);
+    }
+
+    function areCleanLines25To49(items, allowedKeys) {
+      return areCleanLines25To29(items, allowedKeys) && areCleanLines30To34(items, allowedKeys) && areCleanLines35To39(items, allowedKeys) && areCleanLines40To44(items, allowedKeys) && areCleanLines45To49(items, allowedKeys);
+    }
+
+    function areCleanLines50To74(items, allowedKeys) {
+      return areCleanLines50To54(items, allowedKeys) && areCleanLines55To59(items, allowedKeys) && areCleanLines60To64(items, allowedKeys) && areCleanLines65To69(items, allowedKeys) && areCleanLines70To74(items, allowedKeys);
+    }
+
+    function areCleanLines75To99(items, allowedKeys) {
+      return areCleanLines75To79(items, allowedKeys) && areCleanLines80To84(items, allowedKeys) && areCleanLines85To89(items, allowedKeys) && areCleanLines90To94(items, allowedKeys) && areCleanLines95To99(items, allowedKeys);
+    }
+
+    function areCleanLines0To49(items, allowedKeys) {
+      return areCleanLines0To24(items, allowedKeys) && areCleanLines25To49(items, allowedKeys);
+    }
+
+    function areCleanLines50To99(items, allowedKeys) {
+      return areCleanLines50To74(items, allowedKeys) && areCleanLines75To99(items, allowedKeys);
+    }
+
     function areCleanLines(items, allowedKeys) {
       return items.size() == 0 ? true
-        : items.size() <= 1 ? (isCleanLineAt(items, 0, allowedKeys))
+        : items.size() <= 1 ? isCleanLineAt(items, 0, allowedKeys)
         : items.size() <= 2 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys))
         : items.size() <= 3 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys))
-        : items.size() <= 5 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys))
-        : items.size() <= 10 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys) && isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys))
-        : items.size() <= 20 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys) && isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys) && isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys) && isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys))
-        : items.size() <= 35 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys) && isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys) && isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys) && isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys) && isCleanLineAt(items, 20, allowedKeys) && isCleanLineAt(items, 21, allowedKeys) && isCleanLineAt(items, 22, allowedKeys) && isCleanLineAt(items, 23, allowedKeys) && isCleanLineAt(items, 24, allowedKeys) && isCleanLineAt(items, 25, allowedKeys) && isCleanLineAt(items, 26, allowedKeys) && isCleanLineAt(items, 27, allowedKeys) && isCleanLineAt(items, 28, allowedKeys) && isCleanLineAt(items, 29, allowedKeys) && isCleanLineAt(items, 30, allowedKeys) && isCleanLineAt(items, 31, allowedKeys) && isCleanLineAt(items, 32, allowedKeys) && isCleanLineAt(items, 33, allowedKeys) && isCleanLineAt(items, 34, allowedKeys))
-        : items.size() <= 50 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys) && isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys) && isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys) && isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys) && isCleanLineAt(items, 20, allowedKeys) && isCleanLineAt(items, 21, allowedKeys) && isCleanLineAt(items, 22, allowedKeys) && isCleanLineAt(items, 23, allowedKeys) && isCleanLineAt(items, 24, allowedKeys) && isCleanLineAt(items, 25, allowedKeys) && isCleanLineAt(items, 26, allowedKeys) && isCleanLineAt(items, 27, allowedKeys) && isCleanLineAt(items, 28, allowedKeys) && isCleanLineAt(items, 29, allowedKeys) && isCleanLineAt(items, 30, allowedKeys) && isCleanLineAt(items, 31, allowedKeys) && isCleanLineAt(items, 32, allowedKeys) && isCleanLineAt(items, 33, allowedKeys) && isCleanLineAt(items, 34, allowedKeys) && isCleanLineAt(items, 35, allowedKeys) && isCleanLineAt(items, 36, allowedKeys) && isCleanLineAt(items, 37, allowedKeys) && isCleanLineAt(items, 38, allowedKeys) && isCleanLineAt(items, 39, allowedKeys) && isCleanLineAt(items, 40, allowedKeys) && isCleanLineAt(items, 41, allowedKeys) && isCleanLineAt(items, 42, allowedKeys) && isCleanLineAt(items, 43, allowedKeys) && isCleanLineAt(items, 44, allowedKeys) && isCleanLineAt(items, 45, allowedKeys) && isCleanLineAt(items, 46, allowedKeys) && isCleanLineAt(items, 47, allowedKeys) && isCleanLineAt(items, 48, allowedKeys) && isCleanLineAt(items, 49, allowedKeys))
-        : items.size() <= 75 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys) && isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys) && isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys) && isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys) && isCleanLineAt(items, 20, allowedKeys) && isCleanLineAt(items, 21, allowedKeys) && isCleanLineAt(items, 22, allowedKeys) && isCleanLineAt(items, 23, allowedKeys) && isCleanLineAt(items, 24, allowedKeys) && isCleanLineAt(items, 25, allowedKeys) && isCleanLineAt(items, 26, allowedKeys) && isCleanLineAt(items, 27, allowedKeys) && isCleanLineAt(items, 28, allowedKeys) && isCleanLineAt(items, 29, allowedKeys) && isCleanLineAt(items, 30, allowedKeys) && isCleanLineAt(items, 31, allowedKeys) && isCleanLineAt(items, 32, allowedKeys) && isCleanLineAt(items, 33, allowedKeys) && isCleanLineAt(items, 34, allowedKeys) && isCleanLineAt(items, 35, allowedKeys) && isCleanLineAt(items, 36, allowedKeys) && isCleanLineAt(items, 37, allowedKeys) && isCleanLineAt(items, 38, allowedKeys) && isCleanLineAt(items, 39, allowedKeys) && isCleanLineAt(items, 40, allowedKeys) && isCleanLineAt(items, 41, allowedKeys) && isCleanLineAt(items, 42, allowedKeys) && isCleanLineAt(items, 43, allowedKeys) && isCleanLineAt(items, 44, allowedKeys) && isCleanLineAt(items, 45, allowedKeys) && isCleanLineAt(items, 46, allowedKeys) && isCleanLineAt(items, 47, allowedKeys) && isCleanLineAt(items, 48, allowedKeys) && isCleanLineAt(items, 49, allowedKeys) && isCleanLineAt(items, 50, allowedKeys) && isCleanLineAt(items, 51, allowedKeys) && isCleanLineAt(items, 52, allowedKeys) && isCleanLineAt(items, 53, allowedKeys) && isCleanLineAt(items, 54, allowedKeys) && isCleanLineAt(items, 55, allowedKeys) && isCleanLineAt(items, 56, allowedKeys) && isCleanLineAt(items, 57, allowedKeys) && isCleanLineAt(items, 58, allowedKeys) && isCleanLineAt(items, 59, allowedKeys) && isCleanLineAt(items, 60, allowedKeys) && isCleanLineAt(items, 61, allowedKeys) && isCleanLineAt(items, 62, allowedKeys) && isCleanLineAt(items, 63, allowedKeys) && isCleanLineAt(items, 64, allowedKeys) && isCleanLineAt(items, 65, allowedKeys) && isCleanLineAt(items, 66, allowedKeys) && isCleanLineAt(items, 67, allowedKeys) && isCleanLineAt(items, 68, allowedKeys) && isCleanLineAt(items, 69, allowedKeys) && isCleanLineAt(items, 70, allowedKeys) && isCleanLineAt(items, 71, allowedKeys) && isCleanLineAt(items, 72, allowedKeys) && isCleanLineAt(items, 73, allowedKeys) && isCleanLineAt(items, 74, allowedKeys))
-        : items.size() <= 100 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys) && isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys) && isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys) && isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys) && isCleanLineAt(items, 20, allowedKeys) && isCleanLineAt(items, 21, allowedKeys) && isCleanLineAt(items, 22, allowedKeys) && isCleanLineAt(items, 23, allowedKeys) && isCleanLineAt(items, 24, allowedKeys) && isCleanLineAt(items, 25, allowedKeys) && isCleanLineAt(items, 26, allowedKeys) && isCleanLineAt(items, 27, allowedKeys) && isCleanLineAt(items, 28, allowedKeys) && isCleanLineAt(items, 29, allowedKeys) && isCleanLineAt(items, 30, allowedKeys) && isCleanLineAt(items, 31, allowedKeys) && isCleanLineAt(items, 32, allowedKeys) && isCleanLineAt(items, 33, allowedKeys) && isCleanLineAt(items, 34, allowedKeys) && isCleanLineAt(items, 35, allowedKeys) && isCleanLineAt(items, 36, allowedKeys) && isCleanLineAt(items, 37, allowedKeys) && isCleanLineAt(items, 38, allowedKeys) && isCleanLineAt(items, 39, allowedKeys) && isCleanLineAt(items, 40, allowedKeys) && isCleanLineAt(items, 41, allowedKeys) && isCleanLineAt(items, 42, allowedKeys) && isCleanLineAt(items, 43, allowedKeys) && isCleanLineAt(items, 44, allowedKeys) && isCleanLineAt(items, 45, allowedKeys) && isCleanLineAt(items, 46, allowedKeys) && isCleanLineAt(items, 47, allowedKeys) && isCleanLineAt(items, 48, allowedKeys) && isCleanLineAt(items, 49, allowedKeys) && isCleanLineAt(items, 50, allowedKeys) && isCleanLineAt(items, 51, allowedKeys) && isCleanLineAt(items, 52, allowedKeys) && isCleanLineAt(items, 53, allowedKeys) && isCleanLineAt(items, 54, allowedKeys) && isCleanLineAt(items, 55, allowedKeys) && isCleanLineAt(items, 56, allowedKeys) && isCleanLineAt(items, 57, allowedKeys) && isCleanLineAt(items, 58, allowedKeys) && isCleanLineAt(items, 59, allowedKeys) && isCleanLineAt(items, 60, allowedKeys) && isCleanLineAt(items, 61, allowedKeys) && isCleanLineAt(items, 62, allowedKeys) && isCleanLineAt(items, 63, allowedKeys) && isCleanLineAt(items, 64, allowedKeys) && isCleanLineAt(items, 65, allowedKeys) && isCleanLineAt(items, 66, allowedKeys) && isCleanLineAt(items, 67, allowedKeys) && isCleanLineAt(items, 68, allowedKeys) && isCleanLineAt(items, 69, allowedKeys) && isCleanLineAt(items, 70, allowedKeys) && isCleanLineAt(items, 71, allowedKeys) && isCleanLineAt(items, 72, allowedKeys) && isCleanLineAt(items, 73, allowedKeys) && isCleanLineAt(items, 74, allowedKeys) && isCleanLineAt(items, 75, allowedKeys) && isCleanLineAt(items, 76, allowedKeys) && isCleanLineAt(items, 77, allowedKeys) && isCleanLineAt(items, 78, allowedKeys) && isCleanLineAt(items, 79, allowedKeys) && isCleanLineAt(items, 80, allowedKeys) && isCleanLineAt(items, 81, allowedKeys) && isCleanLineAt(items, 82, allowedKeys) && isCleanLineAt(items, 83, allowedKeys) && isCleanLineAt(items, 84, allowedKeys) && isCleanLineAt(items, 85, allowedKeys) && isCleanLineAt(items, 86, allowedKeys) && isCleanLineAt(items, 87, allowedKeys) && isCleanLineAt(items, 88, allowedKeys) && isCleanLineAt(items, 89, allowedKeys) && isCleanLineAt(items, 90, allowedKeys) && isCleanLineAt(items, 91, allowedKeys) && isCleanLineAt(items, 92, allowedKeys) && isCleanLineAt(items, 93, allowedKeys) && isCleanLineAt(items, 94, allowedKeys) && isCleanLineAt(items, 95, allowedKeys) && isCleanLineAt(items, 96, allowedKeys) && isCleanLineAt(items, 97, allowedKeys) && isCleanLineAt(items, 98, allowedKeys) && isCleanLineAt(items, 99, allowedKeys))
+        : items.size() <= 5 ? areCleanLines0To4(items, allowedKeys)
+        : items.size() <= 10 ? (areCleanLines0To4(items, allowedKeys) && areCleanLines5To9(items, allowedKeys))
+        : items.size() <= 20 ? (areCleanLines0To4(items, allowedKeys) && areCleanLines5To9(items, allowedKeys) && areCleanLines10To14(items, allowedKeys) && areCleanLines15To19(items, allowedKeys))
+        : items.size() <= 35 ? (areCleanLines0To24(items, allowedKeys) && areCleanLines25To29(items, allowedKeys) && areCleanLines30To34(items, allowedKeys))
+        : items.size() <= 50 ? areCleanLines0To49(items, allowedKeys)
+        : items.size() <= 75 ? (areCleanLines0To49(items, allowedKeys) && areCleanLines50To74(items, allowedKeys))
+        : items.size() <= 100 ? (areCleanLines0To49(items, allowedKeys) && areCleanLines50To99(items, allowedKeys))
         : false;
     }
 
@@ -252,16 +356,64 @@ service cloud.firestore {
           && (!('cost' in parts[index]) || parts[index].cost == 0));
     }
 
+    function areCleanRepairParts0To4(parts) {
+      return isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4);
+    }
+
+    function areCleanRepairParts5To9(parts) {
+      return isCleanRepairPartAt(parts, 5) && isCleanRepairPartAt(parts, 6) && isCleanRepairPartAt(parts, 7) && isCleanRepairPartAt(parts, 8) && isCleanRepairPartAt(parts, 9);
+    }
+
+    function areCleanRepairParts10To14(parts) {
+      return isCleanRepairPartAt(parts, 10) && isCleanRepairPartAt(parts, 11) && isCleanRepairPartAt(parts, 12) && isCleanRepairPartAt(parts, 13) && isCleanRepairPartAt(parts, 14);
+    }
+
+    function areCleanRepairParts15To19(parts) {
+      return isCleanRepairPartAt(parts, 15) && isCleanRepairPartAt(parts, 16) && isCleanRepairPartAt(parts, 17) && isCleanRepairPartAt(parts, 18) && isCleanRepairPartAt(parts, 19);
+    }
+
+    function areCleanRepairParts20To24(parts) {
+      return isCleanRepairPartAt(parts, 20) && isCleanRepairPartAt(parts, 21) && isCleanRepairPartAt(parts, 22) && isCleanRepairPartAt(parts, 23) && isCleanRepairPartAt(parts, 24);
+    }
+
+    function areCleanRepairParts25To29(parts) {
+      return isCleanRepairPartAt(parts, 25) && isCleanRepairPartAt(parts, 26) && isCleanRepairPartAt(parts, 27) && isCleanRepairPartAt(parts, 28) && isCleanRepairPartAt(parts, 29);
+    }
+
+    function areCleanRepairParts30To34(parts) {
+      return isCleanRepairPartAt(parts, 30) && isCleanRepairPartAt(parts, 31) && isCleanRepairPartAt(parts, 32) && isCleanRepairPartAt(parts, 33) && isCleanRepairPartAt(parts, 34);
+    }
+
+    function areCleanRepairParts35To39(parts) {
+      return isCleanRepairPartAt(parts, 35) && isCleanRepairPartAt(parts, 36) && isCleanRepairPartAt(parts, 37) && isCleanRepairPartAt(parts, 38) && isCleanRepairPartAt(parts, 39);
+    }
+
+    function areCleanRepairParts40To44(parts) {
+      return isCleanRepairPartAt(parts, 40) && isCleanRepairPartAt(parts, 41) && isCleanRepairPartAt(parts, 42) && isCleanRepairPartAt(parts, 43) && isCleanRepairPartAt(parts, 44);
+    }
+
+    function areCleanRepairParts45To49(parts) {
+      return isCleanRepairPartAt(parts, 45) && isCleanRepairPartAt(parts, 46) && isCleanRepairPartAt(parts, 47) && isCleanRepairPartAt(parts, 48) && isCleanRepairPartAt(parts, 49);
+    }
+
+    function areCleanRepairParts0To24(parts) {
+      return areCleanRepairParts0To4(parts) && areCleanRepairParts5To9(parts) && areCleanRepairParts10To14(parts) && areCleanRepairParts15To19(parts) && areCleanRepairParts20To24(parts);
+    }
+
+    function areCleanRepairParts25To49(parts) {
+      return areCleanRepairParts25To29(parts) && areCleanRepairParts30To34(parts) && areCleanRepairParts35To39(parts) && areCleanRepairParts40To44(parts) && areCleanRepairParts45To49(parts);
+    }
+
     function areCleanRepairParts(parts) {
       return parts.size() == 0 ? true
-        : parts.size() <= 1 ? (isCleanRepairPartAt(parts, 0))
+        : parts.size() <= 1 ? isCleanRepairPartAt(parts, 0)
         : parts.size() <= 2 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1))
         : parts.size() <= 3 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2))
-        : parts.size() <= 5 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4))
-        : parts.size() <= 10 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4) && isCleanRepairPartAt(parts, 5) && isCleanRepairPartAt(parts, 6) && isCleanRepairPartAt(parts, 7) && isCleanRepairPartAt(parts, 8) && isCleanRepairPartAt(parts, 9))
-        : parts.size() <= 20 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4) && isCleanRepairPartAt(parts, 5) && isCleanRepairPartAt(parts, 6) && isCleanRepairPartAt(parts, 7) && isCleanRepairPartAt(parts, 8) && isCleanRepairPartAt(parts, 9) && isCleanRepairPartAt(parts, 10) && isCleanRepairPartAt(parts, 11) && isCleanRepairPartAt(parts, 12) && isCleanRepairPartAt(parts, 13) && isCleanRepairPartAt(parts, 14) && isCleanRepairPartAt(parts, 15) && isCleanRepairPartAt(parts, 16) && isCleanRepairPartAt(parts, 17) && isCleanRepairPartAt(parts, 18) && isCleanRepairPartAt(parts, 19))
-        : parts.size() <= 35 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4) && isCleanRepairPartAt(parts, 5) && isCleanRepairPartAt(parts, 6) && isCleanRepairPartAt(parts, 7) && isCleanRepairPartAt(parts, 8) && isCleanRepairPartAt(parts, 9) && isCleanRepairPartAt(parts, 10) && isCleanRepairPartAt(parts, 11) && isCleanRepairPartAt(parts, 12) && isCleanRepairPartAt(parts, 13) && isCleanRepairPartAt(parts, 14) && isCleanRepairPartAt(parts, 15) && isCleanRepairPartAt(parts, 16) && isCleanRepairPartAt(parts, 17) && isCleanRepairPartAt(parts, 18) && isCleanRepairPartAt(parts, 19) && isCleanRepairPartAt(parts, 20) && isCleanRepairPartAt(parts, 21) && isCleanRepairPartAt(parts, 22) && isCleanRepairPartAt(parts, 23) && isCleanRepairPartAt(parts, 24) && isCleanRepairPartAt(parts, 25) && isCleanRepairPartAt(parts, 26) && isCleanRepairPartAt(parts, 27) && isCleanRepairPartAt(parts, 28) && isCleanRepairPartAt(parts, 29) && isCleanRepairPartAt(parts, 30) && isCleanRepairPartAt(parts, 31) && isCleanRepairPartAt(parts, 32) && isCleanRepairPartAt(parts, 33) && isCleanRepairPartAt(parts, 34))
-        : parts.size() <= 50 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4) && isCleanRepairPartAt(parts, 5) && isCleanRepairPartAt(parts, 6) && isCleanRepairPartAt(parts, 7) && isCleanRepairPartAt(parts, 8) && isCleanRepairPartAt(parts, 9) && isCleanRepairPartAt(parts, 10) && isCleanRepairPartAt(parts, 11) && isCleanRepairPartAt(parts, 12) && isCleanRepairPartAt(parts, 13) && isCleanRepairPartAt(parts, 14) && isCleanRepairPartAt(parts, 15) && isCleanRepairPartAt(parts, 16) && isCleanRepairPartAt(parts, 17) && isCleanRepairPartAt(parts, 18) && isCleanRepairPartAt(parts, 19) && isCleanRepairPartAt(parts, 20) && isCleanRepairPartAt(parts, 21) && isCleanRepairPartAt(parts, 22) && isCleanRepairPartAt(parts, 23) && isCleanRepairPartAt(parts, 24) && isCleanRepairPartAt(parts, 25) && isCleanRepairPartAt(parts, 26) && isCleanRepairPartAt(parts, 27) && isCleanRepairPartAt(parts, 28) && isCleanRepairPartAt(parts, 29) && isCleanRepairPartAt(parts, 30) && isCleanRepairPartAt(parts, 31) && isCleanRepairPartAt(parts, 32) && isCleanRepairPartAt(parts, 33) && isCleanRepairPartAt(parts, 34) && isCleanRepairPartAt(parts, 35) && isCleanRepairPartAt(parts, 36) && isCleanRepairPartAt(parts, 37) && isCleanRepairPartAt(parts, 38) && isCleanRepairPartAt(parts, 39) && isCleanRepairPartAt(parts, 40) && isCleanRepairPartAt(parts, 41) && isCleanRepairPartAt(parts, 42) && isCleanRepairPartAt(parts, 43) && isCleanRepairPartAt(parts, 44) && isCleanRepairPartAt(parts, 45) && isCleanRepairPartAt(parts, 46) && isCleanRepairPartAt(parts, 47) && isCleanRepairPartAt(parts, 48) && isCleanRepairPartAt(parts, 49))
+        : parts.size() <= 5 ? areCleanRepairParts0To4(parts)
+        : parts.size() <= 10 ? (areCleanRepairParts0To4(parts) && areCleanRepairParts5To9(parts))
+        : parts.size() <= 20 ? (areCleanRepairParts0To4(parts) && areCleanRepairParts5To9(parts) && areCleanRepairParts10To14(parts) && areCleanRepairParts15To19(parts))
+        : parts.size() <= 35 ? (areCleanRepairParts0To24(parts) && areCleanRepairParts25To29(parts) && areCleanRepairParts30To34(parts))
+        : parts.size() <= 50 ? (areCleanRepairParts0To24(parts) && areCleanRepairParts25To49(parts))
         : false;
     }
 
