@@ -53,6 +53,7 @@ import { hashQuickPin, isValidFourDigitPin, normalizePinDigits, verifyQuickPin }
 import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
 import { DATA_RESET_CONFIRMATIONS, type DataResetScope } from '../utils/resetStocktakePolicy';
 import { expenseBreakdownByCategory } from '../utils/accounting';
+import { decryptBackupJson, encryptBackupJson, isEncryptedBackup } from '../utils/backupCrypto';
 import type {
   AppUser,
   CustomFieldsConfig,
@@ -155,6 +156,7 @@ export function ReportsAndSettingsPage({
     deleteAppUser,
     restoreBackupJson,
     resetBusinessData,
+    logAudit,
     shifts,
     stocktakes,
     pushToast,
@@ -173,6 +175,9 @@ export function ReportsAndSettingsPage({
   const [soundsEnabled, setSoundsEnabledState] = useState<boolean>(() => isSoundsEnabled());
   const [lastSaveError, setLastSaveError] = useState<string | null>(null);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
+  const [pendingEncryptedRestore, setPendingEncryptedRestore] = useState<{ fileName: string; envelope: unknown } | null>(null);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [resetScope, setResetScope] = useState<DataResetScope>('goods');
   const [resetReason, setResetReason] = useState('');
@@ -946,7 +951,7 @@ export function ReportsAndSettingsPage({
   }
 
   // ==================== 6-TAB COMPREHENSIVE SETTINGS (ELOS + SAHL) ====================
-  const handleDownloadBackup = async (): Promise<{ fileName: string; checksum: string; counts: Record<string, number> } | null> => {
+  const buildBackupPayload = () => {
     const { ownerPinHash: _pinHash, ownerPinSalt: _pinSalt, ...safeSettings } = settings as typeof settings & {
       ownerPinHash?: string;
       ownerPinSalt?: string;
@@ -983,29 +988,47 @@ export function ReportsAndSettingsPage({
       stocktakes,
       settings: safeSettings,
     };
+    return { payload, counts };
+  };
+
+  const downloadBackupFile = async (
+    encrypted: boolean
+  ): Promise<{ fileName: string; checksum: string; counts: Record<string, number> } | null> => {
+    const { payload, counts } = buildBackupPayload();
     setDownloadingBackup(true);
     try {
-      const jsonStr = JSON.stringify(payload, null, 2);
-      const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(jsonStr));
+      const plainJson = JSON.stringify(payload, null, 2);
+      const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(plainJson));
       const checksum = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const filePayload = encrypted ? await encryptBackupJson(payload, backupPassword) : payload;
+      const jsonStr = JSON.stringify(filePayload, null, 2);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const sizeKb = Math.max(1, Math.round(blob.size / 1024));
-      const fileName = `osama-erp-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+      const fileName = `osama-erp-backup${encrypted ? '-encrypted' : ''}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = fileName;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      void logAudit(
+        encrypted ? 'تصدير نسخة احتياطية مشفرة' : 'تصدير نسخة احتياطية',
+        'backup',
+        fileName,
+        '',
+        `بصمة المحتوى ${checksum.slice(0, 16)}… • ${sizeKb} KB`
+      );
       pushToast(`تم تحميل النسخة الاحتياطية (${fileName} • ${sizeKb} KB) بنجاح`, 'success');
       return { fileName, checksum, counts };
-    } catch {
-      pushToast('تعذّر تجهيز النسخة الاحتياطية وبصمتها — لم يبدأ أي تصفير.', 'error');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذّر تجهيز النسخة الاحتياطية وبصمتها — لم يبدأ أي تصفير.', 'error');
       return null;
     } finally {
       setTimeout(() => setDownloadingBackup(false), 600);
     }
   };
+
+  const handleDownloadBackup = () => downloadBackupFile(false);
 
   const handleResetBackup = async () => {
     const backup = await handleDownloadBackup();
@@ -1049,6 +1072,13 @@ export function ReportsAndSettingsPage({
         pushToast('ملف النسخة الاحتياطية غير صالح', 'error');
         return;
       }
+      if (isEncryptedBackup(parsed)) {
+        setPendingEncryptedRestore({ fileName: file.name, envelope: parsed });
+        setPendingRestore(null);
+        pushToast('النسخة مشفرة — أدخل كلمة مرورها لفكها ومعاينتها', 'warning');
+        return;
+      }
+      setPendingEncryptedRestore(null);
       setPendingRestore({
         fileName: file.name,
         data: parsed,
@@ -1067,6 +1097,32 @@ export function ReportsAndSettingsPage({
       pushToast('ملف النسخة الاحتياطية غير صالح أو تالف', 'error');
     } finally {
       if (backupFileRef.current) backupFileRef.current.value = '';
+    }
+  };
+
+  const handleDecryptRestore = async () => {
+    if (!pendingEncryptedRestore) return;
+    try {
+      const parsed = await decryptBackupJson(pendingEncryptedRestore.envelope, restorePassword);
+      setPendingRestore({
+        fileName: pendingEncryptedRestore.fileName,
+        data: parsed,
+        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : undefined,
+        counts: {
+          products: Array.isArray(parsed.products) ? parsed.products.length : 0,
+          sales: Array.isArray(parsed.sales) ? parsed.sales.length : 0,
+          customers: Array.isArray(parsed.customers) ? parsed.customers.length : 0,
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions.length : 0,
+          repairs: Array.isArray(parsed.repairs) ? parsed.repairs.length : 0,
+          installments: Array.isArray(parsed.installments) ? parsed.installments.length : 0,
+          staff: Array.isArray(parsed.staff) ? parsed.staff.length : 0,
+        },
+      });
+      setPendingEncryptedRestore(null);
+      setRestorePassword('');
+      pushToast('تم فك تشفير النسخة — راجع المعاينة قبل تأكيد الاسترجاع', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذّر فك تشفير النسخة', 'error');
     }
   };
 
@@ -3133,6 +3189,28 @@ export function ReportsAndSettingsPage({
                 ? 'غير مسموح بصلاحية عمل نسخة احتياطية'
                 : 'تحميل النسخة الاحتياطية الآن'}
             </button>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <p className="text-slate-500 leading-relaxed">
+                نسخة مشفرة بكلمة مرور تحددها وقت التصدير (للمالك فقط). فقدان كلمة المرور يعني عدم إمكان استعادة الملف، وكل تصدير يُسجَّل في سجل التدقيق.
+              </p>
+              <input
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder="كلمة مرور النسخة المشفرة (8 أحرف على الأقل)"
+                autoComplete="new-password"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+              />
+              <button
+                type="button"
+                disabled={downloadingBackup || !isOwner || backupPassword.length < 8}
+                onClick={() => void downloadBackupFile(true)}
+                className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
+              >
+                <Lock className="w-4 h-4" />{' '}
+                {!isOwner ? 'النسخة المشفرة مقتصرة على المالك فقط' : 'تحميل نسخة احتياطية مشفرة'}
+              </button>
+            </div>
           </div>
 
           <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
@@ -3160,6 +3238,39 @@ export function ReportsAndSettingsPage({
                 ? 'استرجاع النسخة الاحتياطية مقتصر على المالك فقط'
                 : 'اختيار ملف النسخة للمعاينة'}
             </button>
+
+            {pendingEncryptedRestore && (
+              <div className="p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/30 border border-violet-300 dark:border-violet-700 space-y-2.5">
+                <div className="font-black text-violet-800 dark:text-violet-200">
+                  نسخة مشفرة: {pendingEncryptedRestore.fileName}
+                </div>
+                <input
+                  type="password"
+                  value={restorePassword}
+                  onChange={(e) => setRestorePassword(e.target.value)}
+                  placeholder="كلمة مرور النسخة المشفرة"
+                  autoComplete="current-password"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-violet-300 dark:border-violet-700 font-bold"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!restorePassword}
+                    onClick={() => void handleDecryptRestore()}
+                    className="flex-1 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-black"
+                  >
+                    فك التشفير ومعاينة النسخة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPendingEncryptedRestore(null); setRestorePassword(''); }}
+                    className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            )}
 
             {pendingRestore && (
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2.5">

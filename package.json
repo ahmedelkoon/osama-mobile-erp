@@ -15,7 +15,7 @@
     "test:audit": "node --test tests/audit-fixes.test.mjs",
     "test:privacy": "node --test tests/financial-privacy-client.test.mjs",
     "test:accounting": "node --test tests/accounting-blockers.test.mjs",
-    "test:all": "node --test tests/accounting-blockers.test.mjs tests/core-phase1.test.mjs tests/audit-fixes.test.mjs tests/financial-isolation.test.mjs tests/financial-privacy-client.test.mjs tests/whatsapp-agent.test.mjs"
+    "test:all": "node --test tests/accounting-blockers.test.mjs tests/core-phase1.test.mjs tests/audit-fixes.test.mjs tests/financial-isolation.test.mjs tests/financial-privacy-client.test.mjs tests/whatsapp-agent.test.mjs tests/backup-crypto.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
