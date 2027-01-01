@@ -1266,6 +1266,21 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
               ),
             },
             {
+              key: 'barcode',
+              label: 'الباركود',
+              defaultWidth: 145,
+              sortable: true,
+              filterType: 'text',
+              filterPlaceholder: 'بحث بالباركود...',
+              filterValue: (p) => p.barcode2 || '',
+              sortValue: (p) => p.barcode2 || '',
+              render: (p) => (
+                <span className="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-200" dir="ltr">
+                  {p.barcode2 || '—'}
+                </span>
+              ),
+            },
+            {
               key: 'name',
               label: 'اسم الصنف',
               defaultWidth: 230,
