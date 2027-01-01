@@ -5140,14 +5140,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           partyExists = partySnap.exists();
           if (!partyExists) throw new Error('حساب الطرف المرتبط بالسند غير موجود — لن يُلغى السند جزئياً.');
         }
-        const allocationDocs: { id: string; amount: number; isSale: boolean }[] = [];
+        const allocationDocs: { id: string; amountToReverse: number; isSale: boolean }[] = [];
         if (orig.type === 'debt_payment' && Array.isArray(orig.allocations)) {
           for (const allocation of orig.allocations) {
             const isSale = Boolean(orig.customerId);
-            const snap = await transaction.get(doc(db, isSale ? 'sales' : 'transactions', allocation.id));
-            if (!snap.exists()) throw new Error('فاتورة مخصصة على السند غير موجودة — لن يُلغى السند جزئياً.');
-            allocationDocs.push({ id: allocation.id, amount: allocation.amount, isSale });
+            const allocationRef = doc(db, isSale ? 'sales' : 'transactions', allocation.id);
+            const allocationSnap = await transaction.get(allocationRef);
+            if (!allocationSnap.exists()) {
+              throw new Error('فاتورة مخصصة على السند غير موجودة — لن يُلغى السند جزئياً.');
+            }
+            // Returns or later adjustments may already have reduced the applied
+            // amount. Reverse only what is still recorded as paid; never drive
+            // an invoice/payment below zero when the original receipt is voided.
+            const allocationData = allocationSnap.data();
+            const currentApplied = Math.max(
+              0,
+              Number(isSale ? allocationData.paidAmount : allocationData.amount) || 0
+            );
+            allocationDocs.push({
+              id: allocation.id,
+              amountToReverse: roundMoney(Math.min(
+                Math.max(0, Number(allocation.amount) || 0),
+                currentApplied
+              )),
+              isSale,
+            });
           }
+        }
+
+        let salaryMovements: FirebaseFirestore.QuerySnapshot | null = null;
+        if (orig.type === 'salary' && orig.staffId) {
+          salaryMovements = await transaction.get(query(
+            collection(db, 'staffMovements'),
+            where('transactionRefNo', '==', orig.refNo)
+          ));
         }
 
         if (orig.type === 'debt_payment' && partyId && partyExists) {
@@ -5156,13 +5182,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             : orig.direction === 'in' ? -orig.amount : orig.amount;
           transaction.update(doc(db, 'customers', partyId), { balance: increment(-balanceDelta) });
           for (const allocation of allocationDocs) {
+            if (allocation.amountToReverse <= 0) continue;
             if (allocation.isSale) {
-              transaction.update(doc(db, 'sales', allocation.id), { paidAmount: increment(-allocation.amount) });
+              transaction.update(doc(db, 'sales', allocation.id), {
+                paidAmount: increment(-allocation.amountToReverse),
+              });
             } else {
-              transaction.update(doc(db, 'transactions', allocation.id), { amount: increment(-allocation.amount) });
+              transaction.update(doc(db, 'transactions', allocation.id), {
+                amount: increment(-allocation.amountToReverse),
+              });
             }
           }
         }
+        // Keep the original salary movement for audit history, but mark it
+        // voided in the same Firestore transaction as the treasury reversal.
+        salaryMovements?.docs.forEach((movementDoc) => {
+          transaction.update(movementDoc.ref, {
+            voided: true,
+            voidedAt: ts,
+            voidedBy: actorName,
+            voidReason: cleanReason,
+          });
+        });
         const voidRefNo = generateCode('VOID-');
         transaction.update(txRef, {
           voided: true,
