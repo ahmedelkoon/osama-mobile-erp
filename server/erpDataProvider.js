@@ -194,7 +194,9 @@ export function mergeIsolatedErpFinancials({
     }
     const items = Array.isArray(s.items)
       ? s.items.map((li, idx) =>
-          f.lineCosts?.[idx] !== undefined ? { ...li, costPrice: Number(f.lineCosts[idx]) || 0 } : li
+          typeof f.lineCosts?.[idx] === 'number' && Number.isFinite(f.lineCosts[idx])
+            ? { ...li, costPrice: Math.max(0, f.lineCosts[idx]) }
+            : li
         )
       : s.items;
     return {
@@ -218,8 +220,8 @@ export function mergeIsolatedErpFinancials({
       if (!f || !sameOwner(r, f)) return r;
       const partsLog = Array.isArray(r.partsLog)
         ? r.partsLog.map((pl, idx) =>
-            f.lineCosts?.[idx] !== undefined
-              ? { ...pl, cost: Number(f.lineCosts[idx]) || 0 }
+            typeof f.lineCosts?.[idx] === 'number' && Number.isFinite(f.lineCosts[idx])
+              ? { ...pl, cost: Math.max(0, f.lineCosts[idx]) }
               : pl
           )
         : r.partsLog;
@@ -236,11 +238,11 @@ export function mergeIsolatedErpFinancials({
       const items = Array.isArray(t.items)
         ? t.items.map((li, idx) => ({
             ...li,
-            ...(isPurchaseDoc && f.purchaseUnitCosts?.[idx] !== undefined
-              ? { unitPrice: Number(f.purchaseUnitCosts[idx]) || 0 }
+            ...(isPurchaseDoc && typeof f.purchaseUnitCosts?.[idx] === 'number' && Number.isFinite(f.purchaseUnitCosts[idx])
+              ? { unitPrice: Math.max(0, f.purchaseUnitCosts[idx]) }
               : {}),
-            ...(f.priorCostPrices?.[idx] !== undefined
-              ? { priorCostPrice: Number(f.priorCostPrices[idx]) || 0 }
+            ...(typeof f.priorCostPrices?.[idx] === 'number' && Number.isFinite(f.priorCostPrices[idx])
+              ? { priorCostPrice: Math.max(0, f.priorCostPrices[idx]) }
               : {}),
           }))
         : t.items;
