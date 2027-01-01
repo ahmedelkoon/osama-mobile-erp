@@ -1161,3 +1161,16 @@ test('15. Migration preserves unknown historical line costs and rollback does no
   assert.equal(adapter.store.transactionFinancials.t_note_only.costTotal, 777);
   assert.equal(adapter.store.transactions.t_note_only.note, 'تم الشراء بسعر 20');
 });
+
+test('16. Server report merge does not convert unknown isolated line costs into zero', () => {
+  const merged = mergeIsolatedErpFinancials({
+    sales: [{ id: 's1', ownerId: 'o1', items: [{ productId: 'p1' }, { productId: 'p2' }] }],
+    saleFinancials: [{ id: 's1', ownerId: 'o1', costTotal: 40, profit: 60, lineCosts: [40, null] }],
+    repairs: [{ id: 'r1', ownerId: 'o1', partsLog: [{ productId: 'p1' }, { productId: 'p2' }] }],
+    repairFinancials: [{ id: 'r1', ownerId: 'o1', partsCost: 25, lineCosts: [25, null] }],
+  });
+  assert.equal(merged.sales[0].items[0].costPrice, 40);
+  assert.equal('costPrice' in merged.sales[0].items[1], false);
+  assert.equal(merged.repairs[0].partsLog[0].cost, 25);
+  assert.equal('cost' in merged.repairs[0].partsLog[1], false);
+});
