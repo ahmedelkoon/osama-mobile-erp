@@ -49,7 +49,7 @@ import {
   OSAMA_PROJECT_PRESET,
   toLocalDateKey,
 } from '../utils/format';
-import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
+import { hashQuickPin, isValidFourDigitPin, normalizePinDigits, verifyQuickPin } from '../utils/pinHash';
 import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
 import type {
   AppUser,
@@ -144,6 +144,7 @@ export function ReportsAndSettingsPage({
     appUsers,
     settings,
     ownerPinHash,
+    ownerPinSalt,
     saveOwnerPin,
     allActiveWallets,
     saveSettings,
@@ -211,6 +212,8 @@ export function ReportsAndSettingsPage({
 
   // Auto-Lock & Owner Quick PIN state
   const [ownerPinDraft, setOwnerPinDraft] = useState('');
+  const [ownerPinCurrent, setOwnerPinCurrent] = useState('');
+  const [ownerPinConfirm, setOwnerPinConfirm] = useState('');
   const [showOwnerPin, setShowOwnerPin] = useState(false);
   const [savingOwnerPin, setSavingOwnerPin] = useState(false);
   const [customTimeoutMode, setCustomTimeoutMode] = useState<boolean>(() => {
@@ -343,7 +346,11 @@ export function ReportsAndSettingsPage({
     const disbursementsDay = dayTx.filter((t) => t.direction === 'out' && t.type !== 'purchase');
     const disbursementsTotal = disbursementsDay.reduce((s, t) => s + t.amount + (t.fee || 0), 0);
 
-    const netCashDay = cashSales + purchaseReturnsTotal + receiptsTotal - purchaseCashOut - disbursementsTotal;
+    // Net cash = signed treasury movement only (void/reversal pairs cancel);
+    // document totals (credit returns, later collections) must not invent cash.
+    const netCashDay = Math.round(dayTxAll.reduce(
+      (sum, t) => sum + (t.direction === 'in' ? 1 : -1) * (Math.max(0, t.amount) + Math.max(0, t.fee || 0)), 0
+    ) * 100) / 100;
 
     // Sahl Treasury Reconciliation Table: Opening + Today In - Today Out = Closing per enabled wallet
     // Uses ALL transactions (including paired voided + reversal) so voided entries cancel cleanly.
@@ -2425,7 +2432,7 @@ export function ReportsAndSettingsPage({
                 />
               </div>
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
-                <span>منع البيع عندما يكون رصيد المخزون صفر</span>
+                <span>منع بيع المخزون الصفر/السالب للجميع (حتى المدير؛ بدونه المدير فقط مع تنبيه)</span>
                 <input
                   type="checkbox"
                   checked={Boolean(form.blockZeroStockSale)}
@@ -2618,8 +2625,21 @@ export function ReportsAndSettingsPage({
                 </p>
 
                 {isOwner ? (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <div className="relative flex-1 min-w-[140px]">
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {ownerPinHash && (
+                        <input
+                          dir="ltr"
+                          inputMode="numeric"
+                          maxLength={4}
+                          type={showOwnerPin ? 'text' : 'password'}
+                          value={ownerPinCurrent}
+                          onChange={(e) => setOwnerPinCurrent(normalizePinDigits(e.target.value))}
+                          placeholder="PIN الحالي"
+                          aria-label="رمز PIN الحالي"
+                          className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                        />
+                      )}
                       <input
                         dir="ltr"
                         inputMode="numeric"
@@ -2627,59 +2647,96 @@ export function ReportsAndSettingsPage({
                         type={showOwnerPin ? 'text' : 'password'}
                         value={ownerPinDraft}
                         onChange={(e) => setOwnerPinDraft(normalizePinDigits(e.target.value))}
-                        placeholder={ownerPinHash ? 'تغيير PIN (4 أرقام)' : 'أدخل 4 أرقام مثال 1234'}
-                        className="w-full px-3 py-2 pl-9 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                        placeholder={ownerPinHash ? 'PIN الجديد' : 'أدخل 4 أرقام'}
+                        aria-label="رمز PIN الجديد"
+                        className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                      />
+                      <input
+                        dir="ltr"
+                        inputMode="numeric"
+                        maxLength={4}
+                        type={showOwnerPin ? 'text' : 'password'}
+                        value={ownerPinConfirm}
+                        onChange={(e) => setOwnerPinConfirm(normalizePinDigits(e.target.value))}
+                        placeholder="تأكيد الجديد"
+                        aria-label="تأكيد رمز PIN الجديد"
+                        className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
                       />
                       <button
                         type="button"
                         onClick={() => setShowOwnerPin((v) => !v)}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-slate-400 hover:text-slate-600"
                         title={showOwnerPin ? 'إخفاء الرمز' : 'إظهار الرمز'}
                       >
                         {showOwnerPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinDraft)}
-                      onClick={async () => {
-                        if (!isValidFourDigitPin(ownerPinDraft)) {
-                          pushToast('أدخل 4 أرقام بالضبط لرمز الـ PIN', 'warning');
-                          return;
-                        }
-                        setSavingOwnerPin(true);
-                        try {
-                          const { pinHash, pinSalt } = await hashQuickPin(ownerPinDraft);
-                          await saveOwnerPin(pinHash, pinSalt);
-                          setOwnerPinDraft('');
-                          setShowOwnerPin(false);
-                        } finally {
-                          setSavingOwnerPin(false);
-                        }
-                      }}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-black text-xs transition"
-                    >
-                      {savingOwnerPin ? 'جاري التشفير...' : ownerPinHash ? 'تحديث PIN' : 'حفظ PIN'}
-                    </button>
-                    {ownerPinHash && (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={savingOwnerPin}
+                        disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinDraft) || ownerPinDraft !== ownerPinConfirm || (Boolean(ownerPinHash) && !isValidFourDigitPin(ownerPinCurrent))}
                         onClick={async () => {
+                          if (!isValidFourDigitPin(ownerPinDraft) || ownerPinDraft !== ownerPinConfirm) {
+                            pushToast('أدخل PIN جديداً من 4 أرقام وأكّده بنفس الرقم', 'warning');
+                            return;
+                          }
+                          if (ownerPinHash && ownerPinDraft === ownerPinCurrent) {
+                            pushToast('PIN الجديد يجب أن يختلف عن الحالي', 'warning');
+                            return;
+                          }
                           setSavingOwnerPin(true);
                           try {
-                            await saveOwnerPin('', '');
-                            setOwnerPinDraft('');
+                            if (ownerPinHash && !(await verifyQuickPin(ownerPinCurrent, ownerPinHash, ownerPinSalt))) {
+                              pushToast('PIN الحالي غير صحيح — لم يتم التدوير', 'error');
+                              return;
+                            }
+                            const { pinHash, pinSalt } = await hashQuickPin(ownerPinDraft);
+                            const ok = await saveOwnerPin(pinHash, pinSalt);
+                            if (ok) {
+                              setOwnerPinDraft('');
+                              setOwnerPinCurrent('');
+                              setOwnerPinConfirm('');
+                              setShowOwnerPin(false);
+                            }
                           } finally {
                             setSavingOwnerPin(false);
                           }
                         }}
-                        className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/25 transition"
-                        title="مسح رمز PIN"
+                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-black text-xs transition"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {savingOwnerPin ? 'جاري التدوير...' : ownerPinHash ? 'تدوير PIN وإبطال القديم' : 'حفظ PIN'}
                       </button>
-                    )}
+                      {ownerPinHash && (
+                        <button
+                          type="button"
+                          disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinCurrent)}
+                          onClick={async () => {
+                            setSavingOwnerPin(true);
+                            try {
+                              if (!(await verifyQuickPin(ownerPinCurrent, ownerPinHash, ownerPinSalt))) {
+                                pushToast('PIN الحالي غير صحيح — لم يتم الإلغاء', 'error');
+                                return;
+                              }
+                              const ok = await saveOwnerPin('', '');
+                              if (ok) {
+                                setOwnerPinDraft('');
+                                setOwnerPinCurrent('');
+                                setOwnerPinConfirm('');
+                              }
+                            } finally {
+                              setSavingOwnerPin(false);
+                            }
+                          }}
+                          className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-600 border border-rose-500/25 transition"
+                          title="إلغاء رمز PIN بعد إدخال الحالي"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      أدخل الرقم بنفسك هنا فقط؛ لا ترسله في أي محادثة. بعد التدوير يبطل الرقم القديم فوراً.
+                    </p>
                   </div>
                 ) : (
                   <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">

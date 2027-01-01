@@ -47,6 +47,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useOperationId } from '../utils/operationId';
+import { canSellUnavailableStock } from '../utils/accounting';
 import {
   buildWhatsAppUrl,
   capPaidToTotal,
@@ -592,19 +593,22 @@ export function PosPage({
       .slice(0, 72);
   }, [activeProducts, elosWarehouse, elosCategory, elosBrand, elosCondition, elosSearch, bestSellerCounts]);
 
-  const canSellUnavailableQty =
-    !settings.blockZeroStockSale &&
-    (isOwner || Boolean(currentAppUser?.perms?.allowSellUnavailableQty));
+  const canSellUnavailableQty = canSellUnavailableStock({
+    isOwner,
+    role: currentAppUser?.role,
+    allowSellUnavailableQty: currentAppUser?.perms?.allowSellUnavailableQty,
+    blockZeroStockSale: settings.blockZeroStockSale,
+  });
 
   const addToCart = (p: Product, customQty?: number, customPrice?: number) => {
     const qtyToAdd = Math.max(1, Number(customQty) || 1);
-    const liveQty = Math.max(0, Number(p.qty) || 0);
+    const liveQty = Number(p.qty) || 0;
     if (!p.isService && liveQty <= 0) {
       if (!canSellUnavailableQty) {
         pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
         return;
       }
-      pushToast(`تنبيه: "${p.name}" كميته غير متاحة (0) — أُضيف بصلاحية البيع بكميات غير متاحة`, 'info');
+      pushToast(`تنبيه: "${p.name}" رصيده ${liveQty} — أُضيف بصلاحية المدير للبيع بمخزون صفر/سالب`, 'warning');
     }
     const remembered = customerId ? getCustomerLastPrice(customerId, p.id) : null;
     const basePrice = pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice;
@@ -617,6 +621,9 @@ export function PosPage({
         .filter((i) => i.productId === p.id)
         .reduce((sum, i) => sum + (Number(i.qty) || 0), 0);
 
+      if (!p.isService && canSellUnavailableQty && totalInCart + qtyToAdd > liveQty && liveQty > 0) {
+        pushToast(`تنبيه: الكمية المطلوبة من "${p.name}" تتجاوز المتاح (${liveQty}) وسيصبح الرصيد سالباً — مسموح للمدير فقط`, 'warning');
+      }
       if (!p.isService && !canSellUnavailableQty && totalInCart + qtyToAdd > liveQty) {
         pushToast(`الكمية المتاحة من "${p.name}" هي ${liveQty} فقط — لا يمكن إضافة عدد أكبر!`, 'warning');
         return prev;
@@ -662,7 +669,7 @@ export function PosPage({
   };
 
   const stageOrAddProduct = (p: Product) => {
-    const liveQty = Math.max(0, Number(p.qty) || 0);
+    const liveQty = Number(p.qty) || 0;
     if (!p.isService && liveQty <= 0 && !canSellUnavailableQty) {
       pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
       return;

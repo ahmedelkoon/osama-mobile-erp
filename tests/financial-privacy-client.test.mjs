@@ -87,7 +87,7 @@ test('spread payloads are stripped before any public write', () => {
 });
 
 test('legacy sensitive fields are mapped per public collection for deleteField()', () => {
-  assert.deepEqual(privacy.LEGACY_SENSITIVE_FIELDS_BY_COLLECTION.products, ['costPrice']);
+  assert.deepEqual(privacy.LEGACY_SENSITIVE_FIELDS_BY_COLLECTION.products, ['costPrice', 'lastPurchasePrice']);
   assert.deepEqual(privacy.LEGACY_SENSITIVE_FIELDS_BY_COLLECTION.sales, [
     'costTotal',
     'profit',

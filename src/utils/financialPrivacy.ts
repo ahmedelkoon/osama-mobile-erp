@@ -3,6 +3,8 @@ import type { Product, RepairTicket, Sale, SaleLineItem, Transaction } from '../
 export interface ProductFinancialDoc {
   ownerId: string;
   costPrice: number;
+  lastPurchasePrice?: number;
+  lastPurchaseAt?: string;
   updatedAt?: string;
 }
 
@@ -40,8 +42,8 @@ export interface SalePrivateNoteDoc {
  * Strips sensitive cost fields from a product object so unauthorized sessions
  * never hold or transmit costPrice in memory or writes.
  */
-export function stripProductFinancials<T extends Partial<Product>>(product: T): Omit<T, 'costPrice'> {
-  const { costPrice: _c, ...safe } = product;
+export function stripProductFinancials<T extends Partial<Product>>(product: T): Omit<T, 'costPrice' | 'lastPurchasePrice'> {
+  const { costPrice: _c, lastPurchasePrice: _l, ...safe } = product;
   return safe;
 }
 
@@ -79,10 +81,13 @@ export function mergeProductWithFinancials(
   canViewCosts: boolean
 ): Product {
   if (!canViewCosts) {
-    return { ...stripProductFinancials(product), costPrice: 0 } as Product;
+    return { ...stripProductFinancials(product), costPrice: 0, lastPurchasePrice: 0 } as Product;
   }
   const resolvedCost = fin !== undefined ? Math.max(0, Number(fin.costPrice) || 0) : Math.max(0, Number(product.costPrice) || 0);
-  return { ...product, costPrice: resolvedCost };
+  const lastPurchasePrice = fin?.lastPurchasePrice !== undefined
+    ? Math.max(0, Number(fin.lastPurchasePrice) || 0)
+    : Math.max(0, Number(product.lastPurchasePrice) || 0);
+  return { ...product, costPrice: resolvedCost, lastPurchasePrice };
 }
 
 export function mergeSaleWithFinancials(
@@ -233,7 +238,7 @@ export function mergeTransactionWithFinancials(
  * in the isolated *Financials / salePrivateNotes collections.
  */
 export const LEGACY_SENSITIVE_FIELDS_BY_COLLECTION: Record<string, readonly string[]> = {
-  products: ['costPrice'],
+  products: ['costPrice', 'lastPurchasePrice'],
   sales: ['costTotal', 'profit', 'internalNote'],
   repairs: ['partsCost'],
   transactions: ['costTotal', 'profit'],
@@ -242,6 +247,7 @@ export const LEGACY_SENSITIVE_FIELDS_BY_COLLECTION: Record<string, readonly stri
 /** Every top-level key that must never appear on a public document write. */
 export const SENSITIVE_PUBLIC_KEYS: readonly string[] = [
   'costPrice',
+  'lastPurchasePrice',
   'costTotal',
   'profit',
   'partsCost',

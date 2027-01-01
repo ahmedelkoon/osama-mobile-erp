@@ -25,6 +25,47 @@ export function allocatePaymentToInvoices(
   allocatedTotal: number;
   unallocatedAmount: number;
 };
+export function defaultExchangeSettlementMode(input: {
+  invoiceTotal: number;
+  netPaidAmount: number;
+}): 'cash' | 'credit';
+export function allocateExchangeSettlement(input: {
+  invoiceTotal: number;
+  netPaidAmount: number;
+  returnedValueTotal?: number;
+  returnValue: number;
+  replacementValue: number;
+  settlementMode?: 'cash' | 'credit';
+}): {
+  settlementMode: 'cash' | 'credit';
+  returnValue: number;
+  replacementValue: number;
+  difference: number;
+  creditDeduction: number;
+  customerCredit: number;
+  tenderApplied: number;
+  excess: number;
+  shortfall: number;
+  cashIn: number;
+  cashOut: number;
+  treasuryDelta: number;
+  balanceReduction: number;
+  replacementPaidAmount: number;
+  replacementRemainingDebt: number;
+  nextOriginalNetPaid: number;
+  nextReturnedValueTotal: number;
+  unpaidBefore: number;
+};
+export function canSellUnavailableStock(input: {
+  isOwner?: boolean;
+  role?: string;
+  allowSellUnavailableQty?: boolean;
+  blockZeroStockSale?: boolean;
+}): boolean;
+export function manualPurchaseUnitCost(product?: {
+  lastPurchasePrice?: number;
+  costPrice?: number;
+} | null): number;
 export function saleReturnValue(input: {
   sale: {
     subtotal?: number;
@@ -32,6 +73,8 @@ export function saleReturnValue(input: {
     taxAmount?: number;
     total?: number;
     tradeInCredit?: number;
+    deliveryFee?: number;
+    extraChargesTotal?: number;
   };
   rawItemsValue: number;
 }): {
@@ -39,6 +82,8 @@ export function saleReturnValue(input: {
   afterDiscount: number;
   refundValue: number;
   discountAmount: number;
+  deliveryFeeReturned: number;
+  extraChargesReturned: number;
 };
 export function returnedSaleProfit(input: {
   afterDiscount: number;

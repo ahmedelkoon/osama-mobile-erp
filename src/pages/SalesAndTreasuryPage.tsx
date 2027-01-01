@@ -20,6 +20,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { formatDateTimeAr, formatEGP, toLocalDateKey } from '../utils/format';
 import { useOperationId } from '../utils/operationId';
+import { manualPurchaseUnitCost } from '../utils/accounting';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerField, ProductPickerModal } from '../components/ProductPickerModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
@@ -251,7 +252,7 @@ export function SalesAndTreasuryPage({
           category: p.category,
           currentQty: p.qty,
           qty: 1,
-          unitCost: p.costPrice,
+          unitCost: manualPurchaseUnitCost(p),
         },
       ];
     });

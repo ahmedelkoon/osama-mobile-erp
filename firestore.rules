@@ -99,6 +99,23 @@ service cloud.firestore {
         : 15;
     }
 
+    function settingsBlockZeroStockSale(workspaceOwnerId) {
+      return exists(/databases/$(database)/documents/settings/$(workspaceOwnerId))
+        ? get(/databases/$(database)/documents/settings/$(workspaceOwnerId)).data
+            .get('blockZeroStockSale', false) == true
+        : false;
+    }
+
+    // Policy: zero/negative stock sale is owner/manager only (manager needs
+    // the explicit permission); cashier/technician can never drive qty below
+    // zero, and the shop setting can block it for everyone.
+    function canDriveStockNegative(ownerId, m) {
+      return !settingsBlockZeroStockSale(ownerId)
+        && isActiveMemberData(m, ownerId)
+        && m.get('role', '') == 'manager'
+        && m.get('perms', {}).get('allowSellUnavailableQty', false) == true;
+    }
+
     function canStaffReadWithAnyTab(workspaceOwnerId, tabs) {
       let m = memberData();
       return isActiveMemberData(m, workspaceOwnerId) && m.get('allowedTabs', []).hasAny(tabs);
@@ -221,7 +238,7 @@ service cloud.firestore {
         && (!('unit' in data) || (data.unit is string && data.unit.size() <= 32))
         && (!('alternatives' in data) || (data.alternatives is string && data.alternatives.size() <= 200))
         && (!('monthlyTarget' in data) || (data.monthlyTarget is number && data.monthlyTarget >= 0 && data.monthlyTarget <= 1000000000))
-        && (data.qty is number && data.qty >= 0 && data.qty <= 1000000000)
+        && (data.qty is number && data.qty >= -1000000000 && data.qty <= 1000000000)
         && (data.minQty is number && data.minQty >= 0 && data.minQty <= 1000000000)
         && (!('minPrice' in data) || (data.minPrice is number && data.minPrice >= 0 && data.minPrice <= 1000000000))
         && (data.retailPrice is number && data.retailPrice >= 0 && data.retailPrice <= 1000000000)
@@ -337,7 +354,7 @@ service cloud.firestore {
           'ownerId', 'contractNo', 'customerId', 'customerName', 'customerPhone',
           'deviceName', 'imei', 'devicePrice', 'discount', 'downPayment',
           'months', 'annualRate', 'adminFee', 'lateFeePerDay', 'monthlyAmount',
-          'totalPayable', 'paidMonths', 'nextDueDate', 'status', 'createdAt'
+          'totalPayable', 'paidMonths', 'nextDueDate', 'firstDueDate', 'status', 'createdAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.contractNo, 64)
@@ -357,6 +374,7 @@ service cloud.firestore {
         && isNonNegativeNumber(data.totalPayable)
         && data.paidMonths is number && data.paidMonths >= 0 && data.paidMonths <= data.months
         && isOptionalString(data.nextDueDate, 32)
+        && (!('firstDueDate' in data) || isOptionalString(data.firstDueDate, 32))
         && data.status in ['active', 'completed', 'overdue']
         && isNonEmptyString(data.createdAt, 64);
     }
@@ -689,38 +707,42 @@ service cloud.firestore {
       return isActiveMemberData(m, resData.ownerId)
         && m.get('role', '') in ['manager', 'cashier', 'technician']
         && (
-          changed.hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt'])
+          changed.hasOnly(['qty', 'showInStore', 'costPrice', 'lastPurchasePrice', 'updatedAt'])
             ? (tabs.hasAny(['inventory', 'pos', 'repairs', 'installments', 'sales'])
                 || m.get('role', '') == 'manager')
-              && reqData.qty is number && reqData.qty >= 0 && reqData.qty <= 1000000000
+              && reqData.qty is number && reqData.qty <= 1000000000
+              && (reqData.qty >= 0 || canDriveStockNegative(resData.ownerId, m))
               && reqData.showInStore is bool
               && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
-            : changed.hasOnly(['showInStore', 'storePrice', 'costPrice', 'updatedAt'])
+            : changed.hasOnly(['showInStore', 'storePrice', 'costPrice', 'lastPurchasePrice', 'updatedAt'])
               ? (tabs.hasAny(['inventory', 'storefront']) || m.get('role', '') == 'manager')
                 && reqData.showInStore is bool
                 && reqData.storePrice is number && reqData.storePrice >= 0 && reqData.storePrice <= 1000000000
                 && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
               : (tabs.hasAny(['inventory']) || m.get('role', '') == 'manager')
                 && isValidProduct(reqData)
+                && (reqData.qty >= 0 || canDriveStockNegative(resData.ownerId, m))
         );
     }
 
     function canUpdateProduct(resData, reqData) {
       let changed = reqData.diff(resData).affectedKeys();
-      return reqData.keys().hasAny(['costPrice']) || changed.hasAny(['ownerId'])
+      return reqData.keys().hasAny(['costPrice', 'lastPurchasePrice']) || changed.hasAny(['ownerId'])
         ? false
         : isWorkspaceOwner(resData.ownerId)
           ? isValidProduct(reqData)
+            && (reqData.qty >= 0 || !settingsBlockZeroStockSale(resData.ownerId))
           : canStaffUpdateProduct(resData, reqData, changed);
     }
 
     match /products/{productId} {
-      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice']);
+      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice', 'lastPurchasePrice']);
       allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.qty <= 0;
-      allow create: if request.resource.data.keys().hasAny(['costPrice'])
+      allow create: if request.resource.data.keys().hasAny(['costPrice', 'lastPurchasePrice'])
         ? false
         : canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
-          && isValidProduct(request.resource.data);
+          && isValidProduct(request.resource.data)
+          && request.resource.data.qty >= 0;
       allow update: if canUpdateProduct(resource.data, request.resource.data);
     }
 
@@ -729,13 +751,17 @@ service cloud.firestore {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
       allow create: if canWriteCostFinancials(request.resource.data.ownerId)
         && request.resource.data.keys().hasAll(['ownerId', 'costPrice'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'lastPurchasePrice', 'lastPurchaseAt', 'updatedAt'])
         && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
-        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000;
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000
+        && (!('lastPurchasePrice' in request.resource.data) || (request.resource.data.lastPurchasePrice is number && request.resource.data.lastPurchasePrice >= 0 && request.resource.data.lastPurchasePrice <= 1000000000))
+        && (!('lastPurchaseAt' in request.resource.data) || (request.resource.data.lastPurchaseAt is string && request.resource.data.lastPurchaseAt.size() <= 64));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'updatedAt'])
-        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000;
+        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'lastPurchasePrice', 'lastPurchaseAt', 'updatedAt'])
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000
+        && (!('lastPurchasePrice' in request.resource.data) || (request.resource.data.lastPurchasePrice is number && request.resource.data.lastPurchasePrice >= 0 && request.resource.data.lastPurchasePrice <= 1000000000))
+        && (!('lastPurchaseAt' in request.resource.data) || (request.resource.data.lastPurchaseAt is string && request.resource.data.lastPurchaseAt.size() <= 64));
       allow delete: if isWorkspaceOwner(resource.data.ownerId);
     }
 
@@ -1057,10 +1083,12 @@ service cloud.firestore {
 
     function isValidOwnerSecrets(data) {
       return hasRequiredFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'updatedAt'])
-        && hasOnlyAllowedFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'pinVersion', 'rotatedAt', 'updatedAt'])
         && isNonEmptyString(data.ownerId, 128)
         && isOptionalString(data.ownerPinHash, 128)
         && isOptionalString(data.ownerPinSalt, 64)
+        && (!('pinVersion' in data) || (data.pinVersion is number && data.pinVersion >= 0 && data.pinVersion <= 1000000))
+        && (!('rotatedAt' in data) || isNonEmptyString(data.rotatedAt, 64))
         && isNonEmptyString(data.updatedAt, 64);
     }
 

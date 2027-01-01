@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 
 import {
+  allocateExchangeSettlement,
   allocateInvoiceReturn,
+  canSellUnavailableStock,
+  defaultExchangeSettlementMode,
+  manualPurchaseUnitCost,
   allocatePaymentToInvoices,
   deterministicOperationId,
   returnedSaleProfit,
@@ -95,4 +100,94 @@ test('operation ids are deterministic and Firestore-safe', () => {
     'sale_draft_12345678'
   );
   assert.equal(deterministicOperationId('sale', 'bad/id with spaces'), 'sale_badidwithspaces');
+});
+
+
+test('policy: partial return never refunds delivery fee or extra charges', () => {
+  const value = saleReturnValue({
+    sale: { subtotal: 1000, discount: 0, taxAmount: 0, deliveryFee: 100, extraChargesTotal: 50, total: 1150 },
+    rawItemsValue: 400,
+  });
+  assert.equal(value.refundValue, 400);
+  assert.equal(value.deliveryFeeReturned, 0);
+  assert.equal(value.extraChargesReturned, 0);
+});
+
+test('policy: exchange difference defaults to original invoice payment mode', () => {
+  assert.equal(defaultExchangeSettlementMode({ invoiceTotal: 100, netPaidAmount: 100 }), 'cash');
+  assert.equal(defaultExchangeSettlementMode({ invoiceTotal: 100, netPaidAmount: 0 }), 'credit');
+  assert.equal(defaultExchangeSettlementMode({ invoiceTotal: 100, netPaidAmount: 40 }), 'credit');
+});
+
+test('policy: exchange pricier item, cash settlement hits treasury', () => {
+  const r = allocateExchangeSettlement({ invoiceTotal: 100, netPaidAmount: 100, returnValue: 100, replacementValue: 120, settlementMode: 'cash' });
+  assert.equal(r.difference, 20);
+  assert.equal(r.cashIn, 20);
+  assert.equal(r.cashOut, 0);
+  assert.equal(r.treasuryDelta, 20);
+  assert.equal(r.replacementPaidAmount, 120);
+  assert.equal(r.replacementRemainingDebt, 0);
+  assert.equal(r.nextOriginalNetPaid, 0);
+});
+
+test('policy: exchange cheaper item, cash settlement refunds treasury', () => {
+  const r = allocateExchangeSettlement({ invoiceTotal: 100, netPaidAmount: 100, returnValue: 100, replacementValue: 80, settlementMode: 'cash' });
+  assert.equal(r.difference, -20);
+  assert.equal(r.cashOut, 20);
+  assert.equal(r.treasuryDelta, -20);
+  assert.equal(r.replacementPaidAmount, 80);
+});
+
+test('policy: exchange difference on credit hits customer account, not treasury', () => {
+  const pricier = allocateExchangeSettlement({ invoiceTotal: 100, netPaidAmount: 0, returnValue: 100, replacementValue: 120, settlementMode: 'credit' });
+  assert.equal(pricier.treasuryDelta, 0);
+  assert.equal(pricier.creditDeduction, 100);
+  assert.equal(pricier.replacementRemainingDebt, 120);
+  const cheaper = allocateExchangeSettlement({ invoiceTotal: 100, netPaidAmount: 100, returnValue: 100, replacementValue: 80, settlementMode: 'credit' });
+  assert.equal(cheaper.treasuryDelta, 0);
+  assert.equal(cheaper.balanceReduction, 20);
+  assert.equal(cheaper.replacementRemainingDebt, 0);
+});
+
+test('policy: partially paid exchange only paid part is tender', () => {
+  const r = allocateExchangeSettlement({ invoiceTotal: 100, netPaidAmount: 50, returnValue: 100, replacementValue: 120, settlementMode: 'cash' });
+  assert.equal(r.creditDeduction, 50);
+  assert.equal(r.tenderApplied, 50);
+  assert.equal(r.cashIn, 70);
+  assert.equal(r.replacementPaidAmount, 120);
+  assert.equal(r.nextOriginalNetPaid, 0);
+});
+
+test('policy: unavailable stock sale is manager/owner only, never cashier', () => {
+  assert.equal(canSellUnavailableStock({ isOwner: true }), true);
+  assert.equal(canSellUnavailableStock({ role: 'manager', allowSellUnavailableQty: true }), true);
+  assert.equal(canSellUnavailableStock({ role: 'manager', allowSellUnavailableQty: false }), false);
+  assert.equal(canSellUnavailableStock({ role: 'cashier', allowSellUnavailableQty: true }), false);
+  assert.equal(canSellUnavailableStock({ role: 'technician', allowSellUnavailableQty: true }), false);
+  assert.equal(canSellUnavailableStock({ isOwner: true, blockZeroStockSale: true }), false);
+  assert.equal(canSellUnavailableStock({ role: 'manager', allowSellUnavailableQty: true, blockZeroStockSale: true }), false);
+});
+
+test('policy: manual purchase defaults to last purchase price, editable fallback to cost', () => {
+  assert.equal(manualPurchaseUnitCost({ lastPurchasePrice: 90, costPrice: 70 }), 90);
+  assert.equal(manualPurchaseUnitCost({ lastPurchasePrice: 0, costPrice: 70 }), 70);
+  assert.equal(manualPurchaseUnitCost(null), 0);
+});
+
+test('policy wiring: exchange UI, PIN rotation, wallet balance, FIFO aging, net cash', () => {
+  const trade = readFileSync(new URL('../src/pages/TradePosPage.tsx', import.meta.url), 'utf8');
+  const settings = readFileSync(new URL('../src/pages/ReportsAndSettingsPage.tsx', import.meta.url), 'utf8');
+  const store = readFileSync(new URL('../src/context/StoreContext.tsx', import.meta.url), 'utf8');
+  const aging = readFileSync(new URL('../src/components/EnterpriseReportsPanel.tsx', import.meta.url), 'utf8');
+  const repairs = readFileSync(new URL('../src/pages/RepairsPage.tsx', import.meta.url), 'utf8');
+  assert.match(trade, /تسوية فرق الاستبدال/);
+  assert.match(trade, /رسوم التوصيل والإضافات لا تُرد في المرتجع الجزئي/);
+  assert.match(settings, /verifyQuickPin\(ownerPinCurrent/);
+  assert.match(settings, /PIN الجديد يجب أن يختلف عن الحالي/);
+  assert.match(store, /pinVersion: prevVersion \+ 1/);
+  assert.match(store, /computeWalletBalance\(payload\.fromWallet, transactions\)/);
+  assert.match(aging, /FIFO: oldest unpaid first/);
+  assert.match(settings, /Net cash = signed treasury movement only/);
+  assert.match(repairs, /status === 'delivered'\)\.reduce/);
+  assert.match(store, /firstDueDate/);
 });

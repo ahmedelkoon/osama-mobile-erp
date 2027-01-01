@@ -14,7 +14,8 @@
     "test:whatsapp": "node --test tests/whatsapp-agent.test.mjs",
     "test:audit": "node --test tests/audit-fixes.test.mjs",
     "test:privacy": "node --test tests/financial-privacy-client.test.mjs",
-    "test:accounting": "node --test tests/accounting-blockers.test.mjs"
+    "test:accounting": "node --test tests/accounting-blockers.test.mjs",
+    "test:all": "node --test tests/accounting-blockers.test.mjs tests/core-phase1.test.mjs tests/audit-fixes.test.mjs tests/financial-isolation.test.mjs tests/financial-privacy-client.test.mjs tests/whatsapp-agent.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
@@ -40,5 +41,8 @@
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

@@ -26,6 +26,7 @@ export interface Product {
   qty: number;
   minQty: number;
   costPrice: number;
+  lastPurchasePrice?: number; // آخر سعر شراء (من المستند المالي المعزول، للمخولين فقط)
   minPrice?: number; // أقل سعر بيع مسموح (من برنامج سهل)
   retailPrice: number;
   wholesalePrice: number;
@@ -180,6 +181,7 @@ export interface InstallmentContract {
   totalPayable: number;
   paidMonths: number;
   nextDueDate: string;
+  firstDueDate?: string;
   status: 'active' | 'completed' | 'overdue';
   createdAt: string;
 }

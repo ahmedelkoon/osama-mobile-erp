@@ -97,6 +97,86 @@ export function allocatePaymentToInvoices(amount, invoices) {
   };
 }
 
+export function defaultExchangeSettlementMode({ invoiceTotal, netPaidAmount }) {
+  return nonNegative(netPaidAmount) >= nonNegative(invoiceTotal) ? 'cash' : 'credit';
+}
+
+/**
+ * Exchange settlement: the returned value first cancels any unpaid part of
+ * the original invoice; only the already-paid part becomes tender toward the
+ * replacement. The remaining shortfall/excess is settled in cash (treasury)
+ * or on the customer account, as selected. Delivery/extra charges are not
+ * part of a partial return value (see saleReturnValue).
+ */
+export function allocateExchangeSettlement({
+  invoiceTotal,
+  netPaidAmount,
+  returnedValueTotal = 0,
+  returnValue,
+  replacementValue,
+  settlementMode,
+}) {
+  const mode = settlementMode === 'cash' || settlementMode === 'credit'
+    ? settlementMode
+    : defaultExchangeSettlementMode({ invoiceTotal, netPaidAmount });
+  const allocation = allocateInvoiceReturn({
+    invoiceTotal,
+    netPaidAmount,
+    returnedValueTotal,
+    refundValue: returnValue,
+    refundMode: 'credit',
+    excessCreditMode: 'customer_credit',
+  });
+  const replacement = nonNegative(replacementValue);
+  const tenderApplied = Math.min(allocation.customerCredit, replacement);
+  const excess = roundMoney(allocation.customerCredit - tenderApplied);
+  const shortfall = roundMoney(Math.max(0, replacement - tenderApplied));
+  const cashIn = mode === 'cash' ? shortfall : 0;
+  const cashOut = mode === 'cash' ? excess : 0;
+  const replacementPaidAmount = roundMoney(tenderApplied + cashIn);
+  return {
+    settlementMode: mode,
+    returnValue: allocation.refundValue,
+    replacementValue: replacement,
+    difference: roundMoney(replacement - allocation.refundValue),
+    creditDeduction: allocation.creditDeduction,
+    customerCredit: allocation.customerCredit,
+    tenderApplied: roundMoney(tenderApplied),
+    excess,
+    shortfall,
+    cashIn,
+    cashOut,
+    treasuryDelta: roundMoney(cashIn - cashOut),
+    // Balance change excluding the replacement invoice's own remaining debt,
+    // which the caller adds as (replacementValue - replacementPaidAmount).
+    balanceReduction: roundMoney(
+      allocation.creditDeduction + (mode === 'credit' ? excess : 0)
+    ),
+    replacementPaidAmount,
+    replacementRemainingDebt: roundMoney(replacement - replacementPaidAmount),
+    // Paid tender transferred to the replacement (or refunded/credited as
+    // excess) is no longer net-paid on the original invoice.
+    nextOriginalNetPaid: roundMoney(
+      Math.min(nonNegative(invoiceTotal), nonNegative(netPaidAmount)) - allocation.customerCredit
+    ),
+    nextReturnedValueTotal: allocation.nextReturnedValueTotal,
+    unpaidBefore: allocation.unpaidBefore,
+  };
+}
+
+export function canSellUnavailableStock({ isOwner, role, allowSellUnavailableQty, blockZeroStockSale }) {
+  if (blockZeroStockSale) return false;
+  if (isOwner) return true;
+  // Manager only: a cashier/technician permission flag never enables this.
+  return role === 'manager' && allowSellUnavailableQty === true;
+}
+
+export function manualPurchaseUnitCost(product) {
+  const last = Number(product?.lastPurchasePrice);
+  if (Number.isFinite(last) && last > 0) return roundMoney(last);
+  return nonNegative(product?.costPrice);
+}
+
 export function saleReturnValue({ sale, rawItemsValue }) {
   const subtotal = nonNegative(sale?.subtotal);
   const discount = Math.min(subtotal, nonNegative(sale?.discount));
@@ -119,6 +199,11 @@ export function saleReturnValue({ sale, rawItemsValue }) {
     afterDiscount: roundMoney(afterDiscount),
     refundValue: roundMoney(capped),
     discountAmount: roundMoney(raw - afterDiscount),
+    // Policy (Ahmed, 2027-01-01): delivery fees and extra charges are never
+    // refunded on a partial return; only returned items (discount/VAT
+    // prorated) are valued here.
+    deliveryFeeReturned: 0,
+    extraChargesReturned: 0,
   };
 }
 
