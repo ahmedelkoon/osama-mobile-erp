@@ -402,7 +402,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId', 'originalTransactionId', 'customerId', 'supplierId', 'returnedValueTotal', 'allocations', 'unallocatedAmount', 'operationId', 'createdByUid',
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId', 'originalTransactionId', 'customerId', 'supplierId', 'returnedValueTotal', 'allocations', 'unallocatedAmount', 'balanceDelta', 'operationId', 'createdByUid',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
           'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
@@ -896,7 +896,7 @@ service cloud.firestore {
               // sensitive fields): the rest of the document is unchanged,
               // so the full sale validator is skipped.
               (!('items' in reqData) || (reqData.items is list && reqData.items.size() <= 100))
-              && (!('returnedItems' in reqData) || (reqData.returnedItems is list && reqData.returnedItems.size() <= 100))
+              && (!('returnedItems' in reqData) || (reqData.returnedItems is map && reqData.returnedItems.size() <= 100))
               && (isWorkspaceOwner(resData.ownerId)
                 || (isAuthenticated()
                   && request.auth.token.firebase.sign_in_provider == 'password'

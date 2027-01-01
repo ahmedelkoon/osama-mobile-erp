@@ -2595,6 +2595,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const prevReturned = freshSale.returnedItems || {};
         const nextReturned: Record<string, number> = { ...prevReturned };
         const restockByProduct = new Map<string, number>();
+        const returnedCostByProduct = new Map<string, number>();
         const returnedLineItems: NonNullable<Transaction['items']> = [];
         let returnedCostTotal = 0;
         let missingHistoricalCost = false;
@@ -2618,8 +2619,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             const legacyCost = Number((li as SaleLineItem).costPrice);
             if (typeof isolatedCost === 'number' && Number.isFinite(isolatedCost)) {
               returnedCostTotal += Math.max(0, isolatedCost) * remainingQty;
+              returnedCostByProduct.set(li.productId, (returnedCostByProduct.get(li.productId) || 0) + Math.max(0, isolatedCost) * remainingQty);
             } else if (Number.isFinite(legacyCost) && legacyCost > 0) {
               returnedCostTotal += legacyCost * remainingQty;
+              returnedCostByProduct.set(li.productId, (returnedCostByProduct.get(li.productId) || 0) + legacyCost * remainingQty);
             } else {
               missingHistoricalCost = true;
             }
@@ -2630,9 +2633,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         const productSnaps = new Map<string, Product>();
+        const productCosts = new Map<string, number>();
         for (const pid of restockByProduct.keys()) {
           const snap = await transaction.get(doc(db, 'products', pid));
           if (snap.exists()) productSnaps.set(pid, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) } as Product);
+          if (canWriteCostsSessionFlag) {
+            const finSnap = await transaction.get(doc(db, 'productFinancials', pid));
+            if (finSnap.exists()) productCosts.set(pid, Math.max(0, Number((finSnap.data() as { costPrice?: number }).costPrice) || 0));
+          }
         }
         let freshCustomer: Customer | null = null;
         if (freshSale.customerId) {
@@ -2674,6 +2682,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const prod = productSnaps.get(pid);
           if (prod && !prod.isService) {
             transaction.update(doc(db, 'products', pid), { qty: increment(addQty), updatedAt: ts });
+            if (canWriteCostsSessionFlag && productCosts.has(pid) && returnedCostByProduct.has(pid)) {
+              const nextQty = prod.qty + addQty;
+              const nextCost = nextQty > 0
+                ? roundMoney((prod.qty * productCosts.get(pid)! + returnedCostByProduct.get(pid)!) / nextQty)
+                : productCosts.get(pid)!;
+              transaction.set(doc(db, 'productFinancials', pid), { ownerId: u.uid, costPrice: nextCost, updatedAt: ts }, { merge: true });
+            }
             restockedCount += addQty;
           }
         });
@@ -2887,14 +2902,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         });
 
-        const prodSnaps: { ref: ReturnType<typeof doc>; currentQty: number; addQty: number }[] = [];
+        const prodSnaps: { ref: ReturnType<typeof doc>; currentQty: number; addQty: number; currentCost?: number }[] = [];
         for (const [pid, addQty] of restockMap.entries()) {
           const pRef = doc(db, 'products', pid);
           const pSnap = await transaction.get(pRef);
+          let currentCost: number | undefined;
+          if (canWriteCostsSessionFlag) {
+            const finSnap = await transaction.get(doc(db, 'productFinancials', pid));
+            if (finSnap.exists()) currentCost = Math.max(0, Number((finSnap.data() as { costPrice?: number }).costPrice) || 0);
+          }
           if (pSnap.exists()) {
             const pData = pSnap.data() as Product;
             if (!pData.isService) {
-              prodSnaps.push({ ref: pRef, currentQty: Number(pData.qty || 0), addQty });
+              prodSnaps.push({ ref: pRef, currentQty: Number(pData.qty || 0), addQty, currentCost });
             }
           }
         }
@@ -2941,6 +2961,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             qty: increment(ps.addQty),
             updatedAt: ts,
           });
+          if (canWriteCostsSessionFlag && typeof ps.currentCost === 'number') {
+            const returnedValue = resolvedItems
+              .filter((li) => li.productId === ps.ref.id)
+              .reduce((sum, li) => {
+                const unit = saleFin?.lineCosts?.[li.lineIndex];
+                return sum + li.qty * (typeof unit === 'number' ? Math.max(0, unit) : 0);
+              }, 0);
+            const nextQty = ps.currentQty + ps.addQty;
+            if (nextQty > 0 && returnedValue > 0) {
+              transaction.set(doc(db, 'productFinancials', ps.ref.id), {
+                ownerId: u.uid,
+                costPrice: roundMoney((ps.currentQty * ps.currentCost + returnedValue) / nextQty),
+                updatedAt: ts,
+              }, { merge: true });
+            }
+          }
         }
 
         if (custRef && (creditDeduction > 0 || ptsToReverse > 0)) {
@@ -3456,6 +3492,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           partyName: String(payload.name || '').slice(0, 160),
           category: 'رصيد افتتاحي',
           note: `رصيد أول مدة ${openingBalance} — قيد دفتري بلا أثر خزينة`.slice(0, 490),
+          balanceDelta: openingBalance,
           ...(payload.kind === 'supplier' ? { supplierId: ref.id } : { customerId: ref.id }),
           createdByName: getActorDisplayName(),
           createdByUid: u.uid,
@@ -3690,6 +3727,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           partyName: cust.name,
           category: 'تسوية رصيد حساب',
           note: `تسوية رصيد ${cleanDelta > 0 ? '+' : ''}${cleanDelta} — السبب: ${cleanReason}`.slice(0, 490),
+          balanceDelta: cleanDelta,
           ...(cust.kind === 'supplier' ? { supplierId: id } : { customerId: id }),
           ...(isValidOperationId(operationId) ? { operationId } : {}),
           createdByName: getActorDisplayName(),
@@ -4395,17 +4433,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             deductMap.set(li.productId, (deductMap.get(li.productId) || 0) + li.qty);
           }
         });
-        const prodSnaps: { ref: ReturnType<typeof doc>; data: Product; subQty: number }[] = [];
+        const prodSnaps: { ref: ReturnType<typeof doc>; data: Product; subQty: number; currentCost?: number }[] = [];
         for (const [pid, subQty] of deductMap.entries()) {
           const pRef = doc(db, 'products', pid);
           const pSnap = await transaction.get(pRef);
+          const finSnap = await transaction.get(doc(db, 'productFinancials', pid));
+          const currentCost = finSnap.exists()
+            ? Math.max(0, Number((finSnap.data() as { costPrice?: number }).costPrice) || 0)
+            : undefined;
           if (pSnap.exists()) {
             const pData = pSnap.data() as Product;
             if (!pData.isService) {
               if (Number(pData.qty || 0) < subQty) {
                 throw new Error(`الكمية المتاحة بالمخزن للصنف "${pData.name}" (${pData.qty}) أقل من كمية المرتجع المطلوبة (${subQty}).`);
               }
-              prodSnaps.push({ ref: pRef, data: pData, subQty });
+              prodSnaps.push({ ref: pRef, data: pData, subQty, currentCost });
             }
           }
         }
@@ -4444,6 +4486,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             transaction.delete(doc(db, 'publicStoreItems', ps.ref.id));
           }
           transaction.update(ps.ref, patch);
+          if (typeof ps.currentCost === 'number') {
+            const removedValue = resolvedItems
+              .filter((li) => li.productId === ps.ref.id)
+              .reduce((sum, li) => sum + li.qty * li.unitPrice, 0);
+            const currentQty = Number(ps.data.qty || 0);
+            const nextCost = currentQty > ps.subQty
+              ? Math.max(0, roundMoney((currentQty * ps.currentCost - removedValue) / (currentQty - ps.subQty)))
+              : ps.currentCost;
+            transaction.set(doc(db, 'productFinancials', ps.ref.id), {
+              ownerId: u.uid,
+              costPrice: nextCost,
+              updatedAt: ts,
+            }, { merge: true });
+          }
         }
 
         if (supRef && allocation.balanceReduction > 0) {
@@ -4552,7 +4608,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const pairRef = pairLocal ? doc(db, 'transactions', pairLocal.id) : null;
         const pairSnap = pairRef ? await transaction.get(pairRef) : null;
         const pairOrig = pairSnap?.exists() ? (pairSnap.data() as Omit<Transaction, 'id'>) : null;
+        const partyId = orig.customerId || orig.supplierId;
+        let partyExists = false;
+        if (orig.type === 'debt_payment' && partyId) {
+          const partySnap = await transaction.get(doc(db, 'customers', partyId));
+          partyExists = partySnap.exists();
+          if (!partyExists) throw new Error('حساب الطرف المرتبط بالسند غير موجود — لن يُلغى السند جزئياً.');
+        }
+        const allocationDocs: { id: string; amount: number; isSale: boolean }[] = [];
+        if (orig.type === 'debt_payment' && Array.isArray(orig.allocations)) {
+          for (const allocation of orig.allocations) {
+            const isSale = Boolean(orig.customerId);
+            const snap = await transaction.get(doc(db, isSale ? 'sales' : 'transactions', allocation.id));
+            if (!snap.exists()) throw new Error('فاتورة مخصصة على السند غير موجودة — لن يُلغى السند جزئياً.');
+            allocationDocs.push({ id: allocation.id, amount: allocation.amount, isSale });
+          }
+        }
 
+        if (orig.type === 'debt_payment' && partyId && partyExists) {
+          const balanceDelta = typeof orig.balanceDelta === 'number'
+            ? orig.balanceDelta
+            : orig.direction === 'in' ? -orig.amount : orig.amount;
+          transaction.update(doc(db, 'customers', partyId), { balance: increment(-balanceDelta) });
+          for (const allocation of allocationDocs) {
+            if (allocation.isSale) {
+              transaction.update(doc(db, 'sales', allocation.id), { paidAmount: increment(-allocation.amount) });
+            } else {
+              transaction.update(doc(db, 'transactions', allocation.id), { amount: increment(-allocation.amount) });
+            }
+          }
+        }
         const voidRefNo = generateCode('VOID-');
         transaction.update(txRef, {
           voided: true,
@@ -4576,7 +4661,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           note: `إلغاء الحركة ${orig.refNo} — السبب: ${cleanReason} — بواسطة: ${actorName}`.slice(0, 480),
           reversesRefNo: orig.refNo,
           originalRefNo: orig.refNo,
+          ...(orig.customerId ? { customerId: orig.customerId } : {}),
+          ...(orig.supplierId ? { supplierId: orig.supplierId } : {}),
+          ...(Array.isArray(orig.allocations) ? { allocations: orig.allocations } : {}),
           createdByName: actorName,
+          createdByUid: u.uid,
           createdAt: ts,
         });
 

@@ -250,6 +250,7 @@ export interface Transaction {
   returnedValueTotal?: number;
   allocations?: { id: string; refNo: string; amount: number }[];
   unallocatedAmount?: number;
+  balanceDelta?: number;
   operationId?: string;
   voided?: boolean;
   voidedAt?: string;
