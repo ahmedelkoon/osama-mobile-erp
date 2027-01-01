@@ -400,6 +400,53 @@ test('7. Migration detects conflicting isolated doc, sanitizes legacy purchase n
   assert.equal(conflictRes.code, 'ISOLATED_DOC_CONFLICT_ABORTED');
   assert.equal(conflictAdapter.store.productFinancials.p1.costPrice, 99); // NOT overwritten!
 
+  // Matching totals must not hide a conflict in historical per-line costs.
+  const saleLineConflictAdapter = makeMockAdapter({
+    sales: {
+      s_line: {
+        ownerId: 'o1',
+        costTotal: 40,
+        profit: 60,
+        items: [{ productId: 'p1', qty: 1, unitPrice: 100, costPrice: 40 }],
+      },
+    },
+    saleFinancials: {
+      s_line: { ownerId: 'o1', costTotal: 40, profit: 60, lineCosts: [99] },
+    },
+  });
+  const saleLineConflict = await runFinancialMigration(saleLineConflictAdapter, {
+    mode: 'apply',
+    confirmOwner: 'o1',
+    backupPath: '/bk/sale-line-conflict.json',
+  });
+  assert.equal(saleLineConflict.ok, false);
+  assert.equal(saleLineConflict.code, 'ISOLATED_DOC_CONFLICT_ABORTED');
+  assert.deepEqual(saleLineConflictAdapter.store.saleFinancials.s_line.lineCosts, [99]);
+  assert.equal(saleLineConflictAdapter.store.sales.s_line.items[0].costPrice, 40);
+
+  // Transaction cost arrays are historical data too, even when totals are absent.
+  const transactionLineConflictAdapter = makeMockAdapter({
+    transactions: {
+      t_line: {
+        ownerId: 'o1',
+        type: 'purchase',
+        items: [{ productId: 'p1', qty: 1, unitPrice: 100, priorCostPrice: 35 }],
+      },
+    },
+    transactionFinancials: {
+      t_line: { ownerId: 'o1', priorCostPrices: [34], purchaseUnitCosts: [100] },
+    },
+  });
+  const transactionLineConflict = await runFinancialMigration(transactionLineConflictAdapter, {
+    mode: 'apply',
+    confirmOwner: 'o1',
+    backupPath: '/bk/transaction-line-conflict.json',
+  });
+  assert.equal(transactionLineConflict.ok, false);
+  assert.equal(transactionLineConflict.code, 'ISOLATED_DOC_CONFLICT_ABORTED');
+  assert.deepEqual(transactionLineConflictAdapter.store.transactionFinancials.t_line.priorCostPrices, [34]);
+  assert.equal(transactionLineConflictAdapter.store.transactions.t_line.items[0].priorCostPrice, 35);
+
   const noteAdapter = makeMockAdapter({
     transactions: {
       t_note: {
