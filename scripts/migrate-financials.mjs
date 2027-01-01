@@ -72,7 +72,8 @@ export function buildFinancialMigrationPlan({
     };
 
     if (hasCost || hasProfit || hasLineCosts) {
-      const lineCosts = Array.isArray(s.items) ? s.items.map((li) => Math.max(0, Number(li?.costPrice) || 0)) : undefined;
+      // Preserve unknown line costs as null; never fabricate a zero historical cost.
+      const lineCosts = Array.isArray(s.items) ? s.items.map((li) => recordedCostOrNull(li?.costPrice)) : undefined;
       writes.push({
         collection: 'saleFinancials',
         id: s.id,
@@ -124,7 +125,8 @@ export function buildFinancialMigrationPlan({
       ...(hasPartsCost ? { partsCost: r.partsCost } : {}),
       ...(Array.isArray(r.partsLog) ? { partsLog: structuredClone(r.partsLog) } : {}),
     };
-    const lineCosts = Array.isArray(r.partsLog) ? r.partsLog.map((pl) => Math.max(0, Number(pl?.cost) || 0)) : undefined;
+    // Preserve unknown per-part costs as null; zero is a valid recorded cost.
+    const lineCosts = Array.isArray(r.partsLog) ? r.partsLog.map((pl) => recordedCostOrNull(pl?.cost)) : undefined;
     writes.push({
       collection: 'repairFinancials',
       id: r.id,
@@ -171,14 +173,15 @@ export function buildFinancialMigrationPlan({
       ...(hasProfit ? { profit: t.profit } : {}),
       ...(hasSensitiveNote ? { note: rawNote } : {}),
       ...(Array.isArray(t.items) ? { items: structuredClone(t.items) } : {}),
+      ...(hasPurchaseUnitCosts ? { _financialMigration: { purchaseUnitCosts: true } } : {}),
     };
 
     if (hasCost || hasProfit || hasPriorCosts || hasPurchaseUnitCosts) {
       const finData = { ownerId: t.ownerId, updatedAt: nowIso };
       if (hasCost) finData.costTotal = Number(t.costTotal) || 0;
       if (hasProfit) finData.profit = Number(t.profit) || 0;
-      if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => Math.max(0, Number(li?.priorCostPrice) || 0));
-      if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => Math.max(0, Number(li?.unitPrice) || 0));
+      if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => recordedCostOrNull(li?.priorCostPrice));
+      if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => recordedCostOrNull(li?.unitPrice));
 
       writes.push({
         collection: 'transactionFinancials',
@@ -211,11 +214,23 @@ export function buildFinancialMigrationPlan({
   return { writes, strips, backup };
 }
 
+function recordedCostOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number) : null;
+}
+
 function arraysEqualNum(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (Number(a[i]) !== Number(b[i])) return false;
+    if (a[i] === null || a[i] === undefined || b[i] === null || b[i] === undefined) {
+      if (a[i] !== b[i]) return false;
+      continue;
+    }
+    const av = Number(a[i]);
+    const bv = Number(b[i]);
+    if (!Number.isFinite(av) || !Number.isFinite(bv) || av !== bv) return false;
   }
   return true;
 }
@@ -273,7 +288,9 @@ export async function runFinancialMigration(
         ('partsCost' in data || (Array.isArray(data.partsLog) && data.partsLog.some((pl) => pl?.cost !== undefined)))
           ? [['repairFinancials', id]] : []),
       ...Object.entries(bk.transactions || {}).flatMap(([id, data]) =>
-        ('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined || li?.unitPrice !== undefined)))
+        ('costTotal' in data || 'profit' in data
+          || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined))
+          || data._financialMigration?.purchaseUnitCosts === true)
           ? [['transactionFinancials', id]] : []),
     ];
     for (const [collection, id] of isolatedTargets) {
@@ -334,7 +351,9 @@ export async function runFinancialMigration(
       if ('note' in data) patch.note = data.note;
       if ('items' in data) patch.items = data.items;
       await adapter.patchDoc('transactions', id, patch);
-      if ('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined || li?.unitPrice !== undefined))) {
+      if ('costTotal' in data || 'profit' in data
+        || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined))
+        || data._financialMigration?.purchaseUnitCosts === true) {
         await removeIsolated('transactionFinancials', id);
       }
       restored += 1;
