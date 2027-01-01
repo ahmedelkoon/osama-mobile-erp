@@ -256,6 +256,32 @@ test('3. Full apply isolates all 4 collections + transactions, refuses backup ov
   assert.equal(adapter.store.transactionFinancials.t1, undefined);
 });
 
+test('3b. Rollback preflights isolated-record ownership before restoring public documents', async () => {
+  const adapter = makeMockAdapter({
+    products: { p_owner: { ownerId: 'o1', name: 'Phone', costPrice: 250 } },
+  });
+  const applied = await runFinancialMigration(adapter, {
+    mode: 'apply',
+    confirmOwner: 'o1',
+    backupPath: '/bk/rollback-owner.json',
+    resumeStatePath: '/bk/rollback-owner-state.json',
+  });
+  assert.equal(applied.ok, true);
+  assert.equal('costPrice' in adapter.store.products.p_owner, false);
+
+  // Simulate an isolated document being reassigned/changed after migration.
+  adapter.store.productFinancials.p_owner.ownerId = 'o2';
+  const rollback = await runFinancialMigration(adapter, {
+    mode: 'rollback',
+    confirmOwner: 'o1',
+    backupPath: '/bk/rollback-owner.json',
+  });
+  assert.equal(rollback.ok, false);
+  assert.equal(rollback.code, 'ROLLBACK_ISOLATED_OWNER_MISMATCH');
+  assert.equal('costPrice' in adapter.store.products.p_owner, false);
+  assert.equal(adapter.store.productFinancials.p_owner.ownerId, 'o2');
+});
+
 test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on unauthorized cashier writes without leaking values', async () => {
   const adapter = makeMockAdapter({
     products: { p1: { ownerId: 'o1', name: 'Cable', retailPrice: 100 } },
