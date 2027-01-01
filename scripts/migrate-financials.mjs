@@ -81,7 +81,7 @@ export function buildFinancialMigrationPlan({
           ownerId: s.ownerId,
           costTotal: Math.max(0, Number(s.costTotal) || 0),
           profit: Number(s.profit) || 0,
-          ...(lineCosts ? { lineCosts, lineProductIds: s.items.map((li) => cleanStr(li?.productId)) } : {}),
+          ...(lineCosts ? { lineCosts, lineProductIds: s.items.map((li) => String(li?.productId ?? '').trim()) } : {}),
           updatedAt: nowIso,
         },
       });
@@ -133,7 +133,7 @@ export function buildFinancialMigrationPlan({
       data: {
         ownerId: r.ownerId,
         partsCost: Math.max(0, Number(r.partsCost) || 0),
-        ...(lineCosts ? { lineCosts, lineProductIds: r.partsLog.map((pl) => cleanStr(pl?.productId)) } : {}),
+        ...(lineCosts ? { lineCosts, lineProductIds: r.partsLog.map((pl) => String(pl?.productId ?? '').trim()) } : {}),
         updatedAt: nowIso,
       },
     });
