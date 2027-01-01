@@ -178,6 +178,7 @@ service cloud.firestore {
           || (data.type == 'installment' && tabs.hasAny(['installments']))
           || (data.type == 'debt_payment' && tabs.hasAny(['transfers', 'customers']))
           || (data.type in ['transfer', 'expense', 'salary'] && tabs.hasAny(['transfers']))
+          || (data.type == 'salary' && m.get('role', '') == 'manager')
           || (data.type == 'expense' && tabs.hasAny(['pos', 'sales'])
             && data.get('refNo', '').matches('^SHF-.*'))
         );
