@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Archive,
@@ -45,7 +46,14 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { buildWhatsAppUrl, formatDateTimeAr, formatEGP } from '../utils/format';
+import {
+  buildWhatsAppUrl,
+  capPaidToTotal,
+  computeExpectedSaleProfit,
+  formatDateTimeAr,
+  formatEGP,
+  toCairoDateKey,
+} from '../utils/format';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerModal } from '../components/ProductPickerModal';
 import { BarcodeScanButton } from '../components/BarcodeScannerModal';
@@ -57,19 +65,17 @@ import {
   saveSahlPosUiPrefs,
   type SahlPosUiPrefs,
 } from '../components/SahlPosSettingsPopup';
-import type { CartItem, NavSection, PricingTier, Product, Sale, UiMode, WarehouseType } from '../types';
+import type { CartItem, NavSection, PricingTier, Product, Sale, WarehouseType } from '../types';
 import type { SalesSubTab } from './SalesAndTreasuryPage';
 
 interface PosPageProps {
   isActive?: boolean;
-  uiMode?: UiMode;
   onNavigate?: (s: NavSection) => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
 }
 
 export function PosPage({
   isActive = true,
-  uiMode = 'elos',
   onNavigate,
   onOpenSalesTab,
 }: PosPageProps) {
@@ -95,8 +101,6 @@ export function PosPage({
     pushToast,
   } = useStore();
 
-  const isClassic = uiMode === 'classic';
-
   const [pricingTier, setPricingTier] = useState<PricingTier>('retail');
   const [showProfit, setShowProfit] = useState(false);
   const [hideOutOfStock, setHideOutOfStock] = useState(true);
@@ -107,9 +111,6 @@ export function PosPage({
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [topMoreOpen, setTopMoreOpen] = useState(false);
   const [cartMoreOpen, setCartMoreOpen] = useState(false);
-
-  // Sahl Classic quick shelf filter
-  const [classicShelfFilter, setClassicShelfFilter] = useState<'all' | WarehouseType | 'services'>('all');
 
   // ELOS Modern right-side catalog filters & mobile view tab
   const [elosWarehouse, setElosWarehouse] = useState<'all' | WarehouseType>('devices');
@@ -342,7 +343,6 @@ export function PosPage({
   // Sahl Video Options: Settings Popup, Barcode Labels Modal, Delivery Status & Quick Shelf Toggle
   const [sahlSettingsOpen, setSahlSettingsOpen] = useState(false);
   const [invoiceBarcodeOpen, setInvoiceBarcodeOpen] = useState(false);
-  const [sahlDelivered, setSahlDelivered] = useState(true);
   const [sahlUiPrefs, setSahlUiPrefs] = useState<SahlPosUiPrefs>(() =>
     loadSahlPosUiPrefs(workspaceOwnerId)
   );
@@ -357,10 +357,6 @@ export function PosPage({
   const [stagedQty, setStagedQty] = useState<number>(1);
   const [stagedPrice, setStagedPrice] = useState<number>(0);
   const classicSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const [sahlRef, setSahlRef] = useState('');
-  const [sahlOrderStatus, setSahlOrderStatus] = useState('جديد');
-  const [sahlShippingCompany, setSahlShippingCompany] = useState('');
-  const [sahlExpense, setSahlExpense] = useState<number>(0);
   const canEditInvoiceDate =
     isOwner ||
     currentAppUser?.role === 'manager' ||
@@ -480,19 +476,6 @@ export function PosPage({
     return map;
   }, [cart]);
 
-  // Classic quick items shelf (favorites first, fallback to active stock)
-  const classicShelfItems = useMemo(() => {
-    const activeList = products.filter((p) => {
-      if (p.inactive) return false;
-      if (hideOutOfStock && !p.isService && p.qty <= 0) return false;
-      if (classicShelfFilter === 'services') return Boolean(p.isService);
-      if (classicShelfFilter !== 'all') return p.warehouse === classicShelfFilter;
-      return true;
-    });
-    const quick = activeList.filter((p) => p.isQuickItem);
-    return (quick.length > 0 ? quick : activeList).slice(0, 10);
-  }, [products, hideOutOfStock, classicShelfFilter]);
-
   // ELOS Modern warehouse counts, brands, and filtered cards
   const activeProducts = useMemo(
     () => products.filter((p) => !p.inactive && (!hideOutOfStock || p.isService || p.qty > 0)),
@@ -609,8 +592,7 @@ export function PosPage({
 
   const canSellUnavailableQty =
     !settings.blockZeroStockSale &&
-    !isOwner &&
-    Boolean(currentAppUser?.perms?.allowSellUnavailableQty);
+    (isOwner || Boolean(currentAppUser?.perms?.allowSellUnavailableQty));
 
   const addToCart = (p: Product, customQty?: number, customPrice?: number) => {
     const qtyToAdd = Math.max(1, Number(customQty) || 1);
@@ -683,21 +665,8 @@ export function PosPage({
       pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
       return;
     }
-    if (isClassic && !sahlUiPrefs.addOnSelect) {
-      const remembered = customerId ? getCustomerLastPrice(customerId, p.id) : null;
-      const basePrice = pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice;
-      setStagedProduct(p);
-      setStagedQty(1);
-      setStagedPrice(remembered ?? basePrice);
-      setQueryText(p.name);
-      setTimeout(() => {
-        classicQtyInputRef.current?.focus();
-        classicQtyInputRef.current?.select();
-      }, 60);
-      return;
-    }
     addToCart(p);
-    if (isClassic && sahlUiPrefs.autoShowMoreOnAdd) {
+    if (sahlUiPrefs.autoShowMoreOnAdd) {
       openInspector(p.id);
     }
   };
@@ -710,7 +679,7 @@ export function PosPage({
     setStagedQty(1);
     setStagedPrice(0);
     setQueryText('');
-    if (isClassic && sahlUiPrefs.autoShowMoreOnAdd) {
+    if (sahlUiPrefs.autoShowMoreOnAdd) {
       openInspector(addedId);
       return;
     }
@@ -824,7 +793,13 @@ export function PosPage({
   const extraChargesTotal = computedExtraCharges.reduce((s, c) => s + c.amount, 0);
   const activeTradeIn = enableTradeIn ? tradeInCredit : 0;
   const total = Math.max(0, taxableBase + taxAmount + deliveryFee + extraChargesTotal - activeTradeIn);
-  const expectedProfit = total - taxAmount - costTotal;
+  const expectedProfit = computeExpectedSaleProfit({
+    subtotal,
+    discount: discountAmount,
+    deliveryFee,
+    extraChargesTotal,
+    costTotal,
+  });
   const paidAmount =
     paymentMethod === 'آجل' && paidOverride === ''
       ? 0
@@ -837,6 +812,12 @@ export function PosPage({
     const prod = products.find((p) => p.id === ci.productId);
     return prod?.minPrice && prod.minPrice > 0 && ci.unitPrice < prod.minPrice;
   });
+
+  const confirmResetInvoice = (msg = 'توجد أصناف في السلة الحالية غير محفوظة. هل تريد مسحها وبدء فاتورة جديدة؟') => {
+    if (cart.length > 0 && !window.confirm(msg)) return false;
+    resetInvoice();
+    return true;
+  };
 
   const resetInvoice = () => {
     setViewedSaleIndex(null);
@@ -856,6 +837,7 @@ export function PosPage({
     setPaidOverride('');
     setNote('');
     setInternalNote('');
+    setCustomDateTime('');
     setInvoiceCustomFields({});
     setSaleCalcOverrides(['', '']);
     setCartMoreOpen(false);
@@ -945,7 +927,7 @@ export function PosPage({
         name: it.name,
         warehouse: prod?.warehouse || 'parts',
         imei: prod?.imei || '',
-        qty: Math.max(1, it.qty),
+        qty: isService ? Math.max(0.01, Number(it.qty) || 1) : Math.max(1, Number(it.qty) || 1),
         unitPrice: it.unitPrice,
         costPrice: it.costPrice,
         minPrice: prod?.minPrice || 0,
@@ -961,6 +943,7 @@ export function PosPage({
     setCart(loadedCart);
     setSelectedRowId(loadedCart[0]?.rowId || '');
     setCustomerId(sale.customerId || '');
+    setSalespersonId(sale.salespersonId || '');
     setPricingTier(sale.pricingTier || 'retail');
     setDiscountType('fixed');
     setDiscountVal(sale.discount || 0);
@@ -1093,6 +1076,7 @@ export function PosPage({
     status: 'completed' | 'held' | 'quote',
     options?: { skipCashDialog?: boolean; overridePaid?: number; autoPrint?: boolean }
   ) => {
+    if (submitting) return;
     if (cart.length === 0) {
       pushToast('السلة فارغة — اختر أصنافاً أولاً لإتمام الفاتورة', 'warning');
       return;
@@ -1108,9 +1092,19 @@ export function PosPage({
           qty: (prevEntry?.qty || 0) + (Number(item.qty) || 0),
         });
       }
+      const oldSoldByProd = new Map<string, number>();
+      if (editingSale && editingSale.status === 'completed' && Array.isArray(editingSale.items)) {
+        for (const oldIt of editingSale.items) {
+          if (oldIt.isService || !oldIt.productId) continue;
+          oldSoldByProd.set(
+            oldIt.productId,
+            (oldSoldByProd.get(oldIt.productId) || 0) + (Number(oldIt.qty) || 0)
+          );
+        }
+      }
       for (const [pid, req] of requestedByProduct.entries()) {
         const liveProd = products.find((p) => p.id === pid);
-        const avail = Math.max(0, Number(liveProd?.qty) || 0);
+        const avail = Math.max(0, Number(liveProd?.qty) || 0) + (oldSoldByProd.get(pid) || 0);
         if (req.qty > avail) {
           pushToast(
             `الكمية المطلوبة من "${req.name}" (${req.qty}) أكبر من المتاح في المخزن (${avail})!`,
@@ -1128,8 +1122,9 @@ export function PosPage({
       pushToast('يوجد صنف في السلة سعره صفر — يرجى تحديد السعر قبل إتمام البيع!', 'error');
       return;
     }
-    const effectivePaid =
+    const rawEffectivePaid =
       options?.overridePaid !== undefined ? options.overridePaid : status === 'completed' ? paidAmount : 0;
+    const effectivePaid = status === 'completed' ? capPaidToTotal(rawEffectivePaid, total) : 0;
 
     const needsCustomerForCredit =
       status === 'completed' && (paymentMethod === 'آجل' || effectivePaid < total);
@@ -1192,13 +1187,17 @@ export function PosPage({
     }
     if (status === 'completed' && hasLossItem) {
       const policy = settings.lossSalePolicy || 'warn';
+      if (!isOwner && !canSellBelowCost) {
+        pushToast('صلاحية حسابك لا تسمح بالبيع بسعر أقل من سعر الشراء (التكلفة)!', 'error');
+        return;
+      }
       if (policy === 'block') {
-        if (!isOwner) {
+        if (!isOwner && !canSellBelowCost) {
           pushToast('سياسة المحل تمنع البيع بسعر أقل من سعر الشراء!', 'error');
           return;
         }
         const ok = window.confirm(
-          'تحذير: الفاتورة تحتوي على صنف بسعر أقل من سعر الشراء (التكلفة) أو بخسارة.\nهل تريد متابعة البيع كمالك رغم سياسة المنع؟'
+          'تحذير: الفاتورة تحتوي على صنف بسعر أقل من سعر الشراء (التكلفة) أو بخسارة.\nهل تريد متابعة البيع رغم سياسة المنع؟'
         );
         if (!ok) return;
       } else if (policy === 'warn') {
@@ -1225,6 +1224,7 @@ export function PosPage({
         ? Math.max(0, editingSale.total - editingSale.paidAmount)
         : 0;
     if (
+      settings.enforceCreditLimit !== false &&
       status === 'completed' &&
       selectedCustomer &&
       selectedCustomer.creditLimit > 0 &&
@@ -1274,7 +1274,7 @@ export function PosPage({
             }
           : {}),
         status,
-        ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
+        ...(!editingSale && canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
       };
       const saved = editingSale
         ? await updateSaleInvoice({ originalSale: editingSale, ...commonPayload })
@@ -1390,6 +1390,15 @@ export function PosPage({
         } else if (printedSale) {
           e.preventDefault();
           setPrintedSale(null);
+        } else if (sahlSettingsOpen) {
+          e.preventDefault();
+          setSahlSettingsOpen(false);
+        } else if (invoiceBarcodeOpen) {
+          e.preventDefault();
+          setInvoiceBarcodeOpen(false);
+        } else if (topMoreOpen) {
+          e.preventDefault();
+          setTopMoreOpen(false);
         } else if (cartMoreOpen) {
           e.preventDefault();
           setCartMoreOpen(false);
@@ -1445,8 +1454,9 @@ export function PosPage({
         if (cart.length > 0 && !submitting) handleCheckoutRef.current('completed', { autoPrint: localBehavior.posAutoPrint });
       } else if (e.key === 'F10') {
         e.preventDefault();
-        resetInvoice();
-        pushToast('تم فتح فاتورة بيع جديدة (F10)', 'info');
+        if (confirmResetInvoice('توجد أصناف في السلة الحالية. هل تريد مسحها وفتح فاتورة بيع جديدة (F10)؟')) {
+          pushToast('تم فتح فاتورة بيع جديدة (F10)', 'info');
+        }
       } else if (e.key === 'F11') {
         e.preventDefault();
         if (cart.length > 0) {
@@ -1585,7 +1595,7 @@ export function PosPage({
           </div>
           <button
             type="button"
-            onClick={resetInvoice}
+            onClick={() => confirmResetInvoice('هل تريد مسح السلة الحالية؟')}
             className="px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-500/40 text-amber-700 dark:text-amber-300 font-extrabold hover:bg-amber-500/10"
           >
             إلغاء التعديل
@@ -1703,11 +1713,18 @@ export function PosPage({
   );
 
   // Shared More-Options Popover Content (Behavior, Profit, Hide Zero, Trade-in, Quote, Hold)
-  const renderMoreOptionsPopover = (alignClass = 'left-0') =>
-    topMoreOpen && (
+  const renderMoreOptionsPopover = () =>
+    topMoreOpen &&
+    createPortal(
       <div
-        className={`absolute ${alignClass} bottom-11 lg:bottom-auto lg:top-10 z-40 w-80 max-w-[92vw] bg-white dark:bg-[#0b1324] rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl p-4 space-y-3 text-xs text-slate-800 dark:text-slate-100`}
+        className="fixed inset-0 z-[70] bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-3"
+        onClick={() => setTopMoreOpen(false)}
       >
+        <div
+          dir="rtl"
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-sm max-h-[88dvh] overflow-y-auto bg-white dark:bg-[#0b1324] rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl p-4 space-y-3 text-xs text-slate-800 dark:text-slate-100"
+        >
         <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
           <span className="font-extrabold flex items-center gap-1.5">
             <Settings2 className="w-3.5 h-3.5 text-emerald-600" /> المزيد من خيارات شاشة البيع
@@ -1827,39 +1844,8 @@ export function PosPage({
           ))}
         </div>
 
-        {/* Sahl Extra Menu Actions (from video f_024.jpg) */}
+        {/* Invoice ordering & full settings */}
         <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
-          <div className="text-[11px] font-extrabold text-slate-500">حالة التسليم والترتيب</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSahlDelivered(true);
-                pushToast('تم تحديد الفاتورة: تم التسليم ✓', 'success');
-              }}
-              className={`py-1.5 rounded-lg text-[11px] font-black border transition ${
-                sahlDelivered
-                  ? 'bg-emerald-600 text-white border-emerald-600'
-                  : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
-              }`}
-            >
-              ✓ تم التسليم
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSahlDelivered(false);
-                pushToast('تم تحديد الفاتورة: لم يتم التسليم', 'warning');
-              }}
-              className={`py-1.5 rounded-lg text-[11px] font-black border transition ${
-                !sahlDelivered
-                  ? 'bg-amber-500 text-slate-950 border-amber-500'
-                  : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
-              }`}
-            >
-              لم يتم التسليم
-            </button>
-          </div>
           <button
             type="button"
             onClick={() => {
@@ -1882,1717 +1868,20 @@ export function PosPage({
             فتح نافذة إعدادات شاشة البيع الكاملة
           </button>
         </div>
-      </div>
+        </div>
+      </div>,
+      document.body
     );
 
   // ===========================================================================
-  // RENDER VIEW A: SAHL CLASSIC POS (uiMode === 'classic')
+  // UNIFIED POS VIEW (single clean interface for desktop, tablet & mobile)
   // ===========================================================================
-  const renderSahlClassicView = () => {
-    const activeRowKey = activeCartItem ? activeCartItem.rowId || activeCartItem.productId : '';
-    const todayFormatted = new Date().toLocaleDateString('en-GB');
-    const timeFormatted = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-
-    return (
-      <div className="space-y-2.5">
-        {renderSharedBanners()}
-
-        {/* ================= SAHL CLASSIC MOBILE VIEW (< lg) ================= */}
-        <div className="lg:hidden space-y-2.5 pb-20">
-          {/* 1. Compact Emerald Green Top Invoice Header */}
-          <div className="rounded-xl bg-[#16a34a] dark:bg-emerald-900 text-white p-3 shadow-sm space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-bold text-emerald-100 flex items-center gap-1.5">
-                  <ShoppingCart className="w-3.5 h-3.5" />
-                  <span>{editingSale ? `تعديل ${editingSale.invoiceNo}` : 'فاتورة بيع جديدة'}</span>
-                </div>
-                <div className="text-2xl font-black tracking-tight mt-0.5 leading-none">
-                  {formatEGP(total)}
-                </div>
-              </div>
-              <div className="flex flex-col items-end gap-1 shrink-0">
-                <div className="flex items-center gap-1 bg-emerald-800/70 p-0.5 rounded-lg text-[10px] font-black">
-                  <button
-                    type="button"
-                    onClick={() => setPricingTier('retail')}
-                    className={`px-2 py-0.5 rounded ${
-                      pricingTier === 'retail' ? 'bg-white text-emerald-800' : 'text-emerald-100'
-                    }`}
-                  >
-                    {priceLabel1}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPricingTier('wholesale')}
-                    className={`px-2 py-0.5 rounded ${
-                      pricingTier === 'wholesale' ? 'bg-amber-400 text-slate-950' : 'text-emerald-100'
-                    }`}
-                  >
-                    {priceLabel2}
-                  </button>
-                </div>
-                <span className="text-[10px] font-bold text-emerald-100">
-                  {cart.length} صنف • {cartCount} قطعة
-                </span>
-              </div>
-            </div>
-
-            {/* Compact Invoice History & New Row */}
-            <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-emerald-500/50">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={browsableSales.length === 0}
-                  onClick={() =>
-                    setViewedSaleIndex((prev) =>
-                      prev === null ? 0 : Math.min(browsableSales.length - 1, prev + 1)
-                    )
-                  }
-                  className="px-2 py-1 rounded-lg bg-white/15 disabled:opacity-40 text-[11px] font-extrabold inline-flex items-center gap-0.5"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" /> السابق
-                </button>
-                <button
-                  type="button"
-                  disabled={viewedSaleIndex === null || viewedSaleIndex <= 0}
-                  onClick={() => setViewedSaleIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : 0))}
-                  className="px-2 py-1 rounded-lg bg-white/15 disabled:opacity-40 text-[11px] font-extrabold inline-flex items-center gap-0.5"
-                >
-                  التالي <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInvoiceSearchOpen((v) => !v)}
-                  className="p-1.5 rounded-lg bg-amber-400 text-slate-950"
-                  title="بحث برقم الفاتورة"
-                >
-                  <Search className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={resetInvoice}
-                  className="px-2.5 py-1 rounded-lg bg-white text-emerald-800 text-[11px] font-black inline-flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" /> جديد
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 2. Prominent Sahl [1] Search Bar + Quick Inspector */}
-          <div className="flex items-stretch gap-1.5">
-            <div className="relative flex-1 flex items-center">
-              <span className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md bg-emerald-600 text-white text-xs font-black flex items-center justify-center pointer-events-none z-10">
-                1
-              </span>
-              <input
-                value={queryText}
-                onClick={() => setPosPickerOpen(true)}
-                onChange={(e) => {
-                  setQueryText(e.target.value);
-                  if (!posPickerOpen) setPosPickerOpen(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleBarcodeEnter(queryText, () => setQueryText(''));
-                  }
-                }}
-                placeholder="اضغط للبحث عن صنف بالإسم أو الكود..."
-                className="w-full h-11 pr-10 pl-[76px] rounded-xl bg-white dark:bg-[#0f172a] border-2 border-emerald-600 text-xs font-extrabold outline-none"
-              />
-              <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                <BarcodeScanButton
-                  onScan={(code) => handleBarcodeEnter(code, () => setQueryText(''))}
-                  title="لقط باركود الصنف بالكاميرا"
-                  className="w-8 h-8 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center shrink-0"
-                />
-                <button
-                  type="button"
-                  onClick={() => setPosPickerOpen(true)}
-                  className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (activeCartItem) openInspector(activeCartItem.productId);
-                else setPosPickerOpen(true);
-              }}
-              className="px-3 rounded-xl bg-[#f0c430] border border-[#d4a514] text-slate-950 font-black text-xs flex items-center justify-center shrink-0"
-              title="استعلام صنف"
-            >
-              <HelpCircle className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* 3. Horizontal Quick Categories & Quick Items Strip */}
-          <div className="bg-white dark:bg-[#0f172a] rounded-xl border border-slate-200 dark:border-slate-800 p-2 space-y-2">
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-              {(
-                [
-                  ['all', 'الكل'],
-                  ['devices', 'أجهزة'],
-                  ['accessories', 'إكسسوارات'],
-                  ['parts', 'قطع غيار'],
-                  ['services', 'خدمات'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setClassicShelfFilter(id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border shrink-0 transition ${
-                    classicShelfFilter === id
-                      ? 'bg-[#16a34a] text-white border-[#15803d]'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {classicShelfItems.length > 0 && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                {classicShelfItems.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => addToCart(p)}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-50/70 dark:bg-slate-800 border border-emerald-500/30 text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 active:scale-95 transition"
-                  >
-                    <span className="max-w-[130px] truncate">{p.name}</span>
-                    <span className="text-emerald-700 dark:text-emerald-400 font-black">
-                      {pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 4. Mobile Touch Cart Cards (Zero Horizontal Scroll) */}
-          <div className="bg-white dark:bg-[#0f172a] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-extrabold">
-              <span>أصناف الفاتورة ({cart.length})</span>
-              {cart.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCart([]);
-                    setSelectedRowId('');
-                  }}
-                  className="text-rose-500 inline-flex items-center gap-1 text-[11px]"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> تفريغ
-                </button>
-              )}
-            </div>
-
-            {cart.length === 0 ? (
-              <div className="py-8 px-4 text-center space-y-2.5">
-                <div className="text-xs font-bold text-slate-500">
-                  ابدأ بالبحث عن صنف بالإسم أو الكود أو اختر من الشريط السريع أعلاه
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPosPickerOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#16a34a] text-white text-xs font-black shadow-sm"
-                >
-                  <Search className="w-4 h-4" /> فتح قائمة الأصناف
-                </button>
-              </div>
-            ) : (
-              <div className="p-2.5 space-y-2">
-                {cart.map((item) => {
-                  const rowKey = item.rowId || item.productId;
-                  const isSelected = activeRowKey === rowKey;
-                  const lineTotal = item.unitPrice * item.qty;
-                  return (
-                    <div
-                      key={rowKey}
-                      onClick={() => setSelectedRowId(rowKey)}
-                      className={`p-2.5 rounded-xl border space-y-2 transition ${
-                        isSelected
-                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500'
-                          : 'bg-slate-50/60 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
-                            {item.name}
-                          </div>
-                          <div className="text-[10px] font-mono text-slate-400">
-                            #{item.sku} • متاح: {item.isService ? 'خدمة' : item.maxQty}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="font-black text-xs text-emerald-700 dark:text-emerald-400 ml-1">
-                            {formatEGP(lineTotal)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openInspector(item.productId);
-                            }}
-                            className="p-1.5 rounded-lg bg-sky-500/10 text-sky-600"
-                          >
-                            <Info className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeRow(rowKey);
-                            }}
-                            className="p-1.5 rounded-lg bg-rose-500/10 text-rose-500"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              updateRowQty(rowKey, item.qty - 1);
-                            }}
-                            className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-black"
-                          >
-                            -
-                          </button>
-                          <input
-                            type="number"
-                            min={1}
-                            max={item.maxQty}
-                            value={item.qty}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => updateRowQty(rowKey, Math.max(1, Number(e.target.value) || 1))}
-                            className="w-12 h-8 text-center rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-black"
-                          />
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              updateRowQty(rowKey, item.qty + 1);
-                            }}
-                            className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-black"
-                          >
-                            +
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] font-bold text-slate-400">السعر:</span>
-                          <input
-                            type="number"
-                            disabled={!canEditSalePrice}
-                            value={item.unitPrice}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => updateRowPrice(rowKey, Number(e.target.value) || 0)}
-                            className="w-24 h-8 px-2 text-center rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-black disabled:opacity-60"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* 5. Mobile Sahl Payment, Account, Discount & More Card */}
-          <div className="bg-white dark:bg-[#0f172a] rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-3 text-xs">
-            {/* Dynamic Payment / Custody Buttons from General Settings */}
-            <div className="flex flex-wrap gap-1.5">
-              {paymentOptions.map((b) => {
-                const isSel =
-                  paymentMethod === b.method ||
-                  (paymentMethod === 'كاش' && b.wallet === walletName && b.method !== 'آجل');
-                return (
-                  <button
-                    key={b.method}
-                    type="button"
-                    onClick={() => quickPickPayment(b.method, b.wallet)}
-                    className={`flex-1 min-w-[82px] py-2 px-2 rounded-xl text-[11px] font-extrabold border truncate transition ${
-                      isSel
-                        ? b.method === 'آجل'
-                          ? 'bg-[#0ea5e9] text-white border-[#0284c7] shadow-sm'
-                          : 'bg-[#16a34a] text-white border-[#15803d] shadow-sm'
-                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {b.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Customer (Credit-only mandatory + Clear ×) */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
-                  الحساب / العميل{' '}
-                  {isCreditSaleMode ? (
-                    <span className="text-rose-600">(إجباري للآجل *)</span>
-                  ) : (
-                    <span className="text-slate-400 font-normal">(اختياري)</span>
-                  )}
-                </label>
-                <div className="flex items-center gap-1">
-                  {selectedCustomer && (
-                    <button
-                      type="button"
-                      onClick={() => setQuickStatementOpen(true)}
-                      className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 text-[10px] font-bold"
-                    >
-                      كشف
-                    </button>
-                  )}
-                  {canAddCustomers && (
-                    <button
-                      type="button"
-                      onClick={() => setQuickCustOpen(true)}
-                      className="px-2 py-0.5 rounded bg-emerald-600/15 text-emerald-700 text-[10px] font-extrabold inline-flex items-center gap-0.5"
-                    >
-                      <UserPlus className="w-3 h-3" /> عميل
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <CustomerSearchPicker
-                  customers={customers.filter((c) => !c.inactive)}
-                  value={customerId}
-                  onChange={(id) => handleSelectCustomer(id)}
-                  placeholder="ابحث عن عميل أو اضغط لعرض كل العملاء..."
-                  requiredHighlight={isCreditSaleMode && !customerId}
-                  hideBalances={hideCustomerBalances}
-                />
-              </div>
-            </div>
-
-            {/* Wallet + Discount + Paid Now */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[10px] font-extrabold text-slate-500 mb-1">الخزينة</label>
-                <select
-                  value={walletName}
-                  onChange={(e) => setWalletName(e.target.value)}
-                  className="w-full h-9 px-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
-                >
-                  {activeWallets.map((w) => (
-                    <option key={w} value={w}>
-                      {w}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-extrabold text-slate-500 mb-1">المدفوع الآن</label>
-                <input
-                  type="number"
-                  value={paidOverride}
-                  onChange={(e) => setPaidOverride(e.target.value)}
-                  placeholder={String(paymentMethod === 'آجل' ? 0 : total)}
-                  className="w-full h-9 px-2 rounded-xl bg-emerald-50/70 dark:bg-slate-900 border border-emerald-500/50 font-black text-center"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 shrink-0">الخصم:</span>
-              <input
-                type="number"
-                value={discountVal}
-                onChange={(e) => setDiscountVal(Math.max(0, Number(e.target.value) || 0))}
-                className="flex-1 h-9 px-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-black text-center"
-              />
-              <button
-                type="button"
-                onClick={applyChangeDiscount}
-                className="h-9 px-3 rounded-xl bg-[#16a34a] text-white font-black text-[11px] shrink-0"
-              >
-                خصم الفكة
-              </button>
-              <button
-                type="button"
-                onClick={() => setCartMoreOpen((v) => !v)}
-                className="h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-extrabold text-[11px] shrink-0 inline-flex items-center gap-1"
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" /> المزيد
-              </button>
-            </div>
-
-            {cartMoreOpen && (
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={deliveryFeeType}
-                    onChange={(e) => setDeliveryFeeType(e.target.value)}
-                    className="h-9 px-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold text-[11px]"
-                    title="نوع الإضافة"
-                  >
-                    {additionTypeOptions.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                    <option value="__custom__">+ نوع مخصص...</option>
-                  </select>
-                  <input
-                    type="number"
-                    value={deliveryFee}
-                    onChange={(e) => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
-                    placeholder="قيمة الإضافة (ج.م)"
-                    className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold"
-                  />
-                </div>
-                {deliveryFeeType === '__custom__' && (
-                  <input
-                    value={customAdditionType}
-                    onChange={(e) => setCustomAdditionType(e.target.value)}
-                    placeholder="اكتب نوع الإضافة (مثلاً: تركيب، خدمة VIP...)"
-                    className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-emerald-400 font-bold"
-                  />
-                )}
-                <input
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="ملاحظة الفاتورة (تظهر في الطباعة)..."
-                  className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
-                />
-                <input
-                  value={internalNote}
-                  onChange={(e) => setInternalNote(e.target.value)}
-                  placeholder="ملاحظة داخلية (للمحل فقط — لا تُطبع للعميل)..."
-                  className="w-full h-9 px-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 placeholder:text-amber-600/70 dark:placeholder:text-amber-400/60"
-                />
-                <label className="flex items-center justify-between font-bold cursor-pointer">
-                  <span>استبدال جهاز مستعمل (Trade-in)</span>
-                  <input
-                    type="checkbox"
-                    checked={enableTradeIn}
-                    onChange={(e) => setEnableTradeIn(e.target.checked)}
-                    className="accent-emerald-600 w-4 h-4"
-                  />
-                </label>
-                {enableTradeIn && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      value={tradeInDevice}
-                      onChange={(e) => setTradeInDevice(e.target.value)}
-                      placeholder="الجهاز المستبدل *"
-                      className="h-9 px-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
-                    />
-                    <input
-                      type="number"
-                      value={tradeInCredit}
-                      onChange={(e) => setTradeInCredit(Math.max(0, Number(e.target.value) || 0))}
-                      placeholder="القيمة ج.م"
-                      className="h-9 px-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold"
-                    />
-                  </div>
-                )}
-                {(!editingSale || editingSale.status !== 'completed') && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={submitting || cart.length === 0}
-                      onClick={() => handleCheckout('quote')}
-                      className="py-2 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-400 font-extrabold"
-                    >
-                      عرض أسعار
-                    </button>
-                    <button
-                      type="button"
-                      disabled={submitting || cart.length === 0}
-                      onClick={() => handleCheckout('held')}
-                      className="py-2 rounded-lg bg-slate-200 dark:bg-slate-800 font-extrabold"
-                    >
-                      تعليق الفاتورة
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 6. Sticky Thumb-Friendly Sahl Mobile Action Bar (above Bottom Nav) */}
-          <div className="no-print fixed bottom-[62px] inset-x-2.5 z-30 bg-[#1e293b]/95 backdrop-blur-md border border-slate-700 rounded-2xl p-2 shadow-2xl flex items-center gap-2">
-            {editingSale ? (
-              <button
-                type="button"
-                disabled={submitting || cart.length === 0}
-                onClick={() => handleCheckout('completed', { autoPrint: true })}
-                className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
-              >
-                <Pencil className="w-4 h-4" /> حفظ التعديلات ({formatEGP(total)})
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={submitting || cart.length === 0}
-                onClick={() => handleCheckout('completed', { autoPrint: true })}
-                className="flex-1 py-2.5 rounded-xl bg-[#f0c430] hover:bg-[#e5b51c] disabled:opacity-50 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-sm"
-              >
-                <Check className="w-4 h-4 stroke-[3]" /> حفظ | جديد ({formatEGP(total)})
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={cart.length === 0}
-              onClick={() => {
-                setCashTendered(String(total));
-                setCashDialogOpen(true);
-              }}
-              className="px-3 py-2.5 rounded-xl bg-emerald-600 disabled:opacity-40 text-white font-extrabold text-xs shrink-0 flex items-center gap-1"
-            >
-              <Calculator className="w-4 h-4" /> سداد
-            </button>
-            <button
-              type="button"
-              disabled={!viewedSale && sales.length === 0}
-              onClick={() => {
-                if (viewedSale) setPrintedSale(viewedSale);
-                else if (sales.length > 0) setPrintedSale(sales[0]);
-              }}
-              className="px-2.5 py-2.5 rounded-xl bg-sky-600 disabled:opacity-40 text-white shrink-0 inline-flex items-center gap-1"
-              title="طباعة ومشاركة آخر فاتورة (صورة / PDF / إكسل / واتساب)"
-            >
-              <Share2 className="w-4 h-4" />
-              <Printer className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* ================= SAHL CLASSIC DESKTOP VIEW (lg+) ================= */}
-        <div className="hidden lg:flex flex-col min-h-[calc(100dvh-110px)] bg-white dark:bg-[#0f172a] border-2 border-slate-300 dark:border-slate-700 rounded-lg shadow-sm overflow-hidden">
-          <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0">
-            {/* ===== RIGHT VERTICAL SAHL ACTION COLUMN (lg:col-span-2) ===== */}
-            <div className="lg:col-span-2 bg-slate-50 dark:bg-[#0b1324] border-b lg:border-b-0 lg:border-l border-slate-300 dark:border-slate-700 p-2.5 flex flex-col justify-between gap-2.5">
-              <div className="space-y-2">
-                {/* Green Sale Badge */}
-                <div className="rounded-md bg-[#16a34a] text-white px-3 py-2 flex items-center justify-between shadow-sm">
-                  <div className="flex items-center gap-1.5 font-black text-base">
-                    <ShoppingCart className="w-5 h-5" />
-                    <span>{editingSale ? 'تعديل' : 'بيع'}</span>
-                  </div>
-                  <span className="text-[10px] font-bold bg-emerald-800/70 px-1.5 py-0.5 rounded">
-                    {pricingTier === 'wholesale' ? 'جملة' : 'قطاعي'}
-                  </span>
-                </div>
-
-                {/* Compact Invoice Browser Strip (>> << |< 🔍) */}
-                <div className="grid grid-cols-5 gap-1">
-                  <button
-                    type="button"
-                    disabled={browsableSales.length === 0}
-                    onClick={() => tryBrowseSale(browsableSales.length - 1)}
-                    className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
-                    title="أول فاتورة"
-                  >
-                    <ChevronsRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={browsableSales.length === 0}
-                    onClick={() =>
-                      tryBrowseSale(
-                        viewedSaleIndex === null ? 0 : Math.min(browsableSales.length - 1, viewedSaleIndex + 1)
-                      )
-                    }
-                    className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
-                    title="الفاتورة السابقة"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={viewedSaleIndex === null || viewedSaleIndex <= 0}
-                    onClick={() => tryBrowseSale(viewedSaleIndex !== null && viewedSaleIndex > 0 ? viewedSaleIndex - 1 : 0)}
-                    className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
-                    title="الفاتورة التالية"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={browsableSales.length === 0}
-                    onClick={() => tryBrowseSale(0)}
-                    className="py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 flex items-center justify-center"
-                    title="آخر فاتورة مباعة"
-                  >
-                    <ChevronsLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInvoiceSearchOpen((v) => !v)}
-                    className="py-1.5 rounded bg-amber-100 dark:bg-amber-900/40 border border-amber-400/70 text-amber-800 dark:text-amber-300 flex items-center justify-center"
-                    title="بحث برقم الفاتورة"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* Compact Save | New F12 Button */}
-                {editingSale ? (
-                  <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      disabled={submitting || cart.length === 0}
-                      onClick={() => handleCheckout('completed', { autoPrint: true })}
-                      className="w-full py-2.5 px-2 rounded-md bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-black text-xs border border-amber-600 shadow-sm flex items-center justify-center gap-1.5 transition"
-                    >
-                      <Pencil className="w-4 h-4" />
-                      <span>حفظ التعديل</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetInvoice}
-                      className="w-full py-1.5 rounded-md bg-slate-200 dark:bg-slate-800 text-xs font-extrabold"
-                    >
-                      إلغاء التعديل
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={submitting || cart.length === 0}
-                    onClick={() => handleCheckout('completed', { autoPrint: true })}
-                    className="w-full py-2.5 px-2 rounded-md bg-[#f0c430] hover:bg-[#e5b51c] disabled:opacity-50 text-slate-950 font-black text-xs border border-[#d4a514] shadow-sm flex flex-col items-center justify-center gap-0.5 transition"
-                  >
-                    <span className="inline-flex items-center gap-1 text-sm">
-                      <Check className="w-4 h-4 stroke-[3]" /> حفظ | جديد
-                    </span>
-                    <span className="text-[10px] font-bold text-slate-800">F12 • طباعة وتفريغ</span>
-                  </button>
-                )}
-
-                {/* Compact Payment / Change Dialog F11 Button */}
-                <button
-                  type="button"
-                  disabled={cart.length === 0}
-                  onClick={() => {
-                    setCashTendered(String(total));
-                    setCashDialogOpen(true);
-                  }}
-                  className="w-full py-2 px-2 rounded-md bg-[#fde68a] hover:bg-[#fcd34d] disabled:opacity-50 text-slate-900 font-black text-[11px] border border-amber-400 flex items-center justify-center gap-1.5 transition"
-                >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  <span>سداد وحاسبة الباقي (F11)</span>
-                </button>
-
-                {/* Delete Entire Invoice Button */}
-                <button
-                  type="button"
-                  disabled={submitting || (cart.length === 0 && !editingSale && !viewedSale)}
-                  onClick={() => void handleDeleteCurrentInvoice()}
-                  className="w-full py-2 px-2 rounded-md bg-rose-500/15 hover:bg-rose-600 hover:text-white disabled:opacity-40 text-rose-700 dark:text-rose-400 font-black text-[11px] border border-rose-400/60 flex items-center justify-center gap-1.5 transition"
-                  title="حذف / إلغاء الفاتورة بالكامل (مع تأكيد)"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>حذف الفاتورة</span>
-                </button>
-              </div>
-
-              {/* Compact Summary & Paid Now Input inside Right Rail */}
-              <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500 font-bold">المجموع</span>
-                  <span className="font-extrabold">{formatEGP(subtotal)}</span>
-                </div>
-                {discountAmount > 0 && (
-                  <div className="flex justify-between text-rose-600 font-bold">
-                    <span>الخصم</span>
-                    <span>- {formatEGP(discountAmount)}</span>
-                  </div>
-                )}
-                {taxAmount > 0 && (
-                  <div className="flex justify-between text-sky-600 font-bold">
-                    <span>ضريبة ({settings.vatRate}%)</span>
-                    <span>+ {formatEGP(taxAmount)}</span>
-                  </div>
-                )}
-                {activeTradeIn > 0 && (
-                  <div className="flex justify-between text-emerald-600 font-bold">
-                    <span>استبدال</span>
-                    <span>- {formatEGP(activeTradeIn)}</span>
-                  </div>
-                )}
-                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700">
-                  <label className="block text-[10px] font-extrabold text-slate-500 mb-1">
-                    المدفوع الآن (ج.م)
-                  </label>
-                  <input
-                    type="number"
-                    value={paidOverride}
-                    onChange={(e) => setPaidOverride(e.target.value)}
-                    placeholder={String(paymentMethod === 'آجل' ? 0 : total)}
-                    className="w-full px-2 py-1.5 rounded bg-emerald-50/70 dark:bg-slate-800 border border-emerald-500/60 font-black text-center text-sm outline-none focus:ring-2 focus:ring-emerald-500/30"
-                  />
-                </div>
-                {total > paidAmount && cart.length > 0 && (
-                  <div className="flex justify-between text-[11px] font-black text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-2 py-1 rounded">
-                    <span>آجل متبقي</span>
-                    <span>{formatEGP(total - paidAmount)}</span>
-                  </div>
-                )}
-                {canViewCosts && showProfit && cart.length > 0 && (
-                  <div className="flex justify-between text-[11px] font-black text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-1 rounded">
-                    <span>الربح</span>
-                    <span>{formatEGP(expectedProfit)}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ===== LEFT 10 COLS: NUMBERED ENTRY BAR + GREEN TOTAL CARD + GRID + QUICK SHELF ===== */}
-            <div className="lg:col-span-10 flex flex-col min-h-0 h-full">
-              {/* Top Entry Bar + Green Invoice Total Card */}
-              <div className="grid grid-cols-1 xl:grid-cols-12 border-b border-slate-300 dark:border-slate-700">
-                {/* Right 9 cols: Numbered 1-2-3-4 Entry + Account/Payment Row */}
-                <div className="xl:col-span-9 p-2.5 space-y-2 bg-slate-50/70 dark:bg-slate-900/40">
-                  {/* Row 1: Numbered 1 -> 2 -> 3 -> 4 Entry Strip */}
-                  <div className="grid grid-cols-12 gap-1.5 items-stretch">
-                    {/* [1] Product Search Input (Opens ProductPickerModal) + Yellow ? Inspector */}
-                    <div className="col-span-12 md:col-span-6 flex items-stretch gap-1">
-                      <div className="relative flex-1 flex items-center">
-                        <span className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center z-10 pointer-events-none">
-                          1
-                        </span>
-                        <input
-                          ref={classicSearchInputRef}
-                          value={stagedProduct ? stagedProduct.name : queryText}
-                          onClick={() => {
-                            if (!stagedProduct) setPosPickerOpen(true);
-                          }}
-                          onChange={(e) => {
-                            if (stagedProduct) setStagedProduct(null);
-                            setQueryText(e.target.value);
-                            if (!posPickerOpen) setPosPickerOpen(true);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape' && stagedProduct) {
-                              e.preventDefault();
-                              setStagedProduct(null);
-                              setQueryText('');
-                              return;
-                            }
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              if (stagedProduct) {
-                                classicQtyInputRef.current?.focus();
-                                classicQtyInputRef.current?.select();
-                              } else {
-                                handleBarcodeEnter(queryText, () => setQueryText(''));
-                              }
-                            }
-                          }}
-                          placeholder="ابحث عن الصنف بالإسم أو الكود أو الباركود..."
-                          className={`w-full h-10 pr-8 pl-20 rounded border-2 text-xs font-extrabold outline-none focus:bg-white dark:focus:bg-slate-950 cursor-pointer focus:cursor-text ${
-                            stagedProduct
-                              ? 'bg-emerald-500/20 dark:bg-emerald-950/40 border-emerald-600 text-emerald-950 dark:text-emerald-100'
-                              : 'bg-emerald-50/90 dark:bg-slate-900 border-emerald-600/80'
-                          }`}
-                        />
-                        <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                          {stagedProduct && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setStagedProduct(null);
-                                setQueryText('');
-                                classicSearchInputRef.current?.focus();
-                              }}
-                              className="p-1 rounded bg-rose-500 text-white hover:bg-rose-600"
-                              title="إلغاء الصنف المحدد (Esc)"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <BarcodeScanButton
-                            onScan={(code) => handleBarcodeEnter(code, () => setQueryText(''))}
-                            title="لقط باركود الصنف بالكاميرا"
-                            className="p-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center"
-                            iconClassName="w-3.5 h-3.5"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setPosPickerOpen(true)}
-                            className="p-1 rounded bg-emerald-600 text-white hover:bg-emerald-700"
-                            title="فتح نافذة البحث بالأعمدة والفلترة"
-                          >
-                            <Search className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (stagedProduct) openInspector(stagedProduct.id);
-                          else if (activeCartItem) openInspector(activeCartItem.productId);
-                          else setPosPickerOpen(true);
-                        }}
-                        className="px-2.5 rounded bg-[#f0c430] hover:bg-[#e5b51c] text-slate-950 border border-[#d4a514] font-black text-xs flex items-center gap-1 shrink-0"
-                        title="استعلام وكشف الصنف والبدائل (F7)"
-                      >
-                        <HelpCircle className="w-4 h-4" />
-                        <span className="hidden sm:inline">استعلام</span>
-                      </button>
-                    </div>
-
-                    {/* [2] Qty of Staged Product OR Active Row */}
-                    <div className="col-span-5 md:col-span-2 relative flex items-center">
-                      <span className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center pointer-events-none">
-                        2
-                      </span>
-                      <input
-                        ref={classicQtyInputRef}
-                        type="number"
-                        min={1}
-                        disabled={!stagedProduct && !activeCartItem}
-                        value={stagedProduct ? stagedQty : activeCartItem ? activeCartItem.qty : 1}
-                        onChange={(e) => {
-                          const val = Math.max(1, Number(e.target.value) || 1);
-                          if (stagedProduct) {
-                            const maxStock = stagedProduct.isService || canSellUnavailableQty ? 9999 : Math.max(1, Number(stagedProduct.qty) || 1);
-                            if (val > maxStock) {
-                              pushToast(`الكمية المتاحة من "${stagedProduct.name}" هي ${maxStock} فقط`, 'warning');
-                              setStagedQty(maxStock);
-                            } else {
-                              setStagedQty(val);
-                            }
-                            return;
-                          }
-                          if (!activeCartItem) return;
-                          updateRowQty(activeRowKey, val);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape' && stagedProduct) {
-                            e.preventDefault();
-                            setStagedProduct(null);
-                            setQueryText('');
-                            classicSearchInputRef.current?.focus();
-                            return;
-                          }
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (canEditSalePrice || !stagedProduct) {
-                              classicPriceInputRef.current?.focus();
-                              classicPriceInputRef.current?.select();
-                            } else {
-                              commitStagedProduct();
-                            }
-                          }
-                        }}
-                        className={`w-full h-10 pr-8 pl-2 rounded border-2 text-xs font-black text-center disabled:opacity-60 outline-none ${
-                          stagedProduct
-                            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-500 ring-2 ring-amber-400/40'
-                            : 'bg-emerald-50/90 dark:bg-slate-900 border-emerald-600/60'
-                        }`}
-                        title="الكمية (اضغط Enter للانتقال للسعر)"
-                      />
-                    </div>
-
-                    {/* [3] Price of Staged Product OR Active Row */}
-                    <div className="col-span-5 md:col-span-3 relative flex items-center">
-                      <span className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center pointer-events-none">
-                        3
-                      </span>
-                      <input
-                        ref={classicPriceInputRef}
-                        type="number"
-                        disabled={(!stagedProduct && !activeCartItem) || !canEditSalePrice}
-                        value={stagedProduct ? stagedPrice : activeCartItem ? activeCartItem.unitPrice : 0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value) || 0);
-                          if (stagedProduct) {
-                            setStagedPrice(val);
-                            return;
-                          }
-                          if (!activeCartItem) return;
-                          updateRowPrice(activeRowKey, val);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape' && stagedProduct) {
-                            e.preventDefault();
-                            setStagedProduct(null);
-                            setQueryText('');
-                            classicSearchInputRef.current?.focus();
-                            return;
-                          }
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (stagedProduct) {
-                              commitStagedProduct();
-                            } else {
-                              classicSearchInputRef.current?.focus();
-                            }
-                          }
-                        }}
-                        className={`w-full h-10 pr-8 pl-2 rounded border-2 text-xs font-black text-center disabled:opacity-60 outline-none ${
-                          stagedProduct
-                            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-500'
-                            : 'bg-emerald-50/90 dark:bg-slate-900 border-emerald-600/60'
-                        }`}
-                        title="سعر البيع (اضغط Enter لإضافة الصنف للفاتورة)"
-                      />
-                    </div>
-
-                    {/* [4] Commit Staged Product OR Open Picker Button */}
-                    <div className="col-span-2 md:col-span-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (stagedProduct) commitStagedProduct();
-                          else setPosPickerOpen(true);
-                        }}
-                        className={`w-full h-10 rounded border-2 font-black text-xs flex items-center justify-center gap-0.5 ${
-                          stagedProduct
-                            ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-700 text-white animate-pulse'
-                            : 'bg-[#f0c430] hover:bg-[#e5b51c] border-[#d4a514] text-slate-950'
-                        }`}
-                        title={stagedProduct ? 'تأكيد إضافة الصنف للفاتورة (Enter)' : 'إضافة صنف (4)'}
-                      >
-                        <span>4</span>
-                        <Check className="w-4 h-4 stroke-[3]" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Row 2: Compact Distinct Strip — Customer + Invoice # + Date/Time + Wallets side by side */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    {/* Customer Selector (Indigo tinted) */}
-                    <div className="flex items-center gap-1 bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 rounded-lg px-2 py-1 flex-1 min-w-[220px]">
-                      <span className="text-[11px] font-black text-indigo-700 dark:text-indigo-300 shrink-0">
-                        العميل{isCreditSaleMode ? <span className="text-rose-600">*</span> : ''}:
-                      </span>
-                      <CustomerSearchPicker
-                        customers={customers.filter((c) => !c.inactive)}
-                        value={viewedSale ? viewedSale.customerId || '' : customerId}
-                        onChange={(id) => !viewedSale && handleSelectCustomer(id)}
-                        placeholder="ابحث عن عميل..."
-                        requiredHighlight={!viewedSale && isCreditSaleMode && !customerId}
-                        hideBalances={hideCustomerBalances}
-                        compact={true}
-                      />
-                      {selectedCustomer && !viewedSale && (
-                        <button
-                          type="button"
-                          onClick={() => setQuickStatementOpen(true)}
-                          className="h-7 px-2 rounded bg-indigo-600 text-white font-bold text-[10px] shrink-0"
-                          title="كشف حساب سريع"
-                        >
-                          كشف
-                        </button>
-                      )}
-                      {canAddCustomers && !viewedSale && (
-                        <button
-                          type="button"
-                          onClick={() => setQuickCustOpen(true)}
-                          className="h-7 px-1.5 rounded bg-emerald-600 text-white font-black shrink-0"
-                          title="إضافة عميل جديد"
-                        >
-                          <UserPlus className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Invoice Number Badge (Emerald tinted) */}
-                    <div className="h-9 px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800/60 flex items-center gap-1.5 shrink-0">
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">رقم:</span>
-                      <span className="font-mono font-black text-[11px] text-emerald-900 dark:text-emerald-100">
-                        {viewedSale
-                          ? viewedSale.invoiceNo
-                          : editingSale
-                          ? editingSale.invoiceNo
-                          : 'جديدة'}
-                      </span>
-                    </div>
-
-                    {/* Date & Time Badge (Sky tinted — editable for owner/manager/canEditDateTime) */}
-                    <div className="h-9 px-2 rounded-lg bg-sky-50 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-800/60 flex items-center gap-1.5 shrink-0">
-                      <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">التاريخ:</span>
-                      {viewedSale ? (
-                        <span className="font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100">
-                          {formatDateTimeAr(viewedSale.createdAt)}
-                        </span>
-                      ) : canEditInvoiceDate ? (
-                        <input
-                          type="datetime-local"
-                          value={customDateTime}
-                          onChange={(e) => setCustomDateTime(e.target.value)}
-                          title="تعديل تاريخ ووقت الفاتورة (اتركه فارغاً للتاريخ والوقت الحالي)"
-                          className="bg-transparent font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100 outline-none max-w-[168px]"
-                        />
-                      ) : (
-                        <span className="font-mono font-bold text-[11px] text-sky-900 dark:text-sky-100">
-                          {`${todayFormatted} • ${timeFormatted}`}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Wallets / Payment Buttons (Amber/Neutral tinted) */}
-                    <div className="flex flex-wrap items-center gap-1 bg-slate-100/90 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 rounded-lg p-1 shrink-0">
-                      {paymentOptions.map((b) => {
-                        const isSel = viewedSale
-                          ? viewedSale.paymentMethod === b.method || viewedSale.walletName === b.wallet
-                          : paymentMethod === b.method ||
-                            (paymentMethod === 'كاش' && b.wallet === walletName && b.method !== 'آجل');
-                        return (
-                          <button
-                            key={b.method}
-                            type="button"
-                            disabled={Boolean(viewedSale)}
-                            onClick={() => quickPickPayment(b.method, b.wallet)}
-                            className={`h-7 px-2 rounded-md text-[10px] font-extrabold border transition truncate disabled:opacity-80 ${
-                              isSel
-                                ? b.method === 'آجل'
-                                  ? 'bg-[#0ea5e9] text-white border-[#0284c7] shadow-sm'
-                                  : 'bg-[#16a34a] text-white border-[#15803d] shadow-sm'
-                                : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100'
-                            }`}
-                          >
-                            {b.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Note Input */}
-                    <input
-                      value={viewedSale ? viewedSale.note || '' : note}
-                      disabled={Boolean(viewedSale)}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder="ملاحظات الفاتورة..."
-                      className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold outline-none focus:border-emerald-600 min-w-[150px] flex-1 max-w-[240px]"
-                    />
-                  </div>
-
-                  {/* Credit Warning or Customer Balance Strip */}
-                  {(isCreditSaleMode && !customerId) || selectedCustomer ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
-                      {isCreditSaleMode && !customerId ? (
-                        <span className="text-rose-600">
-                          ⚠ اختيار العميل إجباري عند البيع الآجل أو الدفع الجزئي
-                        </span>
-                      ) : selectedCustomer && !hideCustomerBalances ? (
-                        <span className={selectedCustomer.balance > 0 ? 'text-rose-600' : 'text-emerald-600'}>
-                          رصيد العميل ({selectedCustomer.name}): {formatEGP(selectedCustomer.balance)}
-                          {selectedCustomer.creditLimit > 0
-                            ? ` • حد الائتمان: ${formatEGP(selectedCustomer.creditLimit)}`
-                            : ''}
-                        </span>
-                      ) : (
-                        <span />
-                      )}
-                      {selectedCustomer?.blacklisted && (
-                        <span className="text-rose-600 font-black">
-                          ⛔ بلاك ليست: {selectedCustomer.blacklistReason || 'محظور من الآجل'}
-                        </span>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Left 3 cols: Iconic Sahl Emerald Green Invoice Total Card */}
-                <div className="xl:col-span-3 bg-[#16a34a] dark:bg-emerald-900 text-white p-3 flex flex-col justify-between border-t xl:border-t-0 xl:border-r border-emerald-700">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-emerald-100">
-                    <span className="font-mono">
-                      {editingSale ? `ف ${editingSale.invoiceNo}` : 'فاتورة بيع جديدة'}
-                    </span>
-                    <span className="font-mono">{todayFormatted} • {timeFormatted}</span>
-                  </div>
-                  <div className="py-1.5 text-center">
-                    <div className="text-3xl font-black tracking-tight leading-none">
-                      {formatEGP(total)}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] font-bold text-emerald-100 border-t border-emerald-500/50 pt-1">
-                    <span>{cart.length} صنف • {cartCount} قطعة</span>
-                    <span>{paymentMethod}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Middle: Wide Bordered Classic Invoice Grid + Left F5-F8 Vertical Strip */}
-              <div className="flex flex-col md:flex-row flex-1 min-h-[420px]">
-                {/* Wide Bordered Table */}
-                <div className="flex-1 overflow-x-auto overflow-y-auto min-h-[420px] bg-white dark:bg-[#0f172a]">
-                  <table className="w-full text-xs text-right border-collapse">
-                    <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-black">
-                      <tr>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-9">#</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 w-24">رقم الصنف</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700">اسم الصنف</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-16">وحدة</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-16">المتاح</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-28">الكمية</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-28">السعر</th>
-                        <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-28">الإجمالي</th>
-                        {canViewCosts && showProfit && (
-                          <th className="p-2 border border-slate-300 dark:border-slate-700 text-center w-24">الربح</th>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {viewedSale && cart.length === 0 ? (
-                        (viewedSale.items || []).length > 0 ? (
-                          (viewedSale.items || []).map((it, idx) => (
-                            <tr
-                              key={`view-${viewedSale.id}-${idx}`}
-                              className={idx % 2 === 1 ? 'bg-amber-50/60 dark:bg-amber-950/20' : 'bg-amber-50/30 dark:bg-amber-950/10'}
-                            >
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono text-slate-500">
-                                {idx + 1}
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 font-mono font-bold">
-                                {it.sku || '-'}
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 font-black">
-                                {it.name}
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center">
-                                قطعة
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono">
-                                -
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono font-black">
-                                {it.qty}
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono">
-                                {formatEGP(it.unitPrice)}
-                              </td>
-                              <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono font-black text-emerald-700 dark:text-emerald-400">
-                                {formatEGP(it.unitPrice * it.qty)}
-                              </td>
-                              {canViewCosts && showProfit && (
-                                <td className="p-2 border border-slate-300 dark:border-slate-700 text-center font-mono font-bold text-emerald-600">
-                                  {formatEGP((it.unitPrice - it.costPrice) * it.qty)}
-                                </td>
-                              )}
-                            </tr>
-                          ))
-                        ) : (
-                          <tr>
-                            <td colSpan={canViewCosts && showProfit ? 9 : 8} className="p-6 text-center font-bold text-amber-700 dark:text-amber-300">
-                              {viewedSale.itemsSummary} — الإجمالي: {formatEGP(viewedSale.total)}
-                            </td>
-                          </tr>
-                        )
-                      ) : cart.length === 0 ? (
-                        <tr>
-                          <td
-                            colSpan={canViewCosts && showProfit ? 9 : 8}
-                            className="py-14 px-4 text-center text-slate-400"
-                          >
-                            <div className="space-y-2.5">
-                              <div className="font-extrabold text-sm text-slate-500 dark:text-slate-400">
-                                ابدأ بالبحث عن صنف بالإسم أو بالكود
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => setPosPickerOpen(true)}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-sm"
-                              >
-                                <Search className="w-4 h-4" /> فتح جدول البحث عن الأصناف
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ) : (
-                        cart.map((item, idx) => {
-                          const rowKey = item.rowId || item.productId;
-                          const isSelected = activeRowKey === rowKey;
-                          const prod = products.find((p) => p.id === item.productId);
-                          const lineTotal = item.unitPrice * item.qty;
-                          const lineProfit = (item.unitPrice - item.costPrice) * item.qty;
-                          return (
-                            <tr
-                              key={rowKey}
-                              onClick={() => setSelectedRowId(rowKey)}
-                              className={`cursor-pointer transition ${
-                                isSelected
-                                  ? 'bg-emerald-50 dark:bg-emerald-950/35'
-                                  : idx % 2 === 1
-                                  ? 'bg-slate-50/50 dark:bg-slate-900/30 hover:bg-emerald-50/40'
-                                  : 'hover:bg-emerald-50/40'
-                              }`}
-                            >
-                              <td className="p-1.5 border border-slate-200 dark:border-slate-800 text-center font-mono font-bold text-slate-500">
-                                {idx + 1}
-                              </td>
-                              <td className="p-1.5 border border-slate-200 dark:border-slate-800 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                                #{item.sku}
-                              </td>
-                              <td className="p-1.5 border border-slate-200 dark:border-slate-800 font-extrabold text-slate-900 dark:text-white">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span>{item.name}</span>
-                                  {!item.isService && item.unitPrice < item.costPrice && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px]">
-                                      أقل من التكلفة
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="p-1.5 border border-slate-200 dark:border-slate-800 text-center text-slate-500 font-bold">
-                                {prod?.unit || 'قطعة'}
-                              </td>
-                              <td className="p-1.5 border border-slate-200 dark:border-slate-800 text-center font-mono font-bold text-slate-500">
-                                {item.isService ? '∞' : item.maxQty}
-                              </td>
-                              <td className="p-1 border border-slate-200 dark:border-slate-800 text-center">
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      updateRowQty(rowKey, item.qty - 1);
-                                    }}
-                                    className="w-6 h-6 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-black"
-                                  >
-                                    -
-                                  </button>
-                                  <input
-                                    ref={(el) => {
-                                      qtyInputRefs.current[rowKey] = el;
-                                    }}
-                                    type="number"
-                                    min={1}
-                                    max={item.maxQty}
-                                    value={item.qty}
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={(e) => updateRowQty(rowKey, Math.max(1, Number(e.target.value) || 1))}
-                                    className="w-12 h-6 text-center rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      updateRowQty(rowKey, item.qty + 1);
-                                    }}
-                                    className="w-6 h-6 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-black"
-                                  >
-                                    +
-                                  </button>
-                                </div>
-                              </td>
-                              <td className="p-1 border border-slate-200 dark:border-slate-800 text-center">
-                                <input
-                                  ref={(el) => {
-                                    priceInputRefs.current[rowKey] = el;
-                                  }}
-                                  type="number"
-                                  disabled={!canEditSalePrice}
-                                  value={item.unitPrice}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => updateRowPrice(rowKey, Number(e.target.value) || 0)}
-                                  className="w-24 h-6 px-1.5 text-center rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-black disabled:opacity-60"
-                                />
-                              </td>
-                              <td className="p-1.5 border border-slate-200 dark:border-slate-800 text-center font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                                {formatEGP(lineTotal)}
-                              </td>
-                              {canViewCosts && showProfit && (
-                                <td
-                                  className={`p-1.5 border border-slate-200 dark:border-slate-800 text-center font-extrabold whitespace-nowrap ${
-                                    lineProfit < 0 ? 'text-rose-600' : 'text-cyan-600'
-                                  }`}
-                                >
-                                  {formatEGP(lineProfit)}
-                                </td>
-                              )}
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Left Vertical Row-Action Strip (F5 Qty | F6 Price | F7 More | F8 Delete) */}
-                <div className="md:w-20 bg-slate-100 dark:bg-[#0b1324] border-t md:border-t-0 md:border-r border-slate-300 dark:border-slate-700 p-1.5 grid grid-cols-4 md:grid-cols-1 gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={!activeCartItem}
-                    onClick={() => {
-                      if (activeRowKey && qtyInputRefs.current[activeRowKey]) {
-                        qtyInputRefs.current[activeRowKey]?.focus();
-                        qtyInputRefs.current[activeRowKey]?.select();
-                      }
-                    }}
-                    className="py-2 px-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-600 disabled:opacity-40 flex flex-col items-center justify-center text-[10px] font-extrabold gap-0.5"
-                  >
-                    <span>الكمية</span>
-                    <kbd className="text-[9px] font-mono text-emerald-700 dark:text-emerald-400">F5</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!activeCartItem || !canEditSalePrice}
-                    onClick={() => {
-                      if (activeRowKey && priceInputRefs.current[activeRowKey]) {
-                        priceInputRefs.current[activeRowKey]?.focus();
-                        priceInputRefs.current[activeRowKey]?.select();
-                      }
-                    }}
-                    className="py-2 px-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-600 disabled:opacity-40 flex flex-col items-center justify-center text-[10px] font-extrabold gap-0.5"
-                  >
-                    <span>السعر</span>
-                    <kbd className="text-[9px] font-mono text-emerald-700 dark:text-emerald-400">F6</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!activeCartItem}
-                    onClick={() => activeCartItem && openInspector(activeCartItem.productId)}
-                    className="py-2 px-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-sky-600 disabled:opacity-40 flex flex-col items-center justify-center text-[10px] font-extrabold gap-0.5"
-                  >
-                    <span>المزيد</span>
-                    <kbd className="text-[9px] font-mono text-sky-600">F7</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!activeCartItem}
-                    onClick={() => activeRowKey && removeRow(activeRowKey)}
-                    className="py-2 px-1 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 hover:bg-rose-600 hover:text-white text-rose-600 disabled:opacity-40 flex flex-col items-center justify-center text-[10px] font-extrabold gap-0.5 transition"
-                  >
-                    <span>حذف</span>
-                    <kbd className="text-[9px] font-mono">F8</kbd>
-                  </button>
-                </div>
-              </div>
-
-              {/* Bottom Quick Categories & Quick Items Strip (Sahl Quick Shelf) */}
-              {sahlUiPrefs.showQuickShelf && (
-              <div className="border-t border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 p-2 flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 shrink-0">
-                  {(
-                    [
-                      ['all', 'الكل'],
-                      ['devices', 'أجهزة'],
-                      ['accessories', 'إكسسوارات'],
-                      ['parts', 'قطع غيار'],
-                      ['services', 'خدمات'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setClassicShelfFilter(id)}
-                      className={`px-2.5 py-1 rounded text-[11px] font-extrabold border transition ${
-                        classicShelfFilter === id
-                          ? 'bg-[#16a34a] text-white border-[#15803d]'
-                          : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-500'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex-1 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                  {classicShelfItems.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => stageOrAddProduct(p)}
-                      className="px-2.5 py-1 rounded bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition"
-                      title={`${p.name} — ${formatEGP(pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice)}`}
-                    >
-                      <span className="max-w-[130px] truncate">{p.name}</span>
-                      <span className="text-emerald-700 dark:text-emerald-400 font-black">
-                        {pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              )}
-
-              {/* Bottom Light-Green Sahl Totals / Treasury / Discount Ribbon */}
-              <div className="border-t-2 border-emerald-500/40 bg-emerald-50/90 dark:bg-emerald-950/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-extrabold text-emerald-900 dark:text-emerald-200">الخزينة:</span>
-                    <select
-                      value={walletName}
-                      onChange={(e) => setWalletName(e.target.value)}
-                      className="h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-bold text-xs"
-                    >
-                      {activeWallets.map((w) => (
-                        <option key={w} value={w}>
-                          {w}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded border border-emerald-500/50">
-                    <button
-                      type="button"
-                      onClick={() => setPricingTier('retail')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-extrabold ${
-                        pricingTier === 'retail' ? 'bg-emerald-600 text-white' : 'text-slate-500'
-                      }`}
-                    >
-                      {priceLabel1}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPricingTier('wholesale')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-extrabold ${
-                        pricingTier === 'wholesale' ? 'bg-violet-600 text-white' : 'text-slate-500'
-                      }`}
-                    >
-                      {priceLabel2}
-                    </button>
-                  </div>
-
-                  {sahlUiPrefs.fields.addition && (
-                  <div className="flex flex-wrap items-center gap-1">
-                    <span className="font-extrabold text-emerald-900 dark:text-emerald-200">إضافة:</span>
-                    <select
-                      value={deliveryFeeType}
-                      onChange={(e) => setDeliveryFeeType(e.target.value)}
-                      className="h-8 px-1.5 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-bold text-[11px] max-w-[130px]"
-                      title="نوع الإضافة (توصيل، خدمة إضافية، إلخ)"
-                    >
-                      {additionTypeOptions.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                      <option value="__custom__">+ مخصص...</option>
-                    </select>
-                    {deliveryFeeType === '__custom__' && (
-                      <input
-                        value={customAdditionType}
-                        onChange={(e) => setCustomAdditionType(e.target.value)}
-                        placeholder="اسم الإضافة..."
-                        className="w-28 h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500 font-bold text-[11px]"
-                      />
-                    )}
-                    <input
-                      type="number"
-                      value={deliveryFee}
-                      onChange={(e) => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-20 h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-bold text-center"
-                      title="قيمة الإضافة (ج.م)"
-                    />
-                  </div>
-                  )}
-                </div>
-
-                {sahlUiPrefs.fields.discount && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-extrabold text-emerald-900 dark:text-emerald-200">خصم:</span>
-                  <input
-                    type="number"
-                    value={discountVal}
-                    onChange={(e) => setDiscountVal(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-20 h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-black text-center"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDiscountType('percent');
-                      setDiscountVal(5);
-                    }}
-                    className="h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-bold text-[11px] hover:bg-emerald-100"
-                  >
-                    5%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDiscountType('fixed');
-                      setDiscountVal(0);
-                    }}
-                    className="h-8 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/50 font-bold text-[11px]"
-                  >
-                    ج.م
-                  </button>
-                  <button
-                    type="button"
-                    onClick={applyChangeDiscount}
-                    className="h-8 px-3 rounded bg-[#16a34a] hover:bg-[#15803d] text-white font-black text-[11px] shadow-sm"
-                  >
-                    خصم الفكة
-                  </button>
-                </div>
-                )}
-
-                {(sahlUiPrefs.fields.reference ||
-                  sahlUiPrefs.fields.expense ||
-                  sahlUiPrefs.fields.orderStatus ||
-                  sahlUiPrefs.fields.shippingCompany) && (
-                  <div className="w-full flex flex-wrap items-center gap-2 pt-1.5 border-t border-emerald-500/25">
-                    {sahlUiPrefs.fields.reference && (
-                      <div className="flex items-center gap-1">
-                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">المرجع:</span>
-                        <input
-                          value={sahlRef}
-                          onChange={(e) => setSahlRef(e.target.value)}
-                          placeholder="رقم مرجع..."
-                          className="w-28 h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px]"
-                        />
-                      </div>
-                    )}
-                    {sahlUiPrefs.fields.expense && (
-                      <div className="flex items-center gap-1">
-                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">مصروف:</span>
-                        <input
-                          type="number"
-                          value={sahlExpense}
-                          onChange={(e) => setSahlExpense(Math.max(0, Number(e.target.value) || 0))}
-                          className="w-20 h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px] text-center"
-                        />
-                      </div>
-                    )}
-                    {sahlUiPrefs.fields.orderStatus && (
-                      <div className="flex items-center gap-1">
-                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">حالة الطلب:</span>
-                        <select
-                          value={sahlOrderStatus}
-                          onChange={(e) => setSahlOrderStatus(e.target.value)}
-                          className="h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px]"
-                        >
-                          <option value="جديد">جديد</option>
-                          <option value="قيد التجهيز">قيد التجهيز</option>
-                          <option value="جاهز للتسليم">جاهز للتسليم</option>
-                          <option value="تم التسليم">تم التسليم</option>
-                        </select>
-                      </div>
-                    )}
-                    {sahlUiPrefs.fields.shippingCompany && (
-                      <div className="flex items-center gap-1">
-                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">شركة الشحن:</span>
-                        <input
-                          value={sahlShippingCompany}
-                          onChange={(e) => setSahlShippingCompany(e.target.value)}
-                          placeholder="اسم شركة الشحن..."
-                          className="w-32 h-7 px-2 rounded bg-white dark:bg-slate-900 border border-emerald-500/40 font-bold text-[11px]"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* ===== BOTTOM DARK CLASSIC SAHL TOOLBAR ===== */}
-          <div className="no-print bg-[#1e293b] text-slate-100 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={submitting || cart.length === 0}
-                onClick={() => handleCheckout('completed', { autoPrint: localBehavior.posAutoPrint })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white"
-              >
-                <Save className="w-3.5 h-3.5" /> حفظ (F9)
-              </button>
-              <button
-                type="button"
-                onClick={resetInvoice}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600"
-              >
-                <Plus className="w-3.5 h-3.5" /> جديد (F10)
-              </button>
-              <button
-                type="button"
-                disabled={!viewedSale && sales.length === 0}
-                onClick={() => {
-                  if (viewedSale) setPrintedSale(viewedSale);
-                  else if (sales.length > 0) setPrintedSale(sales[0]);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white"
-                title="طباعة ومشاركة الفاتورة (صورة / نسخ صورة / PDF / إكسل / واتساب)"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <Printer className="w-3.5 h-3.5" />
-                <span>طباعة ومشاركة (F4)</span>
-              </button>
-              {browsableSales.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setViewedSaleIndex(viewedSaleIndex === null ? 0 : null)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> آخر فاتورة / تعديل
-                </button>
-              )}
-              {allowedTabs.includes('sales') && onOpenSalesTab && (
-                <button
-                  type="button"
-                  onClick={() => onOpenSalesTab('sales_return')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> مرتجع
-                </button>
-              )}
-            </div>
-
-            <div className="relative flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={cart.length === 0 && !viewedSale}
-                onClick={() => setInvoiceBarcodeOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-black transition"
-                title="طباعة ملصقات الباركود لأصناف الفاتورة الحالية"
-              >
-                <Barcode className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">طباعة الباركود</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTopMoreOpen((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded transition ${
-                  topMoreOpen ? 'bg-amber-400 text-slate-950' : 'bg-slate-700 hover:bg-slate-600 text-white'
-                }`}
-              >
-                <MoreHorizontal className="w-4 h-4" />
-                <span>المزيد من الخيارات</span>
-              </button>
-              {renderMoreOptionsPopover('left-0')}
-
-              <button
-                type="button"
-                onClick={() => setSahlSettingsOpen(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-400/90 hover:bg-amber-300 text-slate-950 font-black"
-                title="إعدادات شاشة البيع (سهل)"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">إعدادات</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // ===========================================================================
-  // RENDER VIEW B: ELOS MODERN POS (uiMode === 'elos')
-  // ===========================================================================
-  const renderElosModernView = () => (
-    <div className="space-y-3 pb-16 xl:pb-0">
+  const renderUnifiedPosView = () => (
+    <div className="space-y-3 pb-24 xl:pb-0">
       {renderSharedBanners()}
 
-      {/* ELOS Mobile 2-Tab Switcher (< xl) so Catalog & Cart never require long scrolling */}
-      <div className="xl:hidden grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 shadow-sm sticky top-[62px] z-20">
+      {/* Mobile 2-Tab Switcher (< xl) so Catalog & Cart never require long scrolling */}
+      <div className="xl:hidden grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 shadow-sm sticky top-14 z-20">
         <button
           type="button"
           onClick={() => setElosMobileTab('catalog')}
@@ -4135,13 +2424,24 @@ export function PosPage({
 
                 <button
                   type="button"
+                  disabled={cart.length === 0}
+                  onClick={() => setInvoiceBarcodeOpen(true)}
+                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-40"
+                  title="طباعة باركود أصناف الفاتورة"
+                  aria-label="طباعة باركود أصناف الفاتورة"
+                >
+                  <Barcode className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setTopMoreOpen((v) => !v)}
-                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
+                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
                   title="المزيد من الخيارات"
+                  aria-label="المزيد من الخيارات"
                 >
                   <MoreHorizontal className="w-4 h-4" />
                 </button>
-                {renderMoreOptionsPopover('left-0')}
+                {renderMoreOptionsPopover()}
               </div>
             </div>
 
@@ -4193,7 +2493,10 @@ export function PosPage({
               <button
                 type="button"
                 disabled={cart.length === 0 && !editingSale}
-                onClick={resetInvoice}
+                onClick={() => {
+                  if (cart.length > 0 && !window.confirm('هل تريد مسح جميع أصناف السلة الحالية؟')) return;
+                  resetInvoice();
+                }}
                 className="h-8 px-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-rose-400 hover:text-rose-500 disabled:opacity-40 flex items-center justify-center gap-1 transition"
               >
                 <Trash2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -4457,13 +2760,40 @@ export function PosPage({
                       </button>
                     </div>
                   </div>
-                  <input
-                    type="number"
-                    disabled={cart.length === 0}
-                    value={discountVal}
-                    onChange={(e) => setDiscountVal(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-45 disabled:cursor-not-allowed"
-                  />
+                  <div className="flex items-stretch gap-1">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="number"
+                        disabled={cart.length === 0}
+                        value={discountVal}
+                        onChange={(e) => setDiscountVal(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold tabular-nums disabled:opacity-45 disabled:cursor-not-allowed"
+                      />
+                      <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-400">
+                        {discountType === 'percent' ? '%' : 'ج.م'}
+                      </span>
+                    </div>
+                    <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden shrink-0 text-[10px] font-black">
+                      <button
+                        type="button"
+                        disabled={cart.length === 0}
+                        onClick={() => setDiscountType('fixed')}
+                        className={`px-2 transition ${discountType === 'fixed' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-500'}`}
+                        title="خصم بالمبلغ (ج.م)"
+                      >
+                        ج.م
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cart.length === 0}
+                        onClick={() => setDiscountType('percent')}
+                        className={`px-2 transition ${discountType === 'percent' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-500'}`}
+                        title="خصم بالنسبة المئوية (%)"
+                      >
+                        %
+                      </button>
+                    </div>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 mb-1">المدفوع الآن</label>
@@ -4568,11 +2898,28 @@ export function PosPage({
                         </select>
                       </div>
                     )}
+                    {canEditInvoiceDate && !editingSale && (
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] font-bold text-slate-500 whitespace-nowrap">تاريخ/وقت الفاتورة:</label>
+                        <input
+                          type="datetime-local"
+                          value={customDateTime}
+                          onChange={(e) => setCustomDateTime(e.target.value)}
+                          className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-sky-300 dark:border-sky-700 font-bold text-[11px]"
+                        />
+                      </div>
+                    )}
                     <input
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
-                      placeholder="ملاحظة الفاتورة..."
+                      placeholder="ملاحظة الفاتورة (تظهر بالطباعة)..."
                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    />
+                    <input
+                      value={internalNote}
+                      onChange={(e) => setInternalNote(e.target.value)}
+                      placeholder="ملاحظة داخلية سرية (لا تُطبع)..."
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60"
                     />
                     {(!editingSale || editingSale.status !== 'completed') && (
                       <button
@@ -4636,7 +2983,7 @@ export function PosPage({
                     </button>
                     <button
                       type="button"
-                      onClick={resetInvoice}
+                      onClick={() => confirmResetInvoice('هل تريد مسح السلة الحالية؟')}
                       className="py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 font-extrabold text-xs"
                     >
                       إلغاء
@@ -4723,7 +3070,7 @@ export function PosPage({
 
       {/* ELOS Floating Mobile Checkout Bar when browsing Catalog with items in cart */}
       {elosMobileTab === 'catalog' && cart.length > 0 && (
-        <div className="no-print xl:hidden fixed bottom-[64px] inset-x-3 z-30">
+        <div className="no-print xl:hidden fixed bottom-[70px] inset-x-3 z-30">
           <button
             type="button"
             onClick={() => setElosMobileTab('cart')}
@@ -4770,7 +3117,7 @@ export function PosPage({
 
   return (
     <>
-      {isClassic ? renderSahlClassicView() : renderElosModernView()}
+      {renderUnifiedPosView()}
 
       {/* ================= DYNAMIC CUSTOM FIELDS PANEL (BOTTOM OF POS) ================= */}
       {hasAnyPosCustomUi && (
@@ -5277,7 +3624,7 @@ export function PosPage({
           setPosPickerOpen(false);
           stageOrAddProduct(p);
         }}
-        title="البحث عن الأصناف بالأعمدة والفلترة — نقطة البيع (POS)"
+        title="البحث عن الأصناف بالأعمدة والفلترة — بيع"
         multiAdd={false}
         onlyInStock={hideOutOfStock}
         allowServices={true}

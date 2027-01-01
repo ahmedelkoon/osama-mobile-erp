@@ -166,6 +166,7 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (saving) return;
     setErrorMsg('');
     if (amount <= 0) {
       amountInputRef.current?.focus();

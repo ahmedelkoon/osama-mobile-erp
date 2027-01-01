@@ -129,6 +129,7 @@ export interface SmartDataTableProps<T> {
   headerExtra?: React.ReactNode;
   renderFooterSummary?: (filteredRows: T[]) => React.ReactNode;
   onRowClick?: (row: T) => void;
+  onVisibleColumnsChange?: (visibleKeys: string[]) => void;
 }
 
 export function SmartDataTable<T>({
@@ -151,6 +152,7 @@ export function SmartDataTable<T>({
   headerExtra,
   renderFooterSummary,
   onRowClick,
+  onVisibleColumnsChange,
 }: SmartDataTableProps<T>) {
   const { workspaceOwnerId, user, isOwner, currentAppUser, userTablePrefs, saveUserTablePrefs } =
     useStore();
@@ -202,16 +204,14 @@ export function SmartDataTable<T>({
   }, [columns]);
 
   const updatePrefs = (updater: (prev: TablePrefs) => TablePrefs) => {
-    setPrefs((prev) => {
-      const next = updater(prev);
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        // ignore storage quota
-      }
-      saveUserTablePrefs(tableId, next);
-      return next;
-    });
+    const next = updater(prefs);
+    setPrefs(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage quota
+    }
+    saveUserTablePrefs(tableId, next);
   };
 
   const resetPrefs = () => {
@@ -241,6 +241,16 @@ export function SmartDataTable<T>({
     () => orderedAllColumns.filter((c) => prefs.visible[c.key] !== false),
     [orderedAllColumns, prefs.visible]
   );
+
+  const activeColKeysSig = useMemo(
+    () => activeColumns.map((c) => c.key).join('|'),
+    [activeColumns]
+  );
+  useEffect(() => {
+    if (!onVisibleColumnsChange) return;
+    onVisibleColumnsChange(activeColumns.map((c) => c.key));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeColKeysSig, onVisibleColumnsChange]);
 
   const totalTableWidth = useMemo(() => {
     const sum = activeColumns.reduce((acc, col) => acc + (prefs.widths[col.key] || col.defaultWidth || 135), 0);

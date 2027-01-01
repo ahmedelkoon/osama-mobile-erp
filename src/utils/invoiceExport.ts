@@ -143,12 +143,14 @@ export function saleToInvoiceDoc(
     partyName: sale.customerName || 'عميل نقدي',
     partyPhone: cust?.phone,
     partyBalance: cust?.balance,
-    sellerName,
+    sellerName: sale.createdByName || sellerName,
     paymentMethod: sale.paymentMethod,
     walletName: sale.walletName,
     statusLabel:
       sale.status === 'completed'
         ? 'مكتملة'
+        : sale.status === 'partial_returned'
+        ? 'مرتجع جزئي'
         : sale.status === 'returned'
         ? 'مرتجع'
         : sale.status === 'quote'
@@ -165,8 +167,8 @@ export function saleToInvoiceDoc(
     tradeInDevice: sale.tradeInDevice,
     tradeInCredit: sale.tradeInCredit,
     total: sale.total,
-    paidAmount: sale.status === 'completed' ? sale.paidAmount : undefined,
-    remainingAmount: sale.status === 'completed' ? remaining : undefined,
+    paidAmount: sale.status === 'completed' || sale.status === 'partial_returned' ? sale.paidAmount : undefined,
+    remainingAmount: sale.status === 'completed' || sale.status === 'partial_returned' ? remaining : undefined,
     note: sale.note,
     customFields: sale.customFields,
   };
@@ -272,14 +274,19 @@ export function transactionToInvoiceDoc(
     partyName: tx.partyName || (partyLabel === 'المورد' ? 'مورد نقدي' : 'عميل نقدي'),
     partyPhone: matchedParty?.phone,
     partyBalance: matchedParty?.balance,
-    sellerName,
+    sellerName: tx.createdByName || sellerName,
     paymentMethod: tx.category || (tx.direction === 'in' ? 'وارد' : 'منصرف'),
     walletName: tx.walletName,
     statusLabel: tx.category,
     referenceNo: tx.originalRefNo,
     items: structuredItems,
     itemsSummaryFallback: structuredItems.length === 0 ? tx.note || tx.category : undefined,
-    subtotal: itemsSum > 0 ? itemsSum : netTotal,
+    subtotal:
+      tx.type === 'purchase' && ((tx.discountAmount || 0) > 0 || (tx.extraChargesTotal || 0) > 0)
+        ? Math.round((netTotal + (tx.discountAmount || 0) - (tx.extraChargesTotal || 0)) * 100) / 100
+        : itemsSum > 0
+        ? itemsSum
+        : netTotal,
     discount: tx.discountAmount || 0,
     additionLabel: tx.extraChargesTotal && tx.extraChargesTotal > 0 ? 'مصاريف إضافية' : undefined,
     additionAmount: tx.extraChargesTotal || 0,
@@ -292,7 +299,8 @@ export function transactionToInvoiceDoc(
 
 export function repairToInvoiceDoc(repair: RepairTicket, sellerName?: string): UnifiedInvoiceDoc {
   const totalCost = repair.finalCost > 0 ? repair.finalCost : repair.estimatedCost;
-  const remaining = Math.max(0, totalCost - repair.deposit);
+  const paidAmt = Number(repair.paidAmount ?? repair.deposit ?? 0);
+  const remaining = Math.max(0, totalCost - paidAmt);
   const statusMap: Record<RepairTicket['status'], string> = {
     received: 'مستلم',
     diagnosing: 'قيد الفحص',
@@ -325,7 +333,7 @@ export function repairToInvoiceDoc(repair: RepairTicket, sellerName?: string): U
     ],
     subtotal: totalCost,
     total: totalCost,
-    paidAmount: repair.deposit,
+    paidAmount: paidAmt,
     remainingAmount: remaining,
     note: repair.notes,
   };

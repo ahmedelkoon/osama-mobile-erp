@@ -28,7 +28,7 @@ import type { AppUser, AppUserRole, Customer, NavSection, StaffMember } from '..
 
 const TAB_LABELS: { id: NavSection; label: string }[] = [
   { id: 'dashboard', label: 'الرئيسية' },
-  { id: 'pos', label: 'نقطة البيع' },
+  { id: 'pos', label: 'بيع' },
   { id: 'repairs', label: 'الصيانة' },
   { id: 'installments', label: 'الأقساط' },
   { id: 'inventory', label: 'المخازن' },
@@ -1120,25 +1120,57 @@ export function CustomersAndStaffPage({
                   }
 
                   const entries = [
-                    ...custSales.map((s) => ({
-                      id: `s-${s.id}`,
-                      date: s.createdAt,
-                      label: `فاتورة ${s.invoiceNo} (${s.status === 'returned' ? 'مرتجع' : s.status === 'quote' ? 'عرض أسعار' : 'بيع'})`,
-                      detail: s.itemsSummary,
-                      debit: s.status === 'completed' ? s.total : 0,
-                      credit: s.status === 'completed' ? s.paidAmount : 0,
-                    })),
-                    ...custTx
-                      .filter((t) => t.type === 'debt_payment' || t.type === 'purchase')
-                      .map((t) => ({
-                        id: `t-${t.id}`,
-                        date: t.createdAt,
-                        label: `${t.type === 'purchase' ? 'توريد/شراء' : 'سند دفع/تحصيل'} ${t.refNo}`,
-                        detail: `${t.walletName} — ${t.note}`,
-                        debit: 0,
-                        credit: t.amount,
+                    ...custSales
+                      .filter((s) => s.status === 'completed' || s.status === 'partial_returned' || s.status === 'returned')
+                      .map((s) => ({
+                        id: `s-${s.id}`,
+                        date: s.createdAt,
+                        label: `فاتورة ${s.invoiceNo} (${s.status === 'returned' ? 'مرتجع' : s.status === 'partial_returned' ? 'مرتجع جزئي' : 'بيع'})`,
+                        detail: s.itemsSummary,
+                        debit: s.status === 'returned' ? 0 : s.total,
+                        credit: s.status === 'returned' ? 0 : s.paidAmount,
                       })),
+                    ...custTx
+                      .filter((t) => !t.voided && !t.reversesRefNo && !(t.refNo || '').startsWith('VOID-'))
+                      .filter((t) => ['debt_payment', 'purchase', 'installment', 'repair'].includes(t.type) || (t.type === 'sale' && t.direction === 'out'))
+                      .map((t) => {
+                        const isPurchase = t.type === 'purchase' && t.direction === 'out';
+                        const isPurchaseRet = t.type === 'purchase' && t.direction === 'in';
+                        const isSaleRet = t.type === 'sale' && t.direction === 'out';
+                        const invTotal = Number(t.invoiceTotal ?? t.amount) || 0;
+                        let debit = 0;
+                        let credit = 0;
+                        if (isPurchase) {
+                          debit = t.amount;
+                          credit = invTotal;
+                        } else if (isPurchaseRet) {
+                          debit = invTotal;
+                        } else if (isSaleRet) {
+                          credit = t.amount;
+                        } else if (t.direction === 'out') {
+                          debit = t.amount;
+                        } else {
+                          credit = t.amount;
+                        }
+                        return {
+                          id: `t-${t.id}`,
+                          date: t.createdAt,
+                          label: isPurchase
+                            ? `توريد/شراء ${t.refNo}`
+                            : isPurchaseRet
+                            ? `مرتجع شراء ${t.refNo}`
+                            : isSaleRet
+                            ? `مرتجع بيع ${t.refNo}`
+                            : `${t.category || (t.direction === 'out' ? 'سند صرف' : 'سند قبض')} ${t.refNo}`,
+                          detail: `${t.walletName} — ${t.note}`,
+                          debit,
+                          credit,
+                        };
+                      }),
                   ].sort((a, b) => b.date.localeCompare(a.date));
+
+                  const totalDebit = entries.reduce((s, r) => s + r.debit, 0);
+                  const totalCredit = entries.reduce((s, r) => s + r.credit, 0);
 
                   return entries.length === 0 ? (
                     <div className="text-center py-8 text-slate-400">لا توجد حركات مسجلة لهذا الحساب بعد.</div>
@@ -1165,6 +1197,13 @@ export function CustomersAndStaffPage({
                           </tr>
                         ))}
                       </tbody>
+                      <tfoot className="bg-slate-100 dark:bg-slate-800 font-black">
+                        <tr>
+                          <td colSpan={2} className="p-2.5">الإجمالي (الصافي: {formatEGP(totalDebit - totalCredit)})</td>
+                          <td className="p-2.5 text-rose-600">{formatEGP(totalDebit)}</td>
+                          <td className="p-2.5 text-emerald-600">{formatEGP(totalCredit)}</td>
+                        </tr>
+                      </tfoot>
                     </table>
                   );
                 })()}

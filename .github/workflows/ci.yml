@@ -2,21 +2,65 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - "**"
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - fix/deep-audit-all-batches
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - run: npm ci
-      - run: npm test
-      - run: npx tsc --noEmit
-      - run: npm run build
-      - run: node --check server.js
+
+      - name: Lint Firestore rules
+        run: npm run lint:rules
+
+      - name: Core accounting tests
+        run: npm test
+
+      - name: Firestore emulator rules tests
+        run: npm run test:rules
+
+      - name: Financial isolation and migration tests
+        run: npm run test:isolation
+
+      - name: Audit tests
+        run: npm run test:audit
+
+      - name: Financial privacy client tests
+        run: npm run test:privacy
+
+      - name: WhatsApp agent tests
+        run: npm run test:whatsapp
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Production build
+        run: npm run build
+
+      - name: Server syntax check
+        run: node --check server.js

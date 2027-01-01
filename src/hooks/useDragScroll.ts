@@ -14,12 +14,14 @@ export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
   const stateRef = useRef<{
     active: boolean;
     dragging: boolean;
+    didDrag: boolean;
     startX: number;
     startScrollLeft: number;
     pointerId: number | null;
   }>({
     active: false,
     dragging: false,
+    didDrag: false,
     startX: 0,
     startScrollLeft: 0,
     pointerId: null,
@@ -37,10 +39,17 @@ export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
         // ignore
       }
     }
+    const wasDragging = st.dragging;
     st.active = false;
     st.dragging = false;
+    st.didDrag = wasDragging;
     st.pointerId = null;
     setIsDragging(false);
+    if (wasDragging) {
+      window.setTimeout(() => {
+        stateRef.current.didDrag = false;
+      }, 60);
+    }
   }, []);
 
   const onPointerDown = useCallback((e: React.PointerEvent<T>) => {
@@ -50,7 +59,7 @@ export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
     if (!target) return;
     if (
       target.closest(
-        'button, a, input, select, textarea, label, [role="button"], [data-no-drag], [draggable="true"]'
+        'button, a, input, select, textarea, label, [contenteditable="true"], [role="button"], [data-no-drag], [draggable="true"]'
       )
     ) {
       return;
@@ -61,6 +70,7 @@ export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
     stateRef.current = {
       active: true,
       dragging: false,
+      didDrag: false,
       startX: e.clientX,
       startScrollLeft: el.scrollLeft,
       pointerId: e.pointerId,
@@ -90,6 +100,14 @@ export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
     e.preventDefault();
   }, []);
 
+  const onClickCapture = useCallback((e: React.MouseEvent<T>) => {
+    if (stateRef.current.didDrag) {
+      e.preventDefault();
+      e.stopPropagation();
+      stateRef.current.didDrag = false;
+    }
+  }, []);
+
   useEffect(() => {
     const handleUp = () => {
       if (stateRef.current.active) endDrag();
@@ -110,7 +128,7 @@ export function useDragScroll<T extends HTMLElement = HTMLDivElement>() {
       onPointerMove,
       onPointerUp: endDrag,
       onPointerCancel: endDrag,
-      onPointerLeave: endDrag,
+      onClickCapture,
     },
     dragScrollClassName: isDragging ? 'cursor-grabbing select-none' : 'cursor-grab',
   };

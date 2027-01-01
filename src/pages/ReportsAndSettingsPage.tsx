@@ -56,7 +56,6 @@ import type {
   CustomFieldsConfig,
   ManagedListItem,
   ShopSettings,
-  UiMode,
 } from '../types';
 
 const WHATSAPP_VARS = [
@@ -128,12 +127,8 @@ function hydrateCustomFields(s: ShopSettings): CustomFieldsConfig {
 
 export function ReportsAndSettingsPage({
   mode,
-  uiMode = 'elos',
-  onChangeUiMode,
 }: {
   mode: 'reports' | 'settings';
-  uiMode?: UiMode;
-  onChangeUiMode?: (m: UiMode) => void;
 }) {
   const {
     user,
@@ -319,59 +314,67 @@ export function ReportsAndSettingsPage({
   // Daily Movement Z-Report (matches Sahl's Daily Movement Report with inner sub-tabs)
   const dailySummary = useMemo(() => {
     const isSameDay = (iso: string) => Boolean(iso) && toLocalDateKey(iso) === reportDate;
+    const isActiveTx = (t: (typeof transactions)[number]) =>
+      !t.voided && !t.reversesRefNo && !(t.refNo || '').startsWith('VOID-');
     const daySales = sales.filter(
       (s) => (s.status === 'completed' || s.status === 'partial_returned') && isSameDay(s.createdAt)
     );
-    const dayReturns = sales.filter((s) => s.status === 'returned' && isSameDay(s.createdAt));
-    const dayTx = transactions.filter((t) => isSameDay(t.createdAt));
+    const dayTxAll = transactions.filter((t) => isSameDay(t.createdAt));
+    const dayTx = dayTxAll.filter(isActiveTx);
+    const dayReturnTx = dayTx.filter((t) => t.type === 'sale' && t.direction === 'out');
+    const dayReturns = dayReturnTx.length > 0
+      ? sales.filter((s) => (s.status === 'returned' || s.status === 'partial_returned') && isSameDay(s.createdAt))
+      : sales.filter((s) => s.status === 'returned' && isSameDay(s.createdAt));
 
     const cashSales = daySales.reduce((s, x) => s + x.paidAmount, 0);
     const creditSales = daySales.reduce((s, x) => s + Math.max(0, x.total - x.paidAmount), 0);
     const totalSalesDay = daySales.reduce((s, x) => s + x.total, 0);
 
-    const returnsTotal = dayReturns.reduce((s, x) => s + x.total, 0);
+    const returnsTotal = dayReturnTx.reduce((s, t) => s + Number(t.invoiceTotal ?? t.amount), 0);
     const purchasesDay = dayTx.filter((t) => t.type === 'purchase' && t.direction === 'out');
-    const purchasesTotal = purchasesDay.reduce((s, t) => s + t.amount, 0);
+    const purchasesTotal = purchasesDay.reduce((s, t) => s + Number(t.invoiceTotal ?? t.amount), 0);
+    const purchaseCashOut = purchasesDay.reduce((s, t) => s + t.amount, 0);
     const purchaseReturnsDay = dayTx.filter((t) => t.type === 'purchase' && t.direction === 'in');
-    const purchaseReturnsTotal = purchaseReturnsDay.reduce((s, t) => s + t.amount, 0);
+    const purchaseReturnsTotal = purchaseReturnsDay.reduce((s, t) => s + Number(t.invoiceTotal ?? t.amount), 0);
 
     const receiptsDay = dayTx.filter((t) => t.direction === 'in' && t.type !== 'sale' && t.type !== 'purchase');
-    const receiptsTotal = receiptsDay.reduce((s, t) => s + t.amount + t.fee, 0);
+    const receiptsTotal = receiptsDay.reduce((s, t) => s + t.amount + (t.fee || 0), 0);
 
     const disbursementsDay = dayTx.filter((t) => t.direction === 'out' && t.type !== 'purchase');
-    const disbursementsTotal = disbursementsDay.reduce((s, t) => s + t.amount, 0);
+    const disbursementsTotal = disbursementsDay.reduce((s, t) => s + t.amount + (t.fee || 0), 0);
 
-    const netCashDay = cashSales + purchaseReturnsTotal + receiptsTotal - purchasesTotal - disbursementsTotal;
+    const netCashDay = cashSales + purchaseReturnsTotal + receiptsTotal - purchaseCashOut - disbursementsTotal;
 
     // Sahl Treasury Reconciliation Table: Opening + Today In - Today Out = Closing per enabled wallet
+    // Uses ALL transactions (including paired voided + reversal) so voided entries cancel cleanly.
     const walletNames = Array.from(
       new Set([
         ...allActiveWallets,
-        ...dayTx.map((t) => t.walletName).filter(Boolean),
+        ...dayTxAll.map((t) => t.walletName).filter(Boolean),
       ])
     );
     const walletReconciliation = walletNames.map((name) => {
       const priorTx = transactions.filter(
         (t) => t.walletName === name && t.createdAt && toLocalDateKey(t.createdAt) < reportDate
       );
-      const todayTxW = dayTx.filter((t) => t.walletName === name);
+      const todayTxW = dayTxAll.filter((t) => t.walletName === name);
       const opening =
-        priorTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + t.fee, 0) -
-        priorTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
+        priorTx.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount + (t.fee || 0), 0) -
+        priorTx.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount + (t.fee || 0), 0);
       const todayIn = todayTxW
         .filter((t) => t.direction === 'in')
-        .reduce((s, t) => s + t.amount + t.fee, 0);
+        .reduce((s, t) => s + t.amount + (t.fee || 0), 0);
       const todayOut = todayTxW
         .filter((t) => t.direction === 'out')
-        .reduce((s, t) => s + t.amount, 0);
-      const todayNet = todayIn - todayOut;
+        .reduce((s, t) => s + t.amount + (t.fee || 0), 0);
+      const todayNet = Math.round((todayIn - todayOut) * 100) / 100;
       return {
         name,
-        opening,
-        todayIn,
-        todayOut,
+        opening: Math.round(opening * 100) / 100,
+        todayIn: Math.round(todayIn * 100) / 100,
+        todayOut: Math.round(todayOut * 100) / 100,
         todayNet,
-        closing: opening + todayNet,
+        closing: Math.round((opening + todayNet) * 100) / 100,
       };
     });
 
@@ -386,7 +389,7 @@ export function ReportsAndSettingsPage({
       cashSales,
       creditSales,
       totalSalesDay,
-      returnsCount: dayReturns.length,
+      returnsCount: dayReturnTx.length || dayReturns.length,
       returnsTotal,
       purchasesCount: purchasesDay.length,
       purchasesTotal,
@@ -402,30 +405,42 @@ export function ReportsAndSettingsPage({
   }, [sales, transactions, reportDate, allActiveWallets]);
 
   if (mode === 'reports') {
-    const completedSales = sales.filter((s) => s.status === 'completed');
+    const activeTxList = transactions.filter(
+      (t) => !t.voided && !t.reversesRefNo && !(t.refNo || '').startsWith('VOID-')
+    );
+    const completedSales = sales.filter((s) => s.status === 'completed' || s.status === 'partial_returned');
     const salesRev = completedSales.reduce((s, x) => s + x.total, 0);
     const salesCost = completedSales.reduce((s, x) => s + x.costTotal, 0);
+    const salesProfitTotal = completedSales.reduce((s, x) => s + (x.profit ?? (x.subtotal - x.discount + (x.deliveryFee || 0) + (x.extraChargesTotal || 0) - x.costTotal)), 0);
     const salesVatTotal = completedSales.reduce((s, x) => s + (x.taxAmount || 0), 0);
-    const repairRev = repairs.reduce((s, r) => s + (r.finalCost || r.estimatedCost), 0);
-    const repairParts = repairs.reduce((s, r) => s + r.partsCost, 0);
-    const walletFees = transactions.reduce((s, t) => s + t.fee, 0);
-    const expenses = transactions
-      .filter((t) => t.type === 'expense' || t.type === 'salary')
+    const deliveredRepairs = repairs.filter((r) => r.status === 'delivered');
+    const repairRev = deliveredRepairs.reduce((s, r) => s + (r.finalCost || r.estimatedCost), 0);
+    const repairParts = deliveredRepairs.reduce((s, r) => s + r.partsCost, 0);
+    const walletFees = activeTxList
+      .filter((t) => t.direction === 'in')
+      .reduce((s, t) => s + (t.fee || 0), 0);
+    const transferFeesOut = activeTxList
+      .filter((t) => t.direction === 'out')
+      .reduce((s, t) => s + (t.fee || 0), 0);
+    const expenses = activeTxList
+      .filter((t) => (t.type === 'expense' || t.type === 'salary') && t.direction === 'out')
       .reduce((s, t) => s + t.amount, 0);
-    const netProfit = salesRev - salesCost + (repairRev - repairParts) + walletFees - expenses;
+    const netProfit = Math.round((salesProfitTotal + (repairRev - repairParts) + walletFees - transferFeesOut - expenses) * 100) / 100;
 
-    const allPurchases = transactions.filter((t) => t.type === 'purchase' && t.direction === 'out');
-    const purchasesTotalAll = allPurchases.reduce((s, t) => s + t.amount, 0);
+    const allPurchases = activeTxList.filter((t) => t.type === 'purchase' && t.direction === 'out');
+    const purchasesTotalAll = allPurchases.reduce((s, t) => s + Number(t.invoiceTotal ?? t.amount), 0);
 
     const totalIn = transactions
       .filter((t) => t.direction === 'in')
-      .reduce((s, t) => s + t.amount + t.fee, 0);
+      .reduce((s, t) => s + t.amount + (t.fee || 0), 0);
     const totalOut = transactions
       .filter((t) => t.direction === 'out')
-      .reduce((s, t) => s + t.amount, 0);
-    const reconciledBalance = totalIn - totalOut;
+      .reduce((s, t) => s + t.amount + (t.fee || 0), 0);
+    const reconciledBalance = Math.round((totalIn - totalOut) * 100) / 100;
 
-    const stockValue = products.reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
+    const stockValue = products
+      .filter((p) => !p.isService && !p.inactive)
+      .reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
     const receivables = customers
       .filter((c) => c.kind === 'customer' && c.balance > 0)
       .reduce((s, c) => s + c.balance, 0);
@@ -930,7 +945,7 @@ export function ReportsAndSettingsPage({
       a.href = url;
       a.download = fileName;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       pushToast(`تم تحميل النسخة الاحتياطية (${fileName} • ${sizeKb} KB) بنجاح`, 'success');
     } finally {
       setTimeout(() => setDownloadingBackup(false), 600);
@@ -1027,7 +1042,7 @@ export function ReportsAndSettingsPage({
       className="space-y-4 text-xs"
     >
       {/* Clean 7-Tab Settings Navigation + Sticky Save Bar */}
-      <div className="sticky top-0 z-20 space-y-2 bg-slate-100/90 dark:bg-[#020617]/90 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
+      <div className="sticky top-[56px] lg:top-[60px] z-20 space-y-2 bg-slate-100/95 dark:bg-[#020617]/95 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex flex-wrap gap-1.5">
             {(
@@ -1069,6 +1084,9 @@ export function ReportsAndSettingsPage({
               <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.preventDefault();
+                }}
                 value={settingsSearch}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -2188,7 +2206,7 @@ export function ReportsAndSettingsPage({
                 <Tag className="w-4 h-4" /> قوائم أسعار البيع وتذكّر أسعار العملاء
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                تظهر هذه التسميات مباشرةً في بطاقة الصنف، جدول المخزن، وشاشة نقطة البيع (POS).
+                تظهر هذه التسميات مباشرةً في بطاقة الصنف، جدول المخزن، وشاشة البيع.
               </p>
             </div>
 
@@ -2331,7 +2349,7 @@ export function ReportsAndSettingsPage({
           {/* سلوك نقطة البيع (POS) */}
           <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
             <h3 className="font-black text-sm text-emerald-600 dark:text-emerald-400 pb-2 border-b border-slate-200 dark:border-slate-800">
-              سلوك شاشة نقطة البيع (POS)
+              سلوك شاشة البيع
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
@@ -2662,75 +2680,17 @@ export function ReportsAndSettingsPage({
           <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2">
-                <LayoutTemplate className="w-4 h-4 text-cyan-500" />
-                <h3 className="font-extrabold text-sm">نمط واجهة السيستم وحجم الخط</h3>
+                <LayoutTemplate className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h3 className="font-extrabold text-sm">واجهة السيستم الموحدة وحجم الخط</h3>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
-                نمط الواجهة يُحفظ على الجهاز الحالي • حجم الخط يُحفظ في السحابة
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold">
+                واجهة واحدة موحدة لكل الشاشات • حجم الخط يُحفظ في السحابة
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeUiMode?.('classic');
-                  pushToast('تم تفعيل واجهة «سهل الكلاسيك» — يمكنك التبديل في أي وقت من الشريط العلوي', 'success');
-                }}
-                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-2 ${
-                  uiMode === 'classic'
-                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/25 shadow-md ring-2 ring-emerald-500/20'
-                    : 'border-slate-200 dark:border-slate-700 hover:border-emerald-400 bg-slate-50/60 dark:bg-slate-900/40'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full bg-emerald-600 ring-2 ring-amber-400" />
-                    <span className="font-black text-sm">واجهة سهل الكلاسيك (Sahl Classic)</span>
-                  </div>
-                  {uiMode === 'classic' ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> مفعّلة الآن
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-bold text-slate-400">اضغط للتفعيل</span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  شريط قوائم علوي كلاسيكي، إدخال مرقّم سريع، جدول فاتورة عريض بحدود واضحة، أزرار F4–F12، وخصم الفكة مثل برنامج «سهل».
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeUiMode?.('elos');
-                  pushToast('تم تفعيل واجهة «ELOS الحديثة» — يمكنك التبديل في أي وقت من الشريط العلوي', 'success');
-                }}
-                className={`text-right p-4 rounded-2xl border-2 transition-all space-y-2 ${
-                  uiMode === 'elos'
-                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/25 shadow-md ring-2 ring-blue-500/20'
-                    : 'border-slate-200 dark:border-slate-700 hover:border-blue-400 bg-slate-50/60 dark:bg-slate-900/40'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full bg-blue-600 ring-2 ring-sky-300" />
-                    <span className="font-black text-sm">واجهة ELOS الحديثة (ELOS Modern)</span>
-                  </div>
-                  {uiMode === 'elos' ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> مفعّلة الآن
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-bold text-slate-400">اضغط للتفعيل</span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  تصميم عصري بألوان هادئة، شريط أيقونات سفلي كامل (Dock)، سلة مبيعات واسعة ومريحة، وبطاقات متابعة فورية.
-                </p>
-              </button>
-            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              تم دمج الواجهتين في واجهة واحدة موحدة تجمع سرعة الكاشير واختصارات لوحة المفاتيح مع تصميم عصري هادئ ومتجاوب مع الموبايل والتابلت وسطح المكتب.
+            </p>
 
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
               <label className="block font-bold mb-2">حجم خط البرنامج بالكامل ({form.fontScale || 100}%)</label>
@@ -3049,13 +3009,13 @@ export function ReportsAndSettingsPage({
             />
             <button
               type="button"
-              disabled={restoringBackup || (!isOwner && !currentAppUser?.canRestoreBackup)}
+              disabled={restoringBackup || !isOwner}
               onClick={() => backupFileRef.current?.click()}
               className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
             >
               <Upload className="w-4 h-4" />{' '}
-              {!isOwner && !currentAppUser?.canRestoreBackup
-                ? 'غير مسموح بصلاحية استرجاع نسخة احتياطية'
+              {!isOwner
+                ? 'استرجاع النسخة الاحتياطية مقتصر على المالك فقط'
                 : 'اختيار ملف النسخة للمعاينة'}
             </button>
 

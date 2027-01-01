@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Calculator, CalendarClock, CheckCircle2, Printer, Share2, Wallet } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { addMonthsClamped, formatEGP } from '../utils/format';
+import { addMonthsClamped, computeInstallmentFinancedTotal, formatEGP, toCairoDateKey } from '../utils/format';
 import { ProductPickerField } from '../components/ProductPickerModal';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import type { InstallmentContract } from '../types';
@@ -31,6 +31,7 @@ export function InstallmentsPage() {
 
   const [onlyDueFilter, setOnlyDueFilter] = useState(false);
   const [printContract, setPrintContract] = useState<InstallmentContract | null>(null);
+  const [collectingId, setCollectingId] = useState<string | null>(null);
 
   const [productId, setProductId] = useState('');
   const [deviceName, setDeviceName] = useState('');
@@ -411,29 +412,52 @@ export function InstallmentsPage() {
       <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-extrabold text-sm">العقود النشطة وسجل التحصيل ({installments.length})</h3>
-          {canViewDueAndOverdue && (
-            <button
-              type="button"
-              onClick={() => setOnlyDueFilter((v) => !v)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                onlyDueFilter
-                  ? 'bg-amber-600 text-white border-amber-500'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {onlyDueFilter ? '✓ عرض الأقساط المستحقة والمتأخرة فقط' : 'الأقساط المستحقة والمتأخرة'}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+              <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>خزينة التحصيل:</span>
+              <select
+                value={walletName}
+                onChange={(e) => setWalletName(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700/70 text-xs font-extrabold"
+              >
+                {activeWallets.map((w) => (
+                  <option key={w} value={w}>{w}</option>
+                ))}
+              </select>
+            </label>
+            {canViewDueAndOverdue && (
+              <button
+                type="button"
+                onClick={() => setOnlyDueFilter((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                  onlyDueFilter
+                    ? 'bg-amber-600 text-white border-amber-500'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {onlyDueFilter ? '✓ عرض الأقساط المستحقة والمتأخرة فقط' : 'الأقساط المستحقة والمتأخرة'}
+              </button>
+            )}
+          </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {installments
             .filter((c) => {
               if (!onlyDueFilter) return true;
-              const todayIso = new Date().toISOString().slice(0, 10);
+              const todayIso = toCairoDateKey();
               return c.status !== 'completed' && (c.status === 'overdue' || (c.nextDueDate && c.nextDueDate <= todayIso));
             })
             .map((c) => {
             const pct = Math.round((c.paidMonths / Math.max(1, c.months)) * 100);
+            const todayIso = toCairoDateKey();
+            const isOverdue = c.status !== 'completed' && (c.status === 'overdue' || (c.nextDueDate && c.nextDueDate < todayIso));
+            const financedTotal = computeInstallmentFinancedTotal(c.totalPayable, c.downPayment, c.adminFee);
+            const remainingBalance = c.status === 'completed'
+              ? 0
+              : Math.max(0, Math.round(financedTotal - Math.max(0, c.paidMonths) * Math.max(0, Number(c.monthlyAmount) || 0)));
+            const isFinal = c.paidMonths + 1 >= c.months;
+            const nextCollectAmt = isFinal ? remainingBalance : Math.min(Number(c.monthlyAmount) || 0, remainingBalance || (Number(c.monthlyAmount) || 0));
             return (
               <div
                 key={c.id}
@@ -451,10 +475,16 @@ export function InstallmentsPage() {
                     className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
                       c.status === 'completed'
                         ? 'bg-emerald-500/15 text-emerald-500'
+                        : isOverdue
+                        ? 'bg-rose-500/15 text-rose-500'
                         : 'bg-cyan-500/15 text-cyan-500'
                     }`}
                   >
-                    {c.status === 'completed' ? 'مكتمل السداد' : `القسط القادم: ${c.nextDueDate}`}
+                    {c.status === 'completed'
+                      ? 'مكتمل السداد'
+                      : isOverdue
+                      ? `متأخر — استحقاق: ${c.nextDueDate}`
+                      : `القسط القادم: ${c.nextDueDate}`}
                   </span>
                 </div>
 
@@ -463,7 +493,9 @@ export function InstallmentsPage() {
                     <span>
                       تم سداد {c.paidMonths} من {c.months} قسط ({pct}%)
                     </span>
-                    <span className="text-emerald-500">القسط: {formatEGP(c.monthlyAmount)}</span>
+                    <span className="text-emerald-500">
+                      القسط: {formatEGP(c.monthlyAmount)} · المتبقي: {formatEGP(remainingBalance)}
+                    </span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                     <div className="h-full bg-gradient-to-l from-cyan-500 to-emerald-500" style={{ width: `${pct}%` }} />
@@ -473,16 +505,30 @@ export function InstallmentsPage() {
                 <div className="flex items-center gap-2">
                   {c.status !== 'completed' ? (
                     <button
-                      onClick={() => {
+                      disabled={collectingId === c.id}
+                      onClick={async () => {
+                        if (collectingId) return;
                         if (!canCollectInstallment) {
                           pushToast('صلاحية حسابك لا تسمح بسداد أو تحصيل الأقساط', 'error');
                           return;
                         }
-                        void payInstallmentMonth(c, walletName);
+                        const ok = window.confirm(
+                          `تأكيد تحصيل القسط رقم ${c.paidMonths + 1} للعميل "${c.customerName}" بقيمة ${formatEGP(nextCollectAmt)} في خزينة "${walletName}"؟`
+                        );
+                        if (!ok) return;
+                        setCollectingId(c.id);
+                        try {
+                          await payInstallmentMonth(c, walletName);
+                        } finally {
+                          setCollectingId(null);
+                        }
                       }}
-                      className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                      className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                     >
-                      <Wallet className="w-4 h-4" /> تحصيل القسط رقم {c.paidMonths + 1} ({formatEGP(c.monthlyAmount)})
+                      <Wallet className="w-4 h-4" />
+                      {collectingId === c.id
+                        ? 'جاري التحصيل...'
+                        : `تحصيل القسط رقم ${c.paidMonths + 1} (${formatEGP(nextCollectAmt)})`}
                     </button>
                   ) : (
                     <div className="flex-1 text-center text-xs font-bold text-emerald-500 flex items-center justify-center gap-1">

@@ -24,3 +24,10 @@ coverage/
 upload/
 firestore.rules
 eslint.config.js
+.data/
+tests/
+docs/
+firestore-debug.log
+*.log
+bun.lock
+scripts/audit-over-returns.mjs

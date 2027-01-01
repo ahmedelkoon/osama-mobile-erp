@@ -87,6 +87,15 @@ export function InvoicePrintModal({
     }
   }, [unifiedDoc?.id, unifiedDoc?.partyPhone]);
 
+  useEffect(() => {
+    if (!unifiedDoc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [unifiedDoc, onClose]);
+
   const handlePrint = () => {
     const node = printAreaRef.current;
     if (!node) {
@@ -112,8 +121,14 @@ export function InvoicePrintModal({
         .map((el) => el.outerHTML)
         .join('\n');
       const pageW = template === '58mm' ? '58mm' : template === '80mm' ? '80mm' : template === 'A5' ? '148mm' : '210mm';
+      const isTh = template === '58mm' || template === '80mm';
+      const pageMargin = template === '58mm' ? '1mm' : template === '80mm' ? '2mm' : '6mm';
+      const bodyPad = isTh ? '2px' : '8px';
+      const extraThermalCss = isTh
+        ? `.print-receipt-card{padding:${template === '58mm' ? '6px' : '10px'} !important;border:none !important;border-radius:0 !important;box-shadow:none !important;max-width:100% !important;width:100% !important;}`
+        : '';
       doc.open();
-      doc.write(`<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8" /><title>${unifiedDoc?.invoiceNo || 'Invoice'}</title>${styles}<style>@page{size:${pageW} auto;margin:4mm;}body{background:#fff !important;color:#0f172a !important;margin:0;padding:8px;display:flex;justify-content:center;}</style></head><body>${node.outerHTML}</body></html>`);
+      doc.write(`<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8" /><title>${unifiedDoc?.invoiceNo || 'Invoice'}</title>${styles}<style>@page{size:${pageW} auto;margin:${pageMargin};}body{background:#fff !important;color:#0f172a !important;margin:0;padding:${bodyPad};display:flex;justify-content:center;}${extraThermalCss}</style></head><body>${node.outerHTML}</body></html>`);
       doc.close();
       window.setTimeout(() => {
         try {
@@ -136,9 +151,9 @@ export function InvoicePrintModal({
   const accent = getDocAccent(unifiedDoc.kind);
   const previewMaxWidth =
     template === '58mm'
-      ? 'max-w-[260px] text-[11px]'
+      ? 'max-w-[228px] text-[10px]'
       : template === '80mm'
-      ? 'max-w-[340px] text-xs'
+      ? 'max-w-[310px] text-xs'
       : template === 'A5'
       ? 'max-w-[520px] text-xs'
       : 'max-w-[680px] text-sm';
@@ -406,7 +421,7 @@ export function InvoicePrintModal({
           <div className="lg:col-span-7 p-4 sm:p-6 bg-slate-200/70 dark:bg-slate-950/60 overflow-y-auto flex justify-center">
             <div
               ref={printAreaRef}
-              className={`bg-white text-slate-900 rounded-xl shadow-lg border border-slate-200 p-5 w-full h-fit ${previewMaxWidth}`}
+              className={`print-receipt-card bg-white text-slate-900 rounded-xl shadow-lg border border-slate-200 p-5 w-full h-fit ${previewMaxWidth}`}
             >
               {/* Top Accent Bar */}
               <div

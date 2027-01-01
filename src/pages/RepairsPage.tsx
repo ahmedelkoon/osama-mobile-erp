@@ -23,11 +23,16 @@ export function RepairsPage() {
     products,
     staff,
     settings,
+    isOwner,
+    currentAppUser,
+    pushToast,
     createRepair,
     updateRepairStatus,
     consumeRepairPart,
     deleteRepair,
   } = useStore();
+
+  const canViewCosts = isOwner || currentAppUser?.role === 'manager' || Boolean(currentAppUser?.canViewCosts);
 
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -79,7 +84,7 @@ export function RepairsPage() {
   const formatWhatsAppMsg = (r: RepairTicket) => {
     const stageLabel = REPAIR_STAGES.find((s) => s.id === r.status)?.label || r.status;
     const total = r.finalCost || r.estimatedCost;
-    const remaining = Math.max(0, total - r.deposit);
+    const remaining = Math.max(0, total - Number(r.paidAmount ?? r.deposit ?? 0));
     return settings.whatsappRepairTemplate
       .replaceAll('{customer_name}', r.customerName)
       .replaceAll('{company_name}', settings.shopName)
@@ -134,28 +139,43 @@ export function RepairsPage() {
   return (
     <div className="space-y-5">
       {/* Shift KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">تذاكر مفتوحة</div>
-          <div className="text-2xl font-black mt-1 text-cyan-500">{openCount}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">جاهز للتسليم</div>
-          <div className="text-2xl font-black mt-1 text-emerald-500">{readyCount}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">إيراد الصيانة</div>
-          <div className="text-xl font-black mt-1">{formatEGP(totalRevenue)}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">تكلفة قطع الغيار</div>
-          <div className="text-xl font-black mt-1 text-amber-500">{formatEGP(totalParts)}</div>
-        </div>
-        <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
-          <div className="text-[11px] font-bold text-slate-500">صافي ربح الصيانة</div>
-          <div className="text-xl font-black mt-1 text-emerald-500">{formatEGP(netProfit)}</div>
-        </div>
-      </div>
+      {(() => {
+        const canSeeCosts = Boolean(isOwner || currentAppUser?.role === 'manager' || currentAppUser?.canViewCosts);
+        const totalPaid = repairs.reduce((s, r) => s + Number(r.paidAmount ?? r.deposit ?? 0), 0);
+        return (
+          <div className={`grid grid-cols-2 gap-3 ${canSeeCosts ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-bold text-slate-500">تذاكر مفتوحة</div>
+              <div className="text-2xl font-black mt-1 text-cyan-500">{openCount}</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-bold text-slate-500">جاهز للتسليم</div>
+              <div className="text-2xl font-black mt-1 text-emerald-500">{readyCount}</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-bold text-slate-500">إيراد الصيانة</div>
+              <div className="text-xl font-black mt-1">{formatEGP(totalRevenue)}</div>
+            </div>
+            {canSeeCosts ? (
+              <>
+                <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] font-bold text-slate-500">تكلفة قطع الغيار</div>
+                  <div className="text-xl font-black mt-1 text-amber-500">{formatEGP(totalParts)}</div>
+                </div>
+                <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] font-bold text-slate-500">صافي ربح الصيانة</div>
+                  <div className="text-xl font-black mt-1 text-emerald-500">{formatEGP(netProfit)}</div>
+                </div>
+              </>
+            ) : (
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] font-bold text-slate-500">المدفوع / العربون</div>
+                <div className="text-xl font-black mt-1 text-blue-500">{formatEGP(totalPaid)}</div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -201,7 +221,7 @@ export function RepairsPage() {
         {filtered.map((r) => {
           const stage = REPAIR_STAGES.find((s) => s.id === r.status);
           const total = r.finalCost || r.estimatedCost;
-          const remaining = Math.max(0, total - r.deposit);
+          const remaining = Math.max(0, total - Number(r.paidAmount ?? r.deposit ?? 0));
           return (
             <div
               key={r.id}
@@ -360,7 +380,7 @@ export function RepairsPage() {
               sortValue: (r) => r.finalCost || r.estimatedCost,
               render: (r) => {
                 const total = r.finalCost || r.estimatedCost;
-                const remaining = Math.max(0, total - r.deposit);
+                const remaining = Math.max(0, total - Number(r.paidAmount ?? r.deposit ?? 0));
                 return (
                   <div>
                     <div className="font-extrabold">{formatEGP(total)}</div>
@@ -604,21 +624,30 @@ export function RepairsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                 <div className="text-slate-500">التكلفة النهائية</div>
-                <div className="text-lg font-black mt-0.5">
+                <div className="text-lg font-black mt-0.5 tabular-nums">
                   {formatEGP(activeTicket.finalCost || activeTicket.estimatedCost)}
                 </div>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                <div className="text-slate-500">قطع الغيار المصروفة</div>
-                <div className="text-lg font-black text-amber-500 mt-0.5">
-                  {formatEGP(activeTicket.partsCost)}
+              {canViewCosts ? (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">قطع الغيار المصروفة</div>
+                  <div className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
+                    {formatEGP(activeTicket.partsCost)}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                  <div className="text-slate-500">المدفوع / العربون</div>
+                  <div className="text-lg font-black text-sky-600 dark:text-sky-400 mt-0.5 tabular-nums">
+                    {formatEGP(Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0))}
+                  </div>
+                </div>
+              )}
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                 <div className="text-slate-500">المتبقي على العميل</div>
-                <div className="text-lg font-black text-emerald-500 mt-0.5">
+                <div className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
                   {formatEGP(
-                    Math.max(0, (activeTicket.finalCost || activeTicket.estimatedCost) - activeTicket.deposit)
+                    Math.max(0, (activeTicket.finalCost || activeTicket.estimatedCost) - Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0))
                   )}
                 </div>
               </div>
@@ -666,6 +695,19 @@ export function RepairsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
               <button
                 onClick={async () => {
+                  const hasPaid = Number(activeTicket.paidAmount ?? activeTicket.deposit ?? 0) > 0;
+                  const hasParts = Array.isArray(activeTicket.partsLog) && activeTicket.partsLog.length > 0;
+                  if (activeTicket.status === 'delivered' || hasPaid || hasParts) {
+                    pushToast(
+                      'لا يمكن حذف تذكرة صيانة عليها دفعات أو قطع غيار أو تم تسليمها! قم بتعديل الحالة أو عمل تسوية.',
+                      'error'
+                    );
+                    return;
+                  }
+                  const ok = window.confirm(
+                    `تأكيد حذف تذكرة الصيانة ${activeTicket.ticketNo} نهائياً؟ لا يمكن التراجع عن الحذف.`
+                  );
+                  if (!ok) return;
                   await deleteRepair(activeTicket.id);
                   setSelected(null);
                 }}
@@ -673,7 +715,7 @@ export function RepairsPage() {
               >
                 <Trash2 className="w-4 h-4" /> حذف التذكرة
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {activeTicket.customerPhone && (
                   <a
                     href={buildWhatsAppUrl(activeTicket.customerPhone, formatWhatsAppMsg(activeTicket))}

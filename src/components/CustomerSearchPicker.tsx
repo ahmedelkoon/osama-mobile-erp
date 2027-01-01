@@ -285,15 +285,19 @@ export function CustomerSearchPicker({
                   لا يوجد عميل مطابق للبحث «{query}»
                 </div>
               ) : (
-                filteredCustomers.map((c) => {
+                filteredCustomers.map((c, idx) => {
                   const isSelected = c.id === value;
+                  const isActive = idx === activeIdx;
                   return (
                     <button
                       key={c.id}
                       type="button"
+                      onMouseEnter={() => setActiveIdx(idx)}
                       onClick={() => selectCustomer(c.id)}
                       className={`w-full text-right px-3 py-2.5 flex items-center justify-between gap-2 transition ${
-                        isSelected
+                        isActive
+                          ? 'bg-blue-50 dark:bg-blue-950/50 ring-1 ring-inset ring-blue-400/50'
+                          : isSelected
                           ? 'bg-emerald-50 dark:bg-emerald-950/40'
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
                       }`}

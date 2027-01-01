@@ -61,6 +61,7 @@ interface FormState {
   // Tab 2-7 core & granular
   allowedTabs: NavSection[];
   canViewCosts: boolean;
+  canEditCosts: boolean;
   defaultWallet: string;
   maxDiscountPercent: number;
   maxDiscountAmount: number;
@@ -276,7 +277,7 @@ export function UserPermissionsModal({
         active: true,
         canManageProgram: true,
         canBackup: true,
-        canRestoreBackup: true,
+        canRestoreBackup: false,
         canEditInvoiceNumbers: true,
         canEditDateTime: true,
         todaySalesOnly: false,
@@ -287,6 +288,7 @@ export function UserPermissionsModal({
         forcedTransferTargetWallet: '',
         allowedTabs: [...ALL_NAV_TABS],
         canViewCosts: true,
+        canEditCosts: true,
         defaultWallet: walletOptions[0] || 'خزينة المحل',
         maxDiscountPercent: 0,
         maxDiscountAmount: 0,
@@ -313,7 +315,7 @@ export function UserPermissionsModal({
           editingUser.canManageProgram ??
           (editingUser.role === 'manager' || editingUser.allowedTabs.includes('settings')),
         canBackup: editingUser.canBackup ?? editingUser.role === 'manager',
-        canRestoreBackup: editingUser.canRestoreBackup ?? editingUser.role === 'manager',
+        canRestoreBackup: false,
         canEditInvoiceNumbers: editingUser.canEditInvoiceNumbers ?? false,
         canEditDateTime: editingUser.canEditDateTime ?? editingUser.role === 'manager',
         todaySalesOnly: Boolean(editingUser.todaySalesOnly),
@@ -332,6 +334,7 @@ export function UserPermissionsModal({
           ? [...editingUser.allowedTabs]
           : [...DEFAULT_ROLE_TABS[editingUser.role]],
         canViewCosts: Boolean(editingUser.canViewCosts),
+        canEditCosts: Boolean(editingUser.canEditCosts) && editingUser.role === 'manager',
         defaultWallet: editingUser.defaultWallet || walletOptions[0] || 'خزينة المحل',
         maxDiscountPercent: editingUser.maxDiscountPercent ?? 0,
         maxDiscountAmount: editingUser.maxDiscountAmount ?? 0,
@@ -366,6 +369,7 @@ export function UserPermissionsModal({
       forcedTransferTargetWallet: '',
       allowedTabs: [...DEFAULT_ROLE_TABS.cashier],
       canViewCosts: false,
+      canEditCosts: false,
       defaultWallet: walletOptions[0] || 'خزينة المحل',
       maxDiscountPercent: 0,
       maxDiscountAmount: 0,
@@ -445,10 +449,11 @@ export function UserPermissionsModal({
       allowedTabs: [...DEFAULT_ROLE_TABS[role]],
       canManageProgram: isMgr,
       canBackup: isMgr,
-      canRestoreBackup: isMgr,
+      canRestoreBackup: false,
       canEditDateTime: isMgr,
       canSendEInvoices: isMgr,
       canViewCosts: isMgr,
+      canEditCosts: false,
       maxDiscountPercent: 0,
       maxDiscountAmount: 0,
       canEditSalePrice: isMgr || role === 'cashier',
@@ -508,6 +513,7 @@ export function UserPermissionsModal({
           active: form.active,
           allowedTabs: finalTabs,
           canViewCosts: form.canViewCosts,
+          canEditCosts: form.role === 'manager' ? form.canEditCosts : false,
           defaultWallet: form.defaultWallet,
           maxDiscountPercent: form.maxDiscountPercent,
           maxDiscountAmount: form.maxDiscountAmount,
@@ -519,7 +525,7 @@ export function UserPermissionsModal({
           hideCustomerBalances: form.hideCustomerBalances,
           canManageProgram: form.canManageProgram,
           canBackup: form.canBackup,
-          canRestoreBackup: form.canRestoreBackup,
+          canRestoreBackup: false,
           canEditInvoiceNumbers: form.canEditInvoiceNumbers,
           canEditDateTime: form.canEditDateTime,
           canSendEInvoices: form.canSendEInvoices,
@@ -541,6 +547,7 @@ export function UserPermissionsModal({
           active: form.active,
           allowedTabs: finalTabs,
           canViewCosts: form.canViewCosts,
+          canEditCosts: form.role === 'manager' ? form.canEditCosts : false,
           defaultWallet: form.defaultWallet,
           maxDiscountPercent: form.maxDiscountPercent,
           maxDiscountAmount: form.maxDiscountAmount,
@@ -552,7 +559,7 @@ export function UserPermissionsModal({
           hideCustomerBalances: form.hideCustomerBalances,
           canManageProgram: form.canManageProgram,
           canBackup: form.canBackup,
-          canRestoreBackup: form.canRestoreBackup,
+          canRestoreBackup: false,
           canEditInvoiceNumbers: form.canEditInvoiceNumbers,
           canEditDateTime: form.canEditDateTime,
           canSendEInvoices: form.canSendEInvoices,
@@ -580,7 +587,7 @@ export function UserPermissionsModal({
         className="w-full max-w-4xl bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-300 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col max-h-[94vh] text-xs"
       >
         {/* Classic Window Title Bar */}
-        <div className="px-4 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="shrink-0 px-4 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
             <span>بيانات وصلاحيات مستخدم</span>
@@ -600,8 +607,9 @@ export function UserPermissionsModal({
           </button>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
         {/* Top Header: Title + Yellow Save & Gray Cancel Buttons + Basic User Fields */}
-        <div className="p-4 sm:px-6 sm:pt-4 sm:pb-3 bg-[#f8fafc] dark:bg-slate-900/70 space-y-3 border-b border-slate-200 dark:border-slate-800">
+        <div className="shrink-0 p-4 sm:px-6 sm:pt-4 sm:pb-3 bg-[#f8fafc] dark:bg-slate-900/70 space-y-3 border-b border-slate-200 dark:border-slate-800">
           {/* Row 1: Green Heading (Right) + Save & Cancel Buttons (Left) */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg sm:text-xl font-black text-[#1aa36f] dark:text-emerald-400">
@@ -839,7 +847,7 @@ export function UserPermissionsModal({
 
           const navLabels: Record<string, string> = {
             dashboard: 'الرئيسية',
-            pos: 'نقطة البيع',
+            pos: 'بيع',
             sale_return: 'مرتجع البيع',
             purchase: 'المشتريات',
             purchase_return: 'مرتجع الشراء',
@@ -861,7 +869,7 @@ export function UserPermissionsModal({
             .join('، ');
           const moreTabsCount = Math.max(0, form.allowedTabs.length - 6);
           const walletsText =
-            form.allowedWallets.length > 0 ? form.allowedWallets.join('، ') : 'كل الخزائن المفعّلة';
+            form.allowedWallets.length > 0 ? form.allowedWallets.join('، ') : 'لا توجد خزائن محددة (يجب تحديد خزينة)';
           const discountText =
             form.role === 'manager'
               ? 'مفتوح للمدير'
@@ -910,11 +918,11 @@ export function UserPermissionsModal({
           const allTopFlagsOn =
             form.canManageProgram &&
             form.canBackup &&
-            form.canRestoreBackup &&
             form.canEditInvoiceNumbers &&
             form.canEditDateTime &&
             form.canSendEInvoices &&
             form.canViewCosts &&
+            (form.role !== 'manager' || form.canEditCosts) &&
             form.canEditSalePrice &&
             form.allowCreditSale &&
             !form.todaySalesOnly &&
@@ -928,6 +936,7 @@ export function UserPermissionsModal({
             allTopFlagsOn;
 
           const setAllPermissions = (enable: boolean) => {
+            if (isLocked) return;
             const nextPerms: UserPermissionsMap = {};
             allPermKeys.forEach((k) => {
               nextPerms[k] = enable;
@@ -938,11 +947,12 @@ export function UserPermissionsModal({
               allowedTabs: enable ? [...ALL_NAV_TABS] : (['dashboard'] as NavSection[]),
               canManageProgram: enable,
               canBackup: enable,
-              canRestoreBackup: enable,
+              canRestoreBackup: false,
               canEditInvoiceNumbers: enable,
               canEditDateTime: enable,
               canSendEInvoices: enable,
               canViewCosts: enable,
+              canEditCosts: enable && prev.role === 'manager',
               canEditSalePrice: enable,
               allowCreditSale: enable,
               todaySalesOnly: !enable,
@@ -956,41 +966,44 @@ export function UserPermissionsModal({
 
           return (
             <div className="px-4 sm:px-5 py-2 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <label className="inline-flex items-center gap-2 font-black text-slate-800 dark:text-slate-100 cursor-pointer select-none">
+              <label className={`inline-flex items-center gap-2 font-black text-slate-800 dark:text-slate-100 select-none ${isLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                 <input
                   type="checkbox"
                   checked={allSelected}
+                  disabled={isLocked}
                   onChange={(e) => setAllPermissions(e.target.checked)}
-                  className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                  className="w-4 h-4 rounded accent-emerald-600 disabled:cursor-not-allowed"
                 />
                 <span>تحديد كل الصلاحيات للمستخدم</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                   {enabledPermCount} / {allPermKeys.length}
                 </span>
               </label>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAllPermissions(true)}
-                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition"
-                >
-                  تحديد الكل
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAllPermissions(false)}
-                  className="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 font-bold text-[11px] transition"
-                >
-                  إلغاء الكل
-                </button>
-              </div>
+              {!isLocked && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAllPermissions(true)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition"
+                  >
+                    تحديد الكل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllPermissions(false)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 font-bold text-[11px] transition"
+                  >
+                    إلغاء الكل
+                  </button>
+                </div>
+              )}
             </div>
           );
         })()}
 
         {/* 7 Sahl Tabs Strip */}
-        <div className="px-3 sm:px-5 pt-2.5 bg-[#f1f5f9] dark:bg-slate-900 border-b border-slate-300 dark:border-slate-700 flex items-end gap-1 overflow-x-auto no-scrollbar">
+        <div className="sticky top-0 z-10 shrink-0 px-3 sm:px-5 pt-2.5 bg-[#f1f5f9] dark:bg-slate-900 border-b border-slate-300 dark:border-slate-700 flex items-end gap-1 overflow-x-auto no-scrollbar">
           {PERM_TABS.map((t) => {
             const active = activeTab === t.id;
             return (
@@ -1010,8 +1023,8 @@ export function UserPermissionsModal({
           })}
         </div>
 
-        {/* Scrollable Tab Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-white dark:bg-[#0f172a]">
+        {/* Tab Body */}
+        <div className="p-4 sm:p-6 bg-white dark:bg-[#0f172a]">
           {/* ==================== TAB 1: صلاحيات عامة ==================== */}
           {activeTab === 'general' && (
             <div className="space-y-5">
@@ -1047,16 +1060,16 @@ export function UserPermissionsModal({
                     <span>عمل نسخة احتياطية</span>
                   </label>
 
-                  <label className="inline-flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">
+                  <label className="inline-flex items-center gap-2 cursor-not-allowed font-extrabold text-slate-400 dark:text-slate-500">
                     <Dot color="red" />
                     <input
                       type="checkbox"
-                      checked={form.canRestoreBackup}
-                      disabled={isLocked}
-                      onChange={(e) => setForm({ ...form, canRestoreBackup: e.target.checked })}
+                      checked={false}
+                      disabled={true}
+                      readOnly
                       className="w-4 h-4 accent-blue-600"
                     />
-                    <span>استرجاع نسخة احتياطية</span>
+                    <span>استرجاع نسخة احتياطية (مقتصر على المالك فقط)</span>
                   </label>
                 </div>
               </div>
@@ -1170,13 +1183,8 @@ export function UserPermissionsModal({
                       <Dot color="red" />
                       <span>الخزائن المسموح بها</span>
                     </span>
-                    <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                      الخزينة المفعّلة في الإعدادات لا تظهر لهذا المستخدم في البيع أو الشراء
-                      إلا إذا كانت محددة هنا. تفعيل خزينة جديدة (مثل خزينة المحل) لا يضيفها
-                      تلقائياً لأي مستخدم.
-                    </p>
                     {!isLocked && (
-                      <div className="flex items-center gap-1.5 text-[10px]">
+                      <div className="flex items-center gap-1.5 text-[11px]">
                         <button
                           type="button"
                           onClick={() => setForm({ ...form, allowedWallets: [...walletOptions] })}
@@ -1195,6 +1203,11 @@ export function UserPermissionsModal({
                       </div>
                     )}
                   </div>
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    الخزينة المفعّلة في الإعدادات لا تظهر لهذا المستخدم في البيع أو الشراء
+                    إلا إذا كانت محددة هنا. تفعيل خزينة جديدة (مثل خزينة المحل) لا يضيفها
+                    تلقائياً لأي مستخدم.
+                  </p>
                   <div className="h-44 overflow-y-auto rounded-lg border border-slate-400/70 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1">
                     {walletOptions.map((walletName) => {
                       const checked = form.allowedWallets.includes(walletName);
@@ -1878,7 +1891,19 @@ export function UserPermissionsModal({
                     onChange={(e) => setForm({ ...form, canViewCosts: e.target.checked })}
                     className="w-4 h-4 accent-blue-600"
                   />
-                  <span>يمكنه معرفة تكلفة الأصناف</span>
+                  <span>يمكنه معرفة تكلفة الأصناف (قراءة فقط)</span>
+                </label>
+
+                <label className={`flex items-center gap-2 font-extrabold ${form.role === 'manager' ? 'cursor-pointer text-slate-800 dark:text-slate-100' : 'cursor-not-allowed text-slate-400 dark:text-slate-500'}`}>
+                  <Dot color="red" />
+                  <input
+                    type="checkbox"
+                    checked={form.role === 'manager' && form.canEditCosts}
+                    disabled={isLocked || form.role !== 'manager'}
+                    onChange={(e) => setForm({ ...form, canEditCosts: e.target.checked })}
+                    className="w-4 h-4 accent-blue-600"
+                  />
+                  <span>يمكنه تعديل أسعار التكلفة واعتماد المشتريات (للمدير فقط)</span>
                 </label>
 
                 <label className="flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">
@@ -2496,9 +2521,10 @@ export function UserPermissionsModal({
             </div>
           )}
         </div>
+        </div>
 
         {/* Subtle Footer Summary */}
-        <div className="px-5 py-2.5 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="shrink-0 px-5 py-2.5 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span className="inline-flex items-center gap-1.5 font-bold">
             <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
             المخازن المحددة: <strong className="text-slate-800 dark:text-slate-200">{form.allowedWarehouses.length}</strong>

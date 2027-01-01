@@ -48,7 +48,8 @@ export function DashboardPage({
   onOpenSalesTab?: (sub: SalesSubTab) => void;
   onOpenVoucher?: (dir: 'in' | 'out') => void;
 }) {
-  const { products, sales, repairs, customers, transactions, installments, isOwner, allowedTabs } = useStore();
+  const { products, sales, repairs, customers, transactions, installments, isOwner, currentAppUser, allowedTabs } = useStore();
+  const canViewCosts = isOwner || currentAppUser?.role === 'manager' || currentAppUser?.canViewCosts === true;
   const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'all'>('month');
   const [showCharts, setShowCharts] = useState(false);
   const [showMoreCards, setShowMoreCards] = useState(false);
@@ -101,11 +102,11 @@ export function DashboardPage({
 
   const treasuryIn = transactions
     .filter((t) => t.direction === 'in')
-    .reduce((s, t) => s + t.amount + t.fee, 0);
+    .reduce((s, t) => s + t.amount + (t.fee || 0), 0);
   const treasuryOut = transactions
     .filter((t) => t.direction === 'out')
-    .reduce((s, t) => s + t.amount, 0);
-  const treasuryBalance = treasuryIn - treasuryOut;
+    .reduce((s, t) => s + t.amount + (t.fee || 0), 0);
+  const treasuryBalance = Math.round((treasuryIn - treasuryOut) * 100) / 100;
 
   const debtors = customers.filter((c) => c.kind === 'customer' && c.balance > 0);
   const totalDebts = debtors.reduce((s, c) => s + c.balance, 0);
@@ -113,7 +114,9 @@ export function DashboardPage({
 
   const outOfStock = products.filter((p) => !p.isService && !p.inactive && p.qty === 0);
   const lowStock = products.filter((p) => !p.isService && !p.inactive && p.qty > 0 && p.qty <= p.minQty);
-  const stockCapital = products.reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
+  const stockCapital = products
+    .filter((p) => !p.isService && !p.inactive)
+    .reduce((s, p) => s + Math.max(0, p.qty) * p.costPrice, 0);
 
   const repairsReceived = repairs.filter((r) => r.status === 'received' || r.status === 'diagnosing').length;
   const repairsReady = repairs.filter((r) => r.status === 'ready').length;
@@ -188,7 +191,7 @@ export function DashboardPage({
     tab: NavSection;
     onClick: () => void;
   }[] = [
-    { key: 'pos', title: 'نقطة البيع (POS)', subtitle: 'فاتورة بيع سريعة', icon: ShoppingCart, gradient: 'from-emerald-600 to-emerald-500 shadow-emerald-500/25', tab: 'pos', onClick: () => onNavigate('pos') },
+    { key: 'pos', title: 'بيع', subtitle: 'فاتورة بيع سريعة', icon: ShoppingCart, gradient: 'from-emerald-600 to-emerald-500 shadow-emerald-500/25', tab: 'pos', onClick: () => onNavigate('pos') },
     { key: 'sale_return', title: 'مرتجع البيع', subtitle: 'استرجاع من عميل', icon: RotateCcw, gradient: 'from-rose-600 to-pink-500 shadow-rose-500/25', tab: 'sale_return', onClick: () => onNavigate('sale_return') },
     { key: 'purchase', title: 'فاتورة الشراء', subtitle: 'توريد بضاعة ومخزون', icon: ShoppingBag, gradient: 'from-teal-600 to-cyan-600 shadow-teal-500/25', tab: 'purchase', onClick: () => onNavigate('purchase') },
     { key: 'purchase_return', title: 'مرتجع الشراء', subtitle: 'إرجاع بضاعة لمورد', icon: RotateCcw, gradient: 'from-orange-600 to-amber-500 shadow-orange-500/25', tab: 'purchase_return', onClick: () => onNavigate('purchase_return') },
@@ -317,7 +320,7 @@ export function DashboardPage({
             </div>
             <div className="text-right">
               <div className="text-xs font-black">بيع سريع</div>
-              <div className="text-[10px] text-emerald-100">نقطة البيع POS</div>
+              <div className="text-[10px] text-emerald-100">بيع</div>
             </div>
           </button>
 
@@ -468,25 +471,31 @@ export function DashboardPage({
           </div>
           <div className="mt-1.5 text-[10px] lg:text-[11px] text-slate-500 flex items-center gap-1.5">
             <span>{filteredSales.length} فاتورة</span>
-            <span>•</span>
-            <span className="text-emerald-500 font-bold">{marginPct}%</span>
+            {canViewCosts && (
+              <>
+                <span>•</span>
+                <span className="text-emerald-500 font-bold">{marginPct}%</span>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
-          <div className="flex items-center justify-between mb-2 lg:mb-3">
-            <span className="text-[11px] lg:text-xs font-bold text-slate-500">صافي الربح ({periodLabel})</span>
-            <div className="p-1.5 lg:p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
-              <TrendingUp className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+        {canViewCosts && (
+          <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
+            <div className="flex items-center justify-between mb-2 lg:mb-3">
+              <span className="text-[11px] lg:text-xs font-bold text-slate-500">صافي الربح ({periodLabel})</span>
+              <div className="p-1.5 lg:p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
+                <TrendingUp className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+              </div>
+            </div>
+            <div className="text-base lg:text-2xl font-black text-emerald-600 dark:text-emerald-400 truncate">
+              {formatEGP(totalProfit)}
+            </div>
+            <div className="mt-1.5 text-[10px] lg:text-[11px] text-slate-500 truncate">
+              مخزون: <strong className="text-slate-700 dark:text-slate-300">{formatEGP(stockCapital)}</strong>
             </div>
           </div>
-          <div className="text-base lg:text-2xl font-black text-emerald-600 dark:text-emerald-400 truncate">
-            {formatEGP(totalProfit)}
-          </div>
-          <div className="mt-1.5 text-[10px] lg:text-[11px] text-slate-500 truncate">
-            مخزون: <strong className="text-slate-700 dark:text-slate-300">{formatEGP(stockCapital)}</strong>
-          </div>
-        </div>
+        )}
 
         <div className="p-3.5 lg:p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800/90 shadow-sm">
           <div className="flex items-center justify-between mb-2 lg:mb-3">

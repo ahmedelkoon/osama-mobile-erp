@@ -7,10 +7,15 @@
 !/public/
 !/index.html
 !/server.js
+!/server/
+!/tests/
+!/docs/
 !/package.json
 !/package-lock.json
 !/bun.lock
 !/firestore.rules
+!/firebase.json
+!/scripts/
 !/firebase-blueprint.json
 !/firebase-applet-config.json
 !/eslint.config.js
@@ -23,4 +28,5 @@
 node_modules/
 dist/
 .env*
+!/.env.example
 *.log

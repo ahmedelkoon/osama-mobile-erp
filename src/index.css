@@ -39,27 +39,15 @@
     border-radius: 9999px;
   }
 
-  html[data-ui-mode="classic"] ::-webkit-scrollbar-thumb:hover {
-    background: rgba(22, 163, 74, 0.7);
-  }
-
-  html[data-ui-mode="elos"] ::-webkit-scrollbar-thumb:hover {
+  ::-webkit-scrollbar-thumb:hover {
     background: rgba(37, 99, 235, 0.65);
   }
 
-  /* Sahl Classic crisp desktop feel */
-  html[data-ui-mode="classic"] body {
-    background-color: #eef2f5;
-  }
-  html[data-ui-mode="classic"].dark body {
-    background-color: #070d19;
-  }
-
-  /* ELOS Modern airy soft surface */
-  html[data-ui-mode="elos"] body {
+  /* Unified modern airy surface */
+  body {
     background-color: #f4f7fb;
   }
-  html[data-ui-mode="elos"].dark body {
+  html.dark body {
     background-color: #070d19;
   }
 }
@@ -68,6 +56,15 @@
 .overflow-x-auto,
 .overflow-auto {
   -webkit-overflow-scrolling: touch;
+}
+
+/* Hide scrollbars cleanly on horizontal chip/tab strips */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Make html5-qrcode camera preview fill rounded frame cleanly */
@@ -85,8 +82,22 @@
   .print-only {
     display: block !important;
   }
-  body {
+  html,
+  body,
+  #root,
+  main {
     background: #ffffff !important;
     color: #000000 !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  html.dark,
+  html.dark body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    color-scheme: light !important;
   }
 }

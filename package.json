@@ -8,29 +8,36 @@
     "build": "tsc -b && vite build",
     "start": "node server.js",
     "lint:rules": "eslint firestore.rules",
-    "test": "node --test tests/core-phase1.test.mjs"
+    "test:rules": "node scripts/run-rules-emulator.mjs",
+    "test:isolation": "node --test tests/financial-isolation.test.mjs",
+    "test": "node --test tests/core-phase1.test.mjs",
+    "test:whatsapp": "node --test tests/whatsapp-agent.test.mjs",
+    "test:audit": "node --test tests/audit-fixes.test.mjs",
+    "test:privacy": "node --test tests/financial-privacy-client.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
-    "html5-qrcode": "^2.3.9"
+    "firebase": "^11.4.0",
+    "html5-qrcode": "^2.3.9",
+    "lucide-react": "^0.475.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "recharts": "^2.15.1",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "0.0.2",
+    "@firebase/rules-unit-testing": "^4.0.1",
     "@types/express": "^5.0.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.0.0",
-    "firebase": "^11.4.0",
-    "lucide-react": "^0.475.0",
+    "firebase-tools": "^13.35.1",
     "postcss": "^8.5.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "recharts": "^2.15.1",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
-    "vite": "^6.1.0",
-    "xlsx": "^0.18.5"
+    "vite": "^6.1.0"
   }
 }

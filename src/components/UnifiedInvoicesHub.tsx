@@ -1076,7 +1076,7 @@ export function UnifiedInvoicesHub({
       finalAmt += r.amount * sign;
       paid += r.paidAmount * sign;
       creditTotal += r.creditAmount * sign;
-      if (r.creditAmount <= 0) cashTotal += r.amount * sign;
+      cashTotal += r.paidAmount * sign;
       if (r.kind === 'sale' || r.kind === 'sale_return') {
         if (r.costTotal !== null) saleCost += r.costTotal;
         if (r.profit !== null) saleProfit += r.profit;
@@ -1185,7 +1185,7 @@ export function UnifiedInvoicesHub({
   };
 
   const exportCsvReport = () => {
-    const activeCols = ALL_COLUMNS.filter((c) => show(c.key));
+    const activeCols = ALL_COLUMNS.filter((c) => show(c.key) && c.key !== 'internalNote');
     const header = activeCols.map((c) => `"${c.label}"`).join(',');
     const csvRows = filteredRows.map((r) =>
       activeCols
@@ -1218,7 +1218,6 @@ export function UnifiedInvoicesHub({
             : c.key === 'cost' ? (r.costTotal === null ? 'غير منطبق' : r.costTotal)
             : c.key === 'profit' ? (r.profit === null ? 'غير منطبق' : r.profit)
             : c.key === 'notes' ? r.notes
-            : c.key === 'internalNote' ? r.internalNote
             : r.createdBy;
           return `"${String(val ?? '').replaceAll('"', '""')}"`;
         })
@@ -1768,7 +1767,7 @@ export function UnifiedInvoicesHub({
                   )}
                   {show('status') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">الحالة</th>}
                   {show('notes') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">ملاحظات</th>}
-                  {show('internalNote') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">ملاحظة داخلية</th>}
+                  {show('internalNote') && <th className="print:hidden py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">ملاحظة داخلية</th>}
                   {show('createdBy') && <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 whitespace-nowrap">المستخدم</th>}
                   <th className="py-2 px-2 font-bold border-b border-slate-200 dark:border-slate-800 text-center w-12">إجراء</th>
                 </tr>
@@ -1908,7 +1907,11 @@ export function UnifiedInvoicesHub({
                           </td>
                         )}
                         {show('notes') && <td className="py-1.5 px-2 max-w-[160px] truncate border-b border-slate-100 dark:border-slate-800/70">{row.notes || '—'}</td>}
-                        {show('internalNote') && <td className="py-1.5 px-2 max-w-[160px] truncate text-amber-600 dark:text-amber-400 border-b border-slate-100 dark:border-slate-800/70">{row.internalNote || '—'}</td>}
+                        {show('internalNote') && (
+                          <td className="print:hidden py-1.5 px-2 max-w-[160px] truncate text-amber-600 dark:text-amber-400 border-b border-slate-100 dark:border-slate-800/70">
+                            {isOwner || currentAppUser?.role === 'manager' ? (row.internalNote || '—') : 'محجوب'}
+                          </td>
+                        )}
                         {show('createdBy') && <td className="py-1.5 px-2 whitespace-nowrap border-b border-slate-100 dark:border-slate-800/70">{row.createdBy || '—'}</td>}
                         <td
                           className="py-1 px-2 text-center border-b border-slate-100 dark:border-slate-800/70 relative"
@@ -1960,10 +1963,12 @@ export function UnifiedInvoicesHub({
                                   <Printer className="w-3.5 h-3.5 text-cyan-500" /> طباعة / مشاركة
                                 </button>
                               )}
-                              {(row.kind === 'purchase' ? canVoidPurchase : canDeleteInvoices) &&
-                                (row.sale || row.tx) &&
-                                !row.voided &&
-                                row.sale?.status !== 'returned' && (
+                              {!row.voided &&
+                                ((row.sale && row.sale.status === 'completed' && canDeleteInvoices) ||
+                                  (row.tx && row.kind === 'purchase' && canVoidPurchase) ||
+                                  (row.tx &&
+                                    canDeleteInvoices &&
+                                    ['transfer', 'expense', 'salary', 'debt_payment', 'repair'].includes(row.tx.type))) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2048,8 +2053,8 @@ export function UnifiedInvoicesHub({
                         <td className="py-1.5 px-2 font-mono font-bold border-b border-slate-100 dark:border-slate-800/70">{line.qty}</td>
                         <td className="py-1.5 px-2 font-mono border-b border-slate-100 dark:border-slate-800/70">{formatEGP(line.unitPrice)}</td>
                         {canViewInvoiceFinancials && (
-                          <td className="py-1.5 px-2 font-mono font-bold text-emerald-600 dark:text-emerald-400 border-b border-slate-100 dark:border-slate-800/70">
-                            {line.profit === null ? <span className="text-slate-400 font-sans font-normal text-[10px]">غير منطبق</span> : formatEGP(line.profit)}
+                          <td className={`py-1.5 px-2 font-mono font-bold tabular-nums border-b border-slate-100 dark:border-slate-800/70 ${line.profit !== null && line.profit < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                            {line.profit === null ? <span className="text-slate-400 font-sans font-normal text-[11px]">غير منطبق</span> : formatEGP(line.profit)}
                           </td>
                         )}
                         <td className="py-1.5 px-2 font-mono font-black border-b border-slate-100 dark:border-slate-800/70">{formatEGP(line.total)}</td>
@@ -2108,7 +2113,16 @@ export function UnifiedInvoicesHub({
                 تكلفة البيع: <strong className="font-mono text-slate-700 dark:text-slate-200">{formatEGP(totals.saleCost)}</strong>
               </span>
               <span>
-                صافي ربح البيع: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{formatEGP(totals.saleProfit)}</strong>
+                صافي ربح البيع:{' '}
+                <strong
+                  className={`font-mono tabular-nums ${
+                    totals.saleProfit < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {formatEGP(totals.saleProfit)}
+                </strong>
               </span>
             </div>
           )}
@@ -2157,11 +2171,11 @@ export function UnifiedInvoicesHub({
                       <td className="py-1 px-2.5 font-mono font-bold">{l.qty}</td>
                       <td className="py-1 px-2.5 font-mono">{formatEGP(l.unitPrice)}</td>
                       {canViewInvoiceFinancials && (
-                        <td className="py-1 px-2.5 font-mono text-emerald-600">
+                        <td className={`py-1 px-2.5 font-mono tabular-nums ${l.profit !== null && l.profit < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                           {l.profit === null ? <span className="text-slate-400 font-sans">غير منطبق</span> : formatEGP(l.profit)}
                         </td>
                       )}
-                      <td className="py-1 px-2.5 font-mono font-black">{formatEGP(l.total)}</td>
+                      <td className="py-1 px-2.5 font-mono font-black tabular-nums">{formatEGP(l.total)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -2170,8 +2184,8 @@ export function UnifiedInvoicesHub({
           ) : (
             <div className="px-3 py-2 text-[11px] text-slate-500 font-bold">
               {selectedRow.summary}
-              {selectedRow.internalNote && (
-                <span className="mr-3 text-amber-600 dark:text-amber-400">
+              {(isOwner || currentAppUser?.role === 'manager') && selectedRow.internalNote && (
+                <span className="print:hidden mr-3 text-amber-600 dark:text-amber-400">
                   (ملاحظة داخلية لا تُطبع: {selectedRow.internalNote})
                 </span>
               )}

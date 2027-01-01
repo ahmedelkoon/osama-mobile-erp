@@ -16,22 +16,13 @@ import { CustomersAndStaffPage } from './pages/CustomersAndStaffPage';
 import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
 import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
 import { TradePosPage } from './pages/TradePosPage';
-import type { NavSection, UiMode } from './types';
+import { WhatsAppInboxPage } from './pages/WhatsAppInboxPage';
+import type { NavSection } from './types';
 
 function isPublicStoreRoute(): boolean {
   const path = window.location.pathname.toLowerCase();
   const hash = window.location.hash.toLowerCase();
   return path === '/store' || path.startsWith('/store/') || hash === '#/store';
-}
-
-function loadInitialUiMode(): UiMode {
-  try {
-    const saved = localStorage.getItem('erp_ui_mode_v1');
-    if (saved === 'classic' || saved === 'elos') return saved;
-  } catch {
-    // ignore
-  }
-  return 'elos';
 }
 
 function loadInitialDarkMode(): boolean {
@@ -46,7 +37,7 @@ function loadInitialDarkMode(): boolean {
 }
 
 function AppShell() {
-  const { user, isOwner, currentAppUser, authLoading, settings, ownerPinHash, ownerPinSalt, allowedTabs, signOut } = useStore();
+  const { user, workspaceOwnerId, isOwner, currentAppUser, authLoading, settings, ownerPinHash, ownerPinSalt, allowedTabs, signOut } = useStore();
   const [routeMode, setRouteMode] = useState<'erp' | 'store'>(() =>
     isPublicStoreRoute() ? 'store' : 'erp'
   );
@@ -56,7 +47,6 @@ function AppShell() {
   const [voucherDir, setVoucherDir] = useState<VoucherDirection>('in');
   const [searchOpen, setSearchOpen] = useState(false);
   const [blacklistJump, setBlacklistJump] = useState(false);
-  const [uiMode, setUiMode] = useState<UiMode>(loadInitialUiMode);
   const [darkMode, setDarkMode] = useState<boolean>(loadInitialDarkMode);
 
   // Auto-Lock on Inactivity + Quick PIN Lock Screen state
@@ -74,7 +64,7 @@ function AppShell() {
     setScreenLocked(true);
     if (lockSessionKey) {
       try {
-        sessionStorage.setItem(lockSessionKey, now);
+        localStorage.setItem(lockSessionKey, now);
       } catch {
         // ignore
       }
@@ -87,17 +77,33 @@ function AppShell() {
     setIdleWarnSecondsLeft(null);
     if (lockSessionKey) {
       try {
-        sessionStorage.removeItem(lockSessionKey);
+        localStorage.removeItem(lockSessionKey);
+        localStorage.removeItem(`erp_pin_attempts_${user?.uid || ''}`);
       } catch {
         // ignore
       }
     }
-  }, [lockSessionKey]);
+  }, [lockSessionKey, user?.uid]);
 
   const handleSwitchUserFromLock = useCallback(() => {
+    try {
+      const ownerKey = workspaceOwnerId || user?.uid || '';
+      const rawDraft = ownerKey ? localStorage.getItem(`osama_pos_open_draft_v1_${ownerKey}`) : null;
+      if (rawDraft) {
+        const parsed = JSON.parse(rawDraft);
+        if (parsed && Array.isArray(parsed.cart) && parsed.cart.length > 0) {
+          const ok = window.confirm(
+            'توجد فاتورة مفتوحة غير محفوظة في شاشة البيع. سيتم الاحتفاظ بمسودتها محلياً، هل تريد تبديل المستخدم الآن؟'
+          );
+          if (!ok) return;
+        }
+      }
+    } catch {
+      // ignore parse errors
+    }
     if (lockSessionKey) {
       try {
-        sessionStorage.removeItem(lockSessionKey);
+        localStorage.removeItem(lockSessionKey);
       } catch {
         // ignore
       }
@@ -105,27 +111,36 @@ function AppShell() {
     setScreenLocked(false);
     setIdleWarnSecondsLeft(null);
     void signOut();
-  }, [lockSessionKey, signOut]);
+  }, [lockSessionKey, signOut, workspaceOwnerId, user?.uid]);
 
-  // Restore lock state across accidental browser refresh while locked
+  // Restore lock state across browser refreshes and new tabs (synced via localStorage)
   useEffect(() => {
     if (!user || routeMode === 'store') {
       setScreenLocked(false);
       setIdleWarnSecondsLeft(null);
       return;
     }
+    const key = `erp_screen_locked_${user.uid}`;
     lastActivityRef.current = Date.now();
-    try {
-      const savedLock = sessionStorage.getItem(`erp_screen_locked_${user.uid}`);
-      if (savedLock) {
-        setLockedAtIso(savedLock);
-        setScreenLocked(true);
-      } else {
+    const syncFromStorage = () => {
+      try {
+        const savedLock = localStorage.getItem(key);
+        if (savedLock) {
+          setLockedAtIso(savedLock);
+          setScreenLocked(true);
+        } else {
+          setScreenLocked(false);
+        }
+      } catch {
         setScreenLocked(false);
       }
-    } catch {
-      setScreenLocked(false);
-    }
+    };
+    syncFromStorage();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === key) syncFromStorage();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [user?.uid, routeMode]);
 
   // Idle Detection (mouse, keyboard, touch, scroll, visibility wake)
@@ -198,15 +213,6 @@ function AppShell() {
     };
   }, [user, routeMode, autoLockMinutes, autoLockWarnSec, screenLocked, lockScreenNow]);
 
-  const changeUiMode = (next: UiMode) => {
-    setUiMode(next);
-    try {
-      localStorage.setItem('erp_ui_mode_v1', next);
-    } catch {
-      // ignore
-    }
-  };
-
   const toggleDarkMode = () => {
     setDarkMode((prev) => {
       const next = !prev;
@@ -236,10 +242,6 @@ function AppShell() {
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [darkMode]);
-
-  useEffect(() => {
-    document.documentElement.dataset.uiMode = uiMode;
-  }, [uiMode]);
 
   useEffect(() => {
     const scale = settings.fontScale || 100;
@@ -328,7 +330,7 @@ function AppShell() {
   }
 
   const navigate = (s: NavSection) => {
-    if (!allowedTabs.includes(s)) {
+    if (!canAccessTab(s)) {
       // Never fail silently (dead repair/settings shortcuts): tell the
       // user this section is not enabled for their account.
       window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
@@ -364,7 +366,7 @@ function AppShell() {
       navigate('purchase_return');
       return;
     }
-    if (!allowedTabs.includes('sales')) {
+    if (!canAccessTab('sales')) {
       window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
       return;
     }
@@ -375,6 +377,10 @@ function AppShell() {
   };
 
   const openVoucher = (dir: VoucherDirection) => {
+    if (!canAccessTab('voucher')) {
+      window.alert('شاشة السندات غير متاحة لحسابك. اطلب تفعيلها من مدير المؤسسة.');
+      return;
+    }
     setVoucherDir(dir);
     setOpenTabs((prev) => (prev.includes('voucher') ? prev : [...prev, 'voucher']));
     setActive('voucher');
@@ -394,7 +400,6 @@ function AppShell() {
         return (
           <PosPage
             isActive={active === 'pos' && !screenLocked}
-            uiMode={uiMode}
             onNavigate={navigate}
             onOpenSalesTab={openSalesTab}
           />
@@ -437,9 +442,11 @@ function AppShell() {
       case 'staff':
         return <CustomersAndStaffPage mode="staff" />;
       case 'reports':
-        return <ReportsAndSettingsPage mode="reports" uiMode={uiMode} onChangeUiMode={changeUiMode} />;
+        return <ReportsAndSettingsPage mode="reports" />;
+      case 'whatsapp_inbox':
+        return <WhatsAppInboxPage />;
       case 'settings':
-        return <ReportsAndSettingsPage mode="settings" uiMode={uiMode} onChangeUiMode={changeUiMode} />;
+        return <ReportsAndSettingsPage mode="settings" />;
     }
   };
 
@@ -458,8 +465,7 @@ function AppShell() {
     <Layout
       active={active}
       openTabs={openTabs}
-      uiMode={uiMode}
-      onChangeUiMode={changeUiMode}
+      voucherDir={voucherDir}
       onNavigate={navigate}
       onOpenSalesTab={openSalesTab}
       onOpenVoucher={openVoucher}

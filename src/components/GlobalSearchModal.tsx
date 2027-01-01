@@ -23,7 +23,7 @@ interface Props {
 
 const SCREEN_ACTIONS: { id: NavSection; label: string; keywords: string }[] = [
   { id: 'dashboard', label: 'الرئيسية', keywords: 'رئيسية لوحة dashboard home' },
-  { id: 'pos', label: 'نقطة البيع (POS)', keywords: 'بيع كاشير فاتورة pos sale' },
+  { id: 'pos', label: 'بيع', keywords: 'بيع نقطة كاشير فاتورة pos sale' },
   { id: 'sale_return', label: 'مرتجع البيع', keywords: 'مرتجع بيع استرجاع return' },
   { id: 'purchase', label: 'فاتورة الشراء', keywords: 'شراء توريد purchase' },
   { id: 'purchase_return', label: 'مرتجع الشراء', keywords: 'مرتجع شراء مورد' },

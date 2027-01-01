@@ -51,11 +51,14 @@ export function PublicStorePage({ onGoToLogin }: PublicStorePageProps) {
         const requestedShopId = params.get('shop')?.trim() || '';
         let resolvedOwnerId = requestedShopId;
 
+        let resolvedHidePrices = false;
         if (requestedShopId) {
           const infoDoc = await getDoc(doc(db, 'publicStoreInfo', requestedShopId));
           if (!mounted) return;
           if (infoDoc.exists()) {
-            setInfo(infoDoc.data() as PublicStoreInfo);
+            const loadedInfo = infoDoc.data() as PublicStoreInfo;
+            setInfo(loadedInfo);
+            resolvedHidePrices = Boolean(loadedInfo.hideStorePrices);
           }
         } else {
           const infoSnap = await getDocs(query(collection(db, 'publicStoreInfo'), limit(1)));
@@ -63,6 +66,7 @@ export function PublicStorePage({ onGoToLogin }: PublicStorePageProps) {
           if (!infoSnap.empty) {
             const first = infoSnap.docs[0].data() as PublicStoreInfo;
             setInfo(first);
+            resolvedHidePrices = Boolean(first.hideStorePrices);
             resolvedOwnerId = first.ownerId || infoSnap.docs[0].id;
           }
         }
@@ -78,7 +82,7 @@ export function PublicStorePage({ onGoToLogin }: PublicStorePageProps) {
         if (!mounted) return;
         const loaded = itemsSnap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<PublicStoreItem, 'id'>) }))
-          .filter((it) => it.inStock);
+          .filter((it) => it.inStock && (resolvedHidePrices || Number(it.price) > 0));
         loaded.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
         setItems(loaded);
       } catch (err) {

@@ -1,6 +1,5 @@
 export type WarehouseType = 'devices' | 'accessories' | 'parts' | 'assets';
 export type PricingTier = 'retail' | 'wholesale';
-export type UiMode = 'classic' | 'elos';
 export type RepairStatus =
   | 'received'
   | 'diagnosing'
@@ -39,6 +38,8 @@ export interface Product {
   storePrice: number;
   notes: string;
   customFields?: Record<string, string>;
+  sourceSaleId?: string;
+  sourceProductId?: string;
   updatedAt: string;
 }
 
@@ -238,6 +239,7 @@ export interface Transaction {
   costTotal?: number;
   profit?: number;
   originalRefNo?: string;
+  originalSaleId?: string;
   voided?: boolean;
   voidedAt?: string;
   voidedBy?: string;
@@ -416,6 +418,7 @@ export interface AppUser {
   role: AppUserRole;
   allowedTabs: NavSection[];
   canViewCosts: boolean;
+  canEditCosts?: boolean;
   defaultWallet?: string;
   maxDiscountPercent?: number;
   maxDiscountAmount?: number;
@@ -579,6 +582,7 @@ export type NavSection =
   | 'customers'
   | 'staff'
   | 'reports'
+  | 'whatsapp_inbox'
   | 'settings';
 
 export interface ShiftSession {

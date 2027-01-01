@@ -17,6 +17,20 @@ const CODE128_PATTERNS: string[] = [
   '11010010000','11010011100','1100011101011'
 ];
 
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export function isCode128AsciiSafe(text: string): boolean {
+  const s = String(text || '').trim();
+  return s.length > 0 && /^[\x20-\x7E]+$/.test(s);
+}
+
 export function encodeCode128Bits(text: string): string {
   const safe = String(text || '000000').replace(/[^\x20-\x7E]/g, '') || '000000';
   const startCode = 104; // Code B
