@@ -1132,8 +1132,12 @@ test('15. Migration preserves unknown historical line costs and rollback does no
       partsLog: [{ productId: 'p1', qty: 1, cost: 25 }, { productId: 'p2', qty: 1 }],
     }],
   });
-  assert.deepEqual(plan.writes.find((w) => w.collection === 'saleFinancials').data.lineCosts, [40, null]);
-  assert.deepEqual(plan.writes.find((w) => w.collection === 'repairFinancials').data.lineCosts, [25, null]);
+  const saleFinancial = plan.writes.find((w) => w.collection === 'saleFinancials').data;
+  const repairFinancial = plan.writes.find((w) => w.collection === 'repairFinancials').data;
+  assert.deepEqual(saleFinancial.lineCosts, [40, null]);
+  assert.deepEqual(saleFinancial.lineProductIds, ['p1', 'p2']);
+  assert.deepEqual(repairFinancial.lineCosts, [25, null]);
+  assert.deepEqual(repairFinancial.lineProductIds, ['p1', 'p2']);
 
   const adapter = makeMockAdapter({
     transactions: {
