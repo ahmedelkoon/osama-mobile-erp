@@ -367,11 +367,11 @@ export async function syncFinancialRecord(
       : null;
     const canReuseRecorded =
       recordedLineCosts !== null &&
+      recordedIds !== null &&
       recordedLineCosts.length === items.length &&
+      recordedIds.length === items.length &&
       recordedLineCosts.every((v) => hasFiniteNumber(v)) &&
-      (recordedIds === null ||
-        (recordedIds.length === items.length &&
-          recordedIds.every((pid, idx) => pid === cleanStr(items[idx]?.productId))));
+      recordedIds.every((pid, idx) => pid === cleanStr(items[idx]?.productId));
 
     if (existingFin && canReuseRecorded) {
       // Privileged overwrite: preserve the historically recorded unit costs.
@@ -436,7 +436,9 @@ export async function syncFinancialRecord(
         recordedLineCosts !== null &&
         idx < recordedLineCosts.length &&
         hasFiniteNumber(recordedLineCosts[idx]) &&
-        (recordedIds === null || recordedIds[idx] === pid);
+        recordedIds !== null &&
+        recordedIds.length === partsLog.length &&
+        recordedIds[idx] === pid;
       if (recordedUsable) {
         historicalCostPreserved = true;
         const unitCost = Math.max(0, Number(recordedLineCosts[idx]) || 0);
