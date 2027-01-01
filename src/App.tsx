@@ -353,6 +353,28 @@ function AppShell() {
     });
   };
 
+  // Escape closes the active workspace tab, but never steals Escape from form controls.
+  useEffect(() => {
+    const handleWorkspaceEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable ||
+          ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))
+      ) return;
+      setOpenTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.indexOf(active);
+        const next = prev.filter((tab) => tab !== active);
+        setActive(next[Math.max(0, idx - 1)] || next[0]);
+        return next;
+      });
+    };
+    window.addEventListener('keydown', handleWorkspaceEscape);
+    return () => window.removeEventListener('keydown', handleWorkspaceEscape);
+  }, [active]);
+
   const openSalesTab = (sub: SalesSubTab) => {
     if (sub === 'purchases') {
       navigate('purchase');
