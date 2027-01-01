@@ -5729,18 +5729,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const deleteStaff = async (id: string) => {
     const u = await ensureUser();
     if (!u) return;
+    const member = staff.find((item) => item.id === id);
+    if (!member) return;
     try {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'staff', id));
-      appUsers
-        .filter((au) => au.staffId === id)
-        .forEach((au) => {
-          batch.update(doc(db, 'appUsers', au.id), { staffId: '' });
-        });
-      await batch.commit();
-      pushToast('تم حذف الموظف', 'info');
+      // Keep payroll, advances, deductions and audit history attached to the staff record.
+      await updateDoc(doc(db, 'staff', id), {
+        active: false,
+        archivedAt: nowIso(),
+        archivedBy: u.uid,
+      });
+      pushToast(`تم إيقاف الموظف «${member.name}» مع الاحتفاظ بكل سجلاته وحركاته`, 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `staff/${id}`);
+      handleFirestoreError(err, OperationType.UPDATE, `staff/${id}`);
     }
   };
 
