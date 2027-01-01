@@ -353,3 +353,19 @@ test('7. v2.48 legacy write payloads are DENIED; stripped v2.49 payloads remain 
   await assertSucceeds(ownerDb.collection('repairs').doc('compat_clean_repair').set(repair));
   await assertSucceeds(ownerDb.collection('transactions').doc('compat_clean_transaction').set(transaction));
 });
+
+
+test('8. Isolated financial line identity arrays are accepted with bounded size', async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  await assertSucceeds(ownerDb.collection('saleFinancials').doc('sf_line_ids').set({
+    ownerId: OWNER_ID, costTotal: 40, profit: 60,
+    lineCosts: [40, 0], lineProductIds: ['p1', 'p2'],
+  }));
+  await assertSucceeds(ownerDb.collection('repairFinancials').doc('rf_line_ids').set({
+    ownerId: OWNER_ID, partsCost: 40,
+    lineCosts: [40], lineProductIds: ['p1'],
+  }));
+});
