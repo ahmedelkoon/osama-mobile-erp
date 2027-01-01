@@ -161,3 +161,23 @@ test('StoreContext wires strict, awaited, queued sync and deleteField cleanup', 
     /if \(!isOwner\) \{\s*pushToast\('استعادة النسخة الاحتياطية مقتصرة على المالك فقط\.'/
   );
 });
+
+test('isolated null line costs remain unknown instead of becoming zero', () => {
+  const sale = privacy.mergeSaleWithFinancials(
+    { ownerId: 'o1', items: [{ productId: 'p1', qty: 1 }, { productId: 'p2', qty: 1 }] },
+    { ownerId: 'o1', costTotal: 40, profit: 60, lineCosts: [40, null] },
+    undefined,
+    true,
+    false
+  );
+  assert.equal(sale.items[0].costPrice, 40);
+  assert.equal('costPrice' in sale.items[1], false);
+
+  const repair = privacy.mergeRepairWithFinancials(
+    { ownerId: 'o1', partsLog: [{ productId: 'p1', qty: 1 }, { productId: 'p2', qty: 1 }] },
+    { ownerId: 'o1', partsCost: 25, lineCosts: [25, null] },
+    true
+  );
+  assert.equal(repair.partsLog[0].cost, 25);
+  assert.equal('cost' in repair.partsLog[1], false);
+});
