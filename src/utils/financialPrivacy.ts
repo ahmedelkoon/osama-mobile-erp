@@ -17,7 +17,7 @@ export interface SaleFinancialDoc {
 export interface RepairFinancialDoc {
   ownerId: string;
   partsCost: number;
-  lineCosts?: number[];
+  lineCosts?: Array<number | null>;
   updatedAt?: string;
 }
 
