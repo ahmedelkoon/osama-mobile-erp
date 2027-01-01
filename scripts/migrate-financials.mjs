@@ -569,17 +569,19 @@ export async function runFinancialMigration(
       if (
         Number(readBack.costTotal) !== Number(w.data.costTotal) ||
         Number(readBack.profit) !== Number(w.data.profit) ||
-        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts))
+        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts)) ||
+        (w.data.lineProductIds && JSON.stringify(readBack.lineProductIds) !== JSON.stringify(w.data.lineProductIds))
       ) {
-        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'sale_financial_or_lineCosts_mismatch' });
+        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'sale_financial_lineCosts_or_productIds_mismatch' });
       }
     }
     if (w.collection === 'repairFinancials') {
       if (
         Number(readBack.partsCost) !== Number(w.data.partsCost) ||
-        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts))
+        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts)) ||
+        (w.data.lineProductIds && JSON.stringify(readBack.lineProductIds) !== JSON.stringify(w.data.lineProductIds))
       ) {
-        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'repair_financial_or_lineCosts_mismatch' });
+        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'repair_financial_lineCosts_or_productIds_mismatch' });
       }
     }
     if (w.collection === 'transactionFinancials') {
