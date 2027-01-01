@@ -266,6 +266,11 @@ export async function runFinancialMigration(
       if (typeof adapter.deleteDoc !== 'function') {
         throw new Error('ROLLBACK_DELETE_ADAPTER_REQUIRED: adapter.deleteDoc is required to remove isolated records safely.');
       }
+      const existing = await adapter.getDoc(collection, id);
+      if (!existing) return;
+      if (String(existing.ownerId || '') !== String(confirmOwner).trim()) {
+        throw new Error(`ROLLBACK_ISOLATED_OWNER_MISMATCH: refusing to delete ${collection}/${id} because its ownerId does not match the confirmed workspace.`);
+      }
       await adapter.deleteDoc(collection, id);
     };
     for (const [id, data] of Object.entries(bk.products || {})) {
