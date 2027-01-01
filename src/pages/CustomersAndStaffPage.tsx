@@ -2177,14 +2177,6 @@ export function CustomersAndStaffPage({
               !duplicatePhone &&
               (isPartner ? staffForm.partnerShare >= 0 && staffForm.partnerShare <= 100 : staffForm.salary >= 0);
 
-            const linkedRepairsCount = editingStaff
-              ? repairs.filter((r) => r.technician === editingStaff.name).length
-              : 0;
-            const hasActivity = Boolean(
-              editingStaff &&
-                (linkedRepairsCount > 0 || (Number(editingStaff.withdrawals) || 0) > 0)
-            );
-
             return (
               <form
                 onClick={(e) => e.stopPropagation()}
@@ -2444,13 +2436,6 @@ export function CustomersAndStaffPage({
                     <button
                       type="button"
                       onClick={async () => {
-                        if (hasActivity) {
-                          pushToast(
-                            `لا يمكن حذف «${editingStaff.name}» لوجود تذاكر صيانة (${linkedRepairsCount}) أو مسحوبات مسجّلة عليه. استخدم «إيقاف» للاحتفاظ بالسجلات.`,
-                            'error'
-                          );
-                          return;
-                        }
                         if (
                           !window.confirm(
   `هل تريد إيقاف «${editingStaff.name}»؟ ستظل كل حركاته وسجلاته محفوظة ويمكن مراجعتها لاحقاً.`
