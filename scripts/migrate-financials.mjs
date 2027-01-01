@@ -417,6 +417,12 @@ export async function runFinancialMigration(
       ? await adapter.backupExists(backupPath)
       : fs.existsSync(backupPath);
 
+  if (resume && !resumeStatePath) {
+    return { ok: false, code: 'RESUME_STATE_REQUIRED', error: 'لا يمكن استكمال الترحيل دون مسار ملف حالة الاستئناف الأصلي.' };
+  }
+  if (resume && !backupExists) {
+    return { ok: false, code: 'RESUME_BACKUP_NOT_FOUND', error: 'لا توجد نسخة احتياطية سابقة بهذا المسار؛ أوقف الاستئناف واختر مساراً جديداً لبدء ترحيل مستقل.' };
+  }
   if (backupExists && !resume) {
     return {
       ok: false,
@@ -428,6 +434,17 @@ export async function runFinancialMigration(
   // 1) Save full reversible backup ONLY when creating a new run (NEVER overwrite existing backup on resume!)
   const serializedBackup = JSON.stringify(plan.backup, null, 2);
   summary.backupChecksum = crypto.createHash('sha256').update(serializedBackup, 'utf8').digest('hex');
+  if (resume) {
+    const savedBackup = typeof adapter.loadBackup === 'function'
+      ? await adapter.loadBackup(backupPath)
+      : JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+    if (!savedBackup) {
+      return { ok: false, code: 'RESUME_BACKUP_NOT_FOUND', error: 'تعذر قراءة النسخة الاحتياطية الأصلية للاستئناف.' };
+    }
+    summary.backupChecksum = crypto.createHash('sha256')
+      .update(JSON.stringify(savedBackup, null, 2), 'utf8')
+      .digest('hex');
+  }
   if (!backupExists) {
     if (typeof adapter.saveBackup === 'function') {
       await adapter.saveBackup(backupPath, plan.backup);
@@ -441,17 +458,35 @@ export async function runFinancialMigration(
     }
   }
 
-  const state =
-    resume && resumeStatePath && typeof adapter.loadResumeState === 'function'
-      ? (await adapter.loadResumeState(resumeStatePath)) || { copiedKeys: [], strippedKeys: [] }
-      : resume && resumeStatePath && fs.existsSync(resumeStatePath)
+  const loadedState = resume && resumeStatePath && typeof adapter.loadResumeState === 'function'
+    ? await adapter.loadResumeState(resumeStatePath)
+    : resume && resumeStatePath && fs.existsSync(resumeStatePath)
       ? JSON.parse(fs.readFileSync(resumeStatePath, 'utf8'))
-      : { copiedKeys: [], strippedKeys: [] };
-
+      : null;
+  if (resume && (
+    !loadedState
+    || loadedState.backupPath !== backupPath
+    || loadedState.backupChecksum !== summary.backupChecksum
+    || !Array.isArray(loadedState.copiedKeys)
+    || !Array.isArray(loadedState.strippedKeys)
+  )) {
+    return {
+      ok: false,
+      code: 'RESUME_STATE_MISMATCH',
+      error: 'ملف حالة الاستئناف غير موجود أو لا يطابق النسخة الاحتياطية الأصلية؛ تم إيقاف الاستكمال دون كتابة.',
+    };
+  }
+  const state = loadedState || { copiedKeys: [], strippedKeys: [] };
   const copiedSet = new Set(state.copiedKeys || []);
   const strippedSet = new Set(state.strippedKeys || []);
   const persistState = async () => {
-    const next = { updatedAt: nowIso, copiedKeys: Array.from(copiedSet), strippedKeys: Array.from(strippedSet) };
+    const next = {
+      updatedAt: nowIso,
+      backupPath,
+      backupChecksum: summary.backupChecksum,
+      copiedKeys: Array.from(copiedSet),
+      strippedKeys: Array.from(strippedSet),
+    };
     if (!resumeStatePath) return;
     if (typeof adapter.saveResumeState === 'function') {
       await adapter.saveResumeState(resumeStatePath, next);
@@ -460,6 +495,9 @@ export async function runFinancialMigration(
       fs.writeFileSync(resumeStatePath, JSON.stringify(next, null, 2), 'utf8');
     }
   };
+  // Persist an empty checkpoint before the first Firestore write so an
+  // interrupted first copy can be resumed against this exact backup.
+  if (!resume) await persistState();
 
   // Helper checking if an already-existing isolated document conflicts with the migration payload
   const hasConflict = (existing, expected, collection) => {
