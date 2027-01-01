@@ -162,7 +162,7 @@ test('2. Migration engine enforces confirmOwner internally AND aborts on lineCos
   const mismatch = await runFinancialMigration(adapter, { mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/mismatch.json' });
   assert.equal(mismatch.ok, false);
   assert.equal(mismatch.code, 'VERIFICATION_MISMATCH_ABORTED_BEFORE_STRIP');
-  assert.equal(mismatch.mismatches[0].reason, 'sale_financial_or_lineCosts_mismatch');
+  assert.equal(mismatch.mismatches[0].reason, 'sale_financial_lineCosts_or_productIds_mismatch');
   assert.equal(adapter.store.sales.s1.costTotal, 40);
   assert.equal(adapter.store.sales.s1.items[0].costPrice, 40);
 });
