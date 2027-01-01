@@ -68,7 +68,10 @@ function makeMockAdapter(seed) {
       if (setFields) Object.assign(target, structuredClone(setFields));
     },
     async patchDoc(col, id, patch) {
-      store[col][id] = { ...(store[col][id] || {}), ...structuredClone(patch) };
+      const next = structuredClone(patch);
+      if (corruptField) corruptField(col, id, next);
+      if (!store[col]) store[col] = {};
+      store[col][id] = { ...(store[col][id] || {}), ...next };
     },
     async deleteDoc(col, id) {
       if (store[col]) delete store[col][id];
@@ -165,7 +168,7 @@ test('2. Migration engine enforces confirmOwner internally AND aborts on lineCos
   adapter.setCorruptField((col, _id, next) => {
     if (col === 'saleFinancials') next.lineCosts = [999];
   });
-  const mismatch = await runFinancialMigration(adapter, { mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/mismatch.json' });
+  const mismatch = await runFinancialMigration(adapter, { mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/mismatch.json', resumeStatePath: '/bk/mismatch-state.json' });
   assert.equal(mismatch.ok, false);
   assert.equal(mismatch.code, 'VERIFICATION_MISMATCH_ABORTED_BEFORE_STRIP');
   assert.equal(mismatch.mismatches[0].reason, 'sale_financial_lineCosts_or_productIds_mismatch');
@@ -226,7 +229,7 @@ test('3. Full apply isolates all 4 collections + transactions, refuses backup ov
   const overwriteBlocked = await runFinancialMigration(adapter, {
     mode: 'apply',
     confirmOwner: 'o1',
-    backupPath: '/bk/prod.json',
+    backupPath: '/bk/prod.json', resumeStatePath: '/bk/prod-state.json',
   });
   assert.equal(overwriteBlocked.ok, false);
   assert.equal(overwriteBlocked.code, 'BACKUP_ALREADY_EXISTS_REFUSING_OVERWRITE');
@@ -490,7 +493,7 @@ test('7. Migration detects conflicting isolated doc, sanitizes legacy purchase n
   const conflictRes = await runFinancialMigration(conflictAdapter, {
     mode: 'apply',
     confirmOwner: 'o1',
-    backupPath: '/bk/conflict.json',
+    backupPath: '/bk/conflict.json', resumeStatePath: '/bk/conflict-state.json',
   });
   assert.equal(conflictRes.ok, false);
   assert.equal(conflictRes.code, 'ISOLATED_DOC_CONFLICT_ABORTED');
@@ -513,7 +516,7 @@ test('7. Migration detects conflicting isolated doc, sanitizes legacy purchase n
   const saleLineConflict = await runFinancialMigration(saleLineConflictAdapter, {
     mode: 'apply',
     confirmOwner: 'o1',
-    backupPath: '/bk/sale-line-conflict.json',
+    backupPath: '/bk/sale-line-conflict.json', resumeStatePath: '/bk/sale-line-conflict-state.json',
   });
   assert.equal(saleLineConflict.ok, false);
   assert.equal(saleLineConflict.code, 'ISOLATED_DOC_CONFLICT_ABORTED');
@@ -536,7 +539,7 @@ test('7. Migration detects conflicting isolated doc, sanitizes legacy purchase n
   const transactionLineConflict = await runFinancialMigration(transactionLineConflictAdapter, {
     mode: 'apply',
     confirmOwner: 'o1',
-    backupPath: '/bk/transaction-line-conflict.json',
+    backupPath: '/bk/transaction-line-conflict.json', resumeStatePath: '/bk/transaction-line-conflict-state.json',
   });
   assert.equal(transactionLineConflict.ok, false);
   assert.equal(transactionLineConflict.code, 'ISOLATED_DOC_CONFLICT_ABORTED');
@@ -582,12 +585,12 @@ test('8. Migration resumes safely after a simulated mid-run crash without re-cop
       p2: { ownerId: 'o1', costPrice: 20 },
     },
   });
-  const origSetDoc = adapter.setDoc.bind(adapter);
+  const origPatchDoc = adapter.patchDoc.bind(adapter);
   let calls = 0;
-  adapter.setDoc = async (col, id, data) => {
+  adapter.patchDoc = async (col, id, data) => {
     calls += 1;
     if (calls === 2) throw new Error('SIMULATED_CRASH_MID_COPY');
-    return origSetDoc(col, id, data);
+    return origPatchDoc(col, id, data);
   };
 
   await assert.rejects(
@@ -604,8 +607,8 @@ test('8. Migration resumes safely after a simulated mid-run crash without re-cop
   assert.equal(adapter.store.products.p1.costPrice, 10); // not stripped yet!
   assert.equal(adapter.store.products.p2.costPrice, 20);
 
-  // Restore healthy setDoc and resume
-  adapter.setDoc = origSetDoc;
+  // Restore healthy patchDoc and resume
+  adapter.patchDoc = origPatchDoc;
   const resumed = await runFinancialMigration(adapter, {
     mode: 'apply',
     confirmOwner: 'o1',
@@ -1405,4 +1408,188 @@ test('22. Server return profit excludes VAT and prorates discount', async () => 
   assert.equal(result.ok, true);
   assert.equal(adapter.store.transactionFinancials.t_vat.costTotal, -60);
   assert.equal(adapter.store.transactionFinancials.t_vat.profit, -30);
+});
+
+test('23. Migration merges isolated docs, sweeps nested sensitive fields, and rollback preserves prior isolated fields', async () => {
+  const adapter = makeMockAdapter({
+    products: {
+      p1: {
+        ownerId: 'o1', costPrice: 40, lastPurchasePrice: 38,
+        meta: { supplierPrice: 37, nested: [{ unitCost: 36, label: 'keep' }] },
+      },
+    },
+    productFinancials: {
+      p1: { ownerId: 'o1', lastPurchaseAt: '2026-12-01T00:00:00.000Z', auditTag: 'keep-me' },
+    },
+    sales: {
+      s1: {
+        ownerId: 'o1', costTotal: 40, profit: 60,
+        items: [{ productId: 'p1', qty: 1, unitPrice: 100, costPrice: 40, detail: { profit: 60, label: 'keep' } }],
+        extra: { internalNote: 'nested secret', visible: true },
+      },
+    },
+  });
+  const applied = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/nested.json', resumeStatePath: '/bk/nested-state.json',
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(adapter.store.productFinancials.p1.costPrice, 40);
+  assert.equal(adapter.store.productFinancials.p1.lastPurchasePrice, 38);
+  assert.equal(adapter.store.productFinancials.p1.auditTag, 'keep-me');
+  assert.deepEqual(adapter.store.products.p1.meta, { nested: [{ label: 'keep' }] });
+  assert.deepEqual(adapter.store.sales.s1.extra, { visible: true });
+  assert.deepEqual(adapter.store.sales.s1.items[0].detail, { label: 'keep' });
+
+  const rollback = await runFinancialMigration(adapter, {
+    mode: 'rollback', confirmOwner: 'o1', backupPath: '/bk/nested.json',
+  });
+  assert.equal(rollback.ok, true);
+  assert.equal(adapter.store.products.p1.costPrice, 40);
+  assert.equal(adapter.store.products.p1.meta.supplierPrice, 37);
+  assert.equal(adapter.store.productFinancials.p1.auditTag, 'keep-me');
+  assert.equal(adapter.store.productFinancials.p1.lastPurchaseAt, '2026-12-01T00:00:00.000Z');
+  assert.equal('costPrice' in adapter.store.productFinancials.p1, false);
+  assert.equal(adapter.store.sales.s1.extra.internalNote, 'nested secret');
+});
+
+test('24. Migration resume is bound to original plan and rejects source or new legacy changes', async () => {
+  const adapter = makeMockAdapter({
+    products: { p1: { ownerId: 'o1', costPrice: 10 }, p2: { ownerId: 'o1', costPrice: 20 } },
+  });
+  const originalPatch = adapter.patchDoc.bind(adapter);
+  let calls = 0;
+  adapter.patchDoc = async (...args) => {
+    calls += 1;
+    if (calls === 2) throw new Error('SIMULATED_CRASH');
+    return originalPatch(...args);
+  };
+  await assert.rejects(() => runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/bind.json', resumeStatePath: '/bk/bind-state.json',
+  }), /SIMULATED_CRASH/);
+  adapter.patchDoc = originalPatch;
+  adapter.store.products.p2.costPrice = 21;
+  const changed = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/bind.json', resume: true, resumeStatePath: '/bk/bind-state.json',
+  });
+  assert.equal(changed.ok, false);
+  assert.equal(changed.code, 'RESUME_SOURCE_CHANGED');
+  assert.equal(adapter.store.productFinancials.p2, undefined);
+
+  adapter.store.products.p2.costPrice = 20;
+  adapter.store.products.p3 = { ownerId: 'o1', costPrice: 30 };
+  const newLegacy = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/bind.json', resume: true, resumeStatePath: '/bk/bind-state.json',
+  });
+  assert.equal(newLegacy.ok, false);
+  assert.equal(newLegacy.code, 'RESUME_NEW_LEGACY_DOCS');
+  delete adapter.store.products.p3;
+  const resumed = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/bind.json', resume: true, resumeStatePath: '/bk/bind-state.json',
+  });
+  assert.equal(resumed.ok, true);
+});
+
+test('25. Rollback refuses to overwrite later public or isolated edits', async () => {
+  const adapter = makeMockAdapter({
+    sales: {
+      s1: { ownerId: 'o1', costTotal: 40, profit: 60, items: [{ productId: 'p1', qty: 1, unitPrice: 100, costPrice: 40 }] },
+    },
+  });
+  const applied = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/later.json', resumeStatePath: '/bk/later-state.json',
+  });
+  assert.equal(applied.ok, true);
+  adapter.store.sales.s1.items[0].qty = 2;
+  const publicConflict = await runFinancialMigration(adapter, {
+    mode: 'rollback', confirmOwner: 'o1', backupPath: '/bk/later.json',
+  });
+  assert.equal(publicConflict.ok, false);
+  assert.equal(publicConflict.code, 'ROLLBACK_LATER_EDIT_CONFLICT');
+  assert.equal(adapter.store.sales.s1.items[0].qty, 2);
+  assert.equal(adapter.store.saleFinancials.s1.costTotal, 40);
+
+  adapter.store.sales.s1.items[0].qty = 1;
+  adapter.store.saleFinancials.s1.costTotal = 41;
+  const isolatedConflict = await runFinancialMigration(adapter, {
+    mode: 'rollback', confirmOwner: 'o1', backupPath: '/bk/later.json',
+  });
+  assert.equal(isolatedConflict.ok, false);
+  assert.equal(isolatedConflict.code, 'ROLLBACK_LATER_EDIT_CONFLICT');
+  assert.equal(adapter.store.saleFinancials.s1.costTotal, 41);
+});
+
+test('26. Firestore REST migration adapter paginates complete collections', async () => {
+  const { createFirestoreRestMigrationAdapter } = await import('../scripts/migrate-financials.mjs');
+  const offsets = [];
+  const adapter = createFirestoreRestMigrationAdapter({
+    projectId: 'test-project', databaseId: 'osama-mobile-db', ownerId: 'o1',
+    getAccessToken: async () => 'test-token',
+    fetchImpl: async (_url, options) => {
+      const query = JSON.parse(options.body).structuredQuery;
+      offsets.push(query.offset);
+      const count = query.offset === 0 ? 300 : 2;
+      return {
+        ok: true,
+        async json() {
+          return Array.from({ length: count }, (_, index) => ({
+            document: {
+              name: `projects/test-project/databases/osama-mobile-db/documents/products/p${query.offset + index}`,
+              fields: { ownerId: { stringValue: 'o1' } },
+            },
+          }));
+        },
+      };
+    },
+  });
+  const docs = await adapter.listDocs('products');
+  assert.equal(docs.length, 302);
+  assert.deepEqual(offsets, [0, 300]);
+});
+
+test('27. Migration rejects invalid historical values instead of normalizing them', async () => {
+  const adapter = makeMockAdapter({
+    products: { p_bad: { ownerId: 'o1', costPrice: -5 } },
+    sales: { s_bad: { ownerId: 'o1', items: [{ productId: 'p1', qty: 1, unitPrice: 100, costPrice: '40' }], internalNote: 'x'.repeat(501) } },
+  });
+  const dry = await runFinancialMigration(adapter, { mode: 'dry-run' });
+  assert.equal(dry.ok, false);
+  assert.equal(dry.code, 'MIGRATION_VALIDATION_FAILED');
+  assert.ok(dry.validationErrors.length >= 3);
+  const applied = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/invalid.json', resumeStatePath: '/bk/invalid-state.json',
+  });
+  assert.equal(applied.ok, false);
+  assert.equal(applied.code, 'MIGRATION_VALIDATION_FAILED');
+  assert.equal(adapter.store.products.p_bad.costPrice, -5);
+  assert.equal(Object.keys(adapter.store.productFinancials).length, 0);
+});
+
+test('28. Migration preserves absent totals and REST writes carry atomic preconditions', async () => {
+  const plan = buildFinancialMigrationPlan({
+    products: [{ id: 'p1', ownerId: 'o1', lastPurchasePrice: 38 }],
+    sales: [{ id: 's1', ownerId: 'o1', items: [{ productId: 'p1', qty: 1, unitPrice: 100, costPrice: 40 }] }],
+    repairs: [{ id: 'r1', ownerId: 'o1', partsLog: [{ productId: 'p1', qty: 1, cost: 25 }] }],
+    transactions: [],
+  });
+  assert.equal('costPrice' in plan.writes.find((w) => w.collection === 'productFinancials').data, false);
+  assert.equal('costTotal' in plan.writes.find((w) => w.collection === 'saleFinancials').data, false);
+  assert.equal('profit' in plan.writes.find((w) => w.collection === 'saleFinancials').data, false);
+  assert.equal('partsCost' in plan.writes.find((w) => w.collection === 'repairFinancials').data, false);
+
+  const { createFirestoreRestMigrationAdapter } = await import('../scripts/migrate-financials.mjs');
+  const urls = [];
+  const adapter = createFirestoreRestMigrationAdapter({
+    projectId: 'test-project', databaseId: 'osama-mobile-db', ownerId: 'o1',
+    getAccessToken: async () => 'test-token',
+    fetchImpl: async (url) => {
+      urls.push(String(url));
+      return { ok: true, async json() { return {}; } };
+    },
+  });
+  await adapter.patchDoc('productFinancials', 'p1', { ownerId: 'o1', costPrice: 40 }, { mustNotExist: true });
+  await adapter.patchDoc('productFinancials', 'p2', { costPrice: 41 }, { expectedUpdateTime: '2027-01-01T00:00:00.000000Z' });
+  await adapter.deleteDoc('productFinancials', 'p3', { expectedUpdateTime: '2027-01-01T00:00:00.000000Z' });
+  assert.match(urls[0], /currentDocument\.exists=false/);
+  assert.match(urls[1], /currentDocument\.updateTime=/);
+  assert.match(urls[2], /currentDocument\.updateTime=/);
 });

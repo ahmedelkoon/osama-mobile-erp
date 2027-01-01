@@ -933,8 +933,11 @@ export function ReportsAndSettingsPage({
       ownerPinHash?: string;
       ownerPinSalt?: string;
     };
+    const sensitiveIncluded = isOwner || currentAppUser?.canViewCosts === true;
     const payload = {
       schemaVersion: 2,
+      costsIncluded: sensitiveIncluded,
+      sensitiveIncluded,
       exportedAt: new Date().toISOString(),
       shopName: settings.shopName,
       counts: {

@@ -642,6 +642,9 @@ interface StoreContextValue {
   userTablePrefs: Record<string, UserTableColumnPrefs>;
   saveUserTablePrefs: (tableKey: string, prefs: UserTableColumnPrefs) => void;
   restoreBackupJson: (backup: {
+    schemaVersion?: number;
+    costsIncluded?: boolean;
+    sensitiveIncluded?: boolean;
     products?: Product[];
     customers?: Customer[];
     repairs?: RepairTicket[];
@@ -1506,6 +1509,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const deleteProduct = async (id: string): Promise<boolean> => {
     const u = await ensureUser();
     if (!u) return false;
+    if (!isOwnerSessionFlag) {
+      pushToast('حذف الصنف للمالك فقط؛ يمكنك تعطيله (غير نشط) بدلاً من حذفه.', 'error');
+      return false;
+    }
     const prod = products.find((p) => p.id === id);
     if (prod && prod.qty > 0) {
       pushToast(
@@ -1531,11 +1538,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
     try {
-      await deleteDoc(doc(db, 'products', id));
-      if (isOwnerSessionFlag) {
-        await deleteDoc(doc(db, 'productFinancials', id)).catch(() => {});
-      }
-      await deleteDoc(doc(db, 'publicStoreItems', id)).catch(() => {});
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'products', id));
+      batch.delete(doc(db, 'productFinancials', id));
+      batch.delete(doc(db, 'publicStoreItems', id));
+      await batch.commit();
       void logAudit('حذف صنف', 'product', prod?.sku || id, prod?.name || id, 'تم الحذف');
       pushToast('تم حذف الصنف من المخزن', 'info');
       return true;
@@ -1839,17 +1846,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const saleRef = operationDocRef('sales', 'sale', payload.operationId);
+      const saleResult = await runTransaction(db, async (transaction) => {
       if (isValidOperationId(payload.operationId)) {
-        const existingSale = await getDoc(saleRef);
+        const existingSale = await transaction.get(saleRef);
         if (existingSale.exists()) {
           const existingData = existingSale.data() as Omit<Sale, 'id'>;
           if (existingData.ownerId === u.uid && existingData.operationId === payload.operationId) {
-            return { id: saleRef.id, ...existingData, items: structuredItems, costTotal: canViewCostsSessionFlag ? costTotal : 0, profit: canViewCostsSessionFlag ? profit : 0 };
+            return { sale: { id: saleRef.id, ...existingData, items: structuredItems, costTotal: canViewCostsSessionFlag ? costTotal : 0, profit: canViewCostsSessionFlag ? profit : 0 } as Sale, createdTradeInId: '', depletedStoreIds: [] as string[], alreadyExisted: true };
           }
           throw new Error('مفتاح العملية مستخدم لفاتورة أخرى — أعد فتح المسودة وحاول من جديد.');
         }
       }
-      const batch = writeBatch(db);
+      const batch = transaction as unknown as ReturnType<typeof writeBatch>;
       batch.set(saleRef, publicSaleData);
       if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'saleFinancials', saleRef.id), {
@@ -1884,11 +1892,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           for (const [pid, deductQty] of qtyByProduct.entries()) {
             const existing = products.find((p) => p.id === pid);
             if (existing && deductQty > existing.qty) {
-              pushToast(
-                `الكمية المطلوبة من "${existing.name}" (${deductQty}) أكبر من المتاح بالمخزن (${existing.qty})!`,
-                'error'
-              );
-              return null;
+              throw new Error(`الكمية المطلوبة من "${existing.name}" (${deductQty}) أكبر من المتاح بالمخزن (${existing.qty})!`);
             }
           }
         }
@@ -1981,14 +1985,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      await batch.commit();
+        return { sale: { id: saleRef.id, ...saleData } as Sale, createdTradeInId, depletedStoreIds, alreadyExisted: false };
+      });
+      if (saleResult.alreadyExisted) return saleResult.sale;
       if (!canWriteCostsSessionFlag) {
         warnIfFinancialSyncQueued(await notifyServerFinancialSync('sale', saleRef.id));
-        if (createdTradeInId) {
-          warnIfFinancialSyncQueued(await notifyServerFinancialSync('trade_in_product', createdTradeInId));
+        if (saleResult.createdTradeInId) {
+          warnIfFinancialSyncQueued(await notifyServerFinancialSync('trade_in_product', saleResult.createdTradeInId));
         }
       }
-      for (const pid of depletedStoreIds) {
+      for (const pid of saleResult.depletedStoreIds) {
         void deleteDoc(doc(db, 'publicStoreItems', pid)).catch(() => {});
       }
       if (status === 'completed' && payload.customerId && settings.rememberCustomerPrice !== false) {
@@ -2019,9 +2025,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : `تم تسجيل الفاتورة ${invoiceNo} بنجاح!`,
         'success'
       );
-      return { id: saleRef.id, ...saleData };
+      return saleResult.sale;
     } catch (err) {
-      pushToast('تعذّر حفظ الفاتورة — راجع البيانات أو الصلاحيات أو الاتصال وأعد المحاولة', 'error');
+      const msg = err instanceof Error ? err.message : '';
+      pushToast(msg.startsWith('الكمية المطلوبة') || msg.startsWith('مفتاح العملية') ? msg : 'تعذّر حفظ الفاتورة — راجع البيانات أو الصلاحيات أو الاتصال وأعد المحاولة', 'error');
       handleFirestoreError(err, OperationType.WRITE, 'sales');
     }
   };
@@ -2802,6 +2809,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const createdTxResult = await runTransaction(db, async (transaction) => {
+        if (isValidOperationId(operationId)) {
+          const existingTx = await transaction.get(txRef);
+          if (existingTx.exists()) {
+            const data = existingTx.data() as Omit<Transaction, 'id'>;
+            if (data.ownerId === u.uid && data.operationId === operationId) return { tx: { id: txRef.id, ...data } as Transaction, exchangeSaleId: '' };
+            throw new Error('مفتاح العملية مستخدم لعملية أخرى — أعد فتح المسودة وحاول من جديد.');
+          }
+        }
         const saleSnap = await transaction.get(saleRef);
         if (!saleSnap.exists()) {
           throw new Error('لم يتم العثور على الفاتورة في قاعدة البيانات.');
@@ -3807,7 +3822,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
         : [];
 
-      await runTransaction(db, async (transaction) => {
+      const createdPayment = await runTransaction(db, async (transaction) => {
+        if (isValidOperationId(operationId)) {
+          const existingTx = await transaction.get(txRef);
+          if (existingTx.exists()) return false;
+        }
         const custSnap = await transaction.get(doc(db, 'customers', customer.id));
         if (!custSnap.exists()) throw new Error('الحساب غير موجود.');
         const freshCustomer = custSnap.data() as Customer;
@@ -3864,8 +3883,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdByUid: u.uid,
           createdAt: ts,
         });
+        return true;
       });
-      pushToast(
+      if (createdPayment) pushToast(
         dir === 'out'
           ? `تم صرف ${cleanAmount} ${cur} لـ ${customer.name}`
           : `تم تحصيل ${cleanAmount} ${cur} من ${customer.name}`,
@@ -3897,7 +3917,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const existing = await getDoc(txRef);
         if (existing.exists()) return true;
       }
-      await runTransaction(db, async (transaction) => {
+      const createdAdjustment = await runTransaction(db, async (transaction) => {
+        if (isValidOperationId(operationId)) {
+          const existingTx = await transaction.get(txRef);
+          if (existingTx.exists()) return false;
+        }
         const snap = await transaction.get(doc(db, 'customers', id));
         if (!snap.exists()) throw new Error('الحساب غير موجود.');
         const cust = snap.data() as Customer;
@@ -3920,8 +3944,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdByUid: u.uid,
           createdAt: nowIso(),
         });
+        return true;
       });
-      pushToast('تم تسجيل قيد تسوية الرصيد', 'success');
+      if (createdAdjustment) pushToast('تم تسجيل قيد تسوية الرصيد', 'success');
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -4310,6 +4335,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
       const created = await runTransaction(db, async (transaction) => {
+      if (isValidOperationId(operationId)) {
+        const existingTx = await transaction.get(txRef);
+        if (existingTx.exists()) {
+          const data = existingTx.data() as Omit<Transaction, 'id'>;
+          if (data.ownerId === u.uid && data.operationId === operationId) return { id: txRef.id, ...data };
+          throw new Error('مفتاح العملية مستخدم لفاتورة أخرى — أعد فتح المسودة وحاول من جديد.');
+        }
+      }
       const freshProducts = new Map<string, Product>();
       const freshCosts = new Map<string, number>();
       for (const pid of new Set(valid.map((i) => i.productId))) {
@@ -4368,7 +4401,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       const summary = valid.map((i) => `${i.name} (×${i.qty})`).join('، ');
-      const txRef = doc(collection(db, 'transactions'));
       const txPayload: Omit<Transaction, 'id'> = {
         ownerId: u.uid,
         refNo,
@@ -4555,6 +4587,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const createdTx = await runTransaction(db, async (transaction) => {
+        if (isValidOperationId(operationId)) {
+          const existingTx = await transaction.get(retTxRef);
+          if (existingTx.exists()) {
+            const data = existingTx.data() as Omit<Transaction, 'id'>;
+            if (data.ownerId === u.uid && data.operationId === operationId) return { id: retTxRef.id, ...data };
+            throw new Error('مفتاح العملية مستخدم لعملية أخرى — أعد فتح المسودة وحاول من جديد.');
+          }
+        }
         const purSnap = await transaction.get(purRef);
         if (!purSnap.exists()) {
           throw new Error('لم يتم العثور على فاتورة الشراء.');
@@ -5220,7 +5260,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const existing = await getDoc(outRef);
         if (existing.exists()) return true;
       }
-      const batch = writeBatch(db);
+      const createdTransfer = await runTransaction(db, async (transaction) => {
+      if (isValidOperationId(payload.operationId)) {
+        const existingTx = await transaction.get(outRef);
+        if (existingTx.exists()) return false;
+      }
+      const batch = transaction as unknown as ReturnType<typeof writeBatch>;
       batch.set(outRef, {
         ownerId: u.uid,
         refNo: `${refBase}-OUT`,
@@ -5253,8 +5298,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdByUid: u.uid,
         createdAt: ts,
       });
-      await batch.commit();
-      pushToast(`تم تحويل ${amount.toLocaleString('en-US')} ${cur} من "${payload.fromWallet}" إلى "${effectiveTo}"`, 'success');
+      return true;
+      });
+      if (createdTransfer) pushToast(`تم تحويل ${amount.toLocaleString('en-US')} ${cur} من "${payload.fromWallet}" إلى "${effectiveTo}"`, 'success');
       return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
@@ -5594,13 +5640,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       typeof id === 'string' && /^[A-Za-z0-9_-]{4,128}$/.test(id);
     const ts = nowIso();
     let totalRestored = 0;
+    const sensitiveIncluded = backup.sensitiveIncluded === true || backup.costsIncluded === true;
 
     try {
       // Restore is owner-only (checked above). Merge writes below carry
       // deleteField() for every legacy sensitive field so restoring over an
       // existing public doc can never keep its old cost/profit/note values;
-      // isolated financial/private docs absent from the backup are deleted
-      // explicitly instead of leaving stale values behind.
+      // Isolated financial/private values are written only when the backup
+      // explicitly says sensitive values were included. A backup exported
+      // without cost access therefore cannot zero existing costs; existing
+      // isolated docs absent from the backup are preserved, not deleted.
       const ops: { col: string; id?: string; data?: Record<string, unknown>; delete?: boolean }[] = [];
       const collectionsToCheck: [string, unknown][] = [
         ['products', backup.products], ['customers', backup.customers], ['repairs', backup.repairs],
@@ -5673,7 +5722,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               updatedAt: ts,
             },
           });
-          if (isValidDocId(p.id) && typeof p.costPrice === 'number' && Number.isFinite(p.costPrice)) {
+          if (sensitiveIncluded && isValidDocId(p.id) && typeof p.costPrice === 'number' && Number.isFinite(p.costPrice)) {
             ops.push({
               col: 'productFinancials',
               id: p.id,
@@ -5752,7 +5801,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               updatedAt: ts,
             },
           });
-          if (isValidDocId(r.id) && (typeof r.partsCost === 'number' || (Array.isArray(r.partsLog) && r.partsLog.some((pl) => typeof pl.cost === 'number')))) {
+          if (sensitiveIncluded && isValidDocId(r.id) && (typeof r.partsCost === 'number' || (Array.isArray(r.partsLog) && r.partsLog.some((pl) => typeof pl.cost === 'number')))) {
             ops.push({
               col: 'repairFinancials',
               id: r.id,
@@ -5821,7 +5870,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (isValidDocId(sid)) {
             const hasSaleCosts = typeof sCost === 'number' || typeof sProfit === 'number' ||
               (Array.isArray(sItems) && sItems.some((li) => typeof li.costPrice === 'number'));
-            if (hasSaleCosts) {
+            if (sensitiveIncluded && hasSaleCosts) {
               ops.push({
                 col: 'saleFinancials',
                 id: sid,
@@ -5839,7 +5888,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 },
               });
             }
-            if (typeof sNote === 'string') {
+            if (sensitiveIncluded && typeof sNote === 'string') {
               ops.push({
                 col: 'salePrivateNotes',
                 id: sid,
@@ -5913,7 +5962,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             if (Array.isArray(t.items) && t.items.length > 0) {
               finData.lineProductIds = t.items.map((li) => String(li?.productId || ''));
             }
-            if (hasFin && canWriteCostsSessionFlag) {
+            if (sensitiveIncluded && hasFin && canWriteCostsSessionFlag) {
               ops.push({ col: 'transactionFinancials', id: safeId, data: finData });
             }
           }

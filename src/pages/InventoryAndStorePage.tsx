@@ -1539,10 +1539,10 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                       تعديل
                     </button>
                     <button
-                      disabled={p.qty > 0}
+                      disabled={!isOwner || p.qty > 0}
                       onClick={() => void handleDeleteProduct(p)}
                       className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
-                      title={p.qty > 0 ? 'غير متاح الحذف — الصنف له كمية في المخزن' : 'حذف الصنف'}
+                      title={!isOwner ? 'حذف الصنف للمالك فقط' : p.qty > 0 ? 'غير متاح الحذف — الصنف له كمية في المخزن' : 'حذف الصنف'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1638,10 +1638,10 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                           تعديل الصنف
                         </button>
                         <button
-                          disabled={p.qty > 0}
+                          disabled={!isOwner || p.qty > 0}
                           onClick={() => void handleDeleteProduct(p)}
                           className="px-3.5 py-2 rounded-xl bg-rose-500/10 text-rose-500 disabled:opacity-30 disabled:cursor-not-allowed"
-                          title={p.qty > 0 ? 'غير متاح الحذف — الصنف له كمية في المخزن' : 'حذف الصنف'}
+                          title={!isOwner ? 'حذف الصنف للمالك فقط' : p.qty > 0 ? 'غير متاح الحذف — الصنف له كمية في المخزن' : 'حذف الصنف'}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
