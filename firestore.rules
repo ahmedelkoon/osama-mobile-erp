@@ -946,7 +946,7 @@ service cloud.firestore {
 
     match /products/{productId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice', 'lastPurchasePrice']);
-      allow delete: if isWorkspaceOwner(resource.data.ownerId) && resource.data.qty <= 0;
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if request.resource.data.keys().hasAny(['costPrice', 'lastPurchasePrice'])
         ? false
         : canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
@@ -1154,8 +1154,10 @@ service cloud.firestore {
 
     match /sales/{saleId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers'], resource.data, ['costTotal', 'profit', 'internalNote']);
-      // Invoices are accounting records: void/return them, never delete directly.
-      allow delete: if false;
+      // Invoices are accounting records: void/return them, never delete
+      // directly. The sole exception is the owner-only data-reset policy,
+      // which requires a downloaded backup + archive manifest in the app.
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if request.resource.data.keys().hasAny(['costTotal', 'profit', 'internalNote'])
         ? false
         : canCreateSale(request.resource.data);
@@ -1164,11 +1166,12 @@ service cloud.firestore {
 
     match /repairs/{repairId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'repairs', 'reports', 'customers', 'staff'], resource.data, ['partsCost']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId)
+      allow delete: if isWorkspaceOwner(resource.data.ownerId)
+        || (isWorkspaceManager(resource.data.ownerId)
         && resource.data.status != 'delivered'
         && resource.data.get('paidAmount', resource.data.get('deposit', 0)) == 0
         && resource.data.get('deposit', 0) == 0
-        && (!('partsLog' in resource.data) || resource.data.partsLog.size() == 0);
+        && (!('partsLog' in resource.data) || resource.data.partsLog.size() == 0));
       allow create: if request.resource.data.keys().hasAny(['partsCost'])
         ? false
         : canWriteWithAnyTab(request.resource.data.ownerId, ['repairs'])
@@ -1182,8 +1185,9 @@ service cloud.firestore {
 
     match /installments/{contractId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'installments', 'reports', 'customers']);
-      // Contracts are accounting records and must not disappear without reversal.
-      allow delete: if false;
+      // Contracts are accounting records and must not disappear without
+      // reversal, except under the owner-only data-reset policy.
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['installments'])
         && isValidInstallment(request.resource.data);
       allow update: if canWriteWithAnyTab(resource.data.ownerId, ['installments'])
@@ -1202,7 +1206,7 @@ service cloud.firestore {
 
     match /customers/{customerId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'installments', 'customers', 'reports']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.balance == 0;
+      allow delete: if isWorkspaceOwner(resource.data.ownerId) || (isWorkspaceManager(resource.data.ownerId) && resource.data.balance == 0);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['customers'])
         && isValidCustomer(request.resource.data);
       allow update: if (
@@ -1218,7 +1222,8 @@ service cloud.firestore {
 
     match /transactions/{transactionId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports'], resource.data, ['costTotal', 'profit']);
-      allow delete: if false;
+      // Append-only for staff/managers; owner-only data reset may delete.
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if request.resource.data.keys().hasAny(['costTotal', 'profit'])
         ? false
         : canCreateTransaction(request.resource.data)
@@ -1374,7 +1379,7 @@ service cloud.firestore {
     match /shifts/{shiftId} {
       allow get, list: if isWorkspaceOwner(resource.data.ownerId)
         || isActiveWorkspaceMember(resource.data.ownerId);
-      allow delete: if false;
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
           || (isActiveWorkspaceMember(request.resource.data.ownerId)
             && memberDoc().role in ['manager', 'cashier', 'technician']))
@@ -1410,6 +1415,86 @@ service cloud.firestore {
         && isNonEmptyString(request.resource.data.createdAt, 64);
       allow update, delete: if false;
     }
+
+    function canApproveStocktake(ownerId) {
+      return isWorkspaceOwner(ownerId)
+        || (isActiveWorkspaceMember(ownerId)
+          && (memberDoc().role == 'manager'
+            || memberDoc().get('perms', {}).get('stocktake_add', false) == true
+            || memberDoc().get('perms', {}).get('stocktake_edit', false) == true));
+    }
+
+    match /stocktakes/{stocktakeId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'inventory', 'reports', 'sales']);
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
+      allow create: if canApproveStocktake(request.resource.data.ownerId)
+        && hasOnlyAllowedFields(request.resource.data, [
+          'ownerId', 'stocktakeNo', 'status', 'warehouse', 'category', 'reason',
+          'blindCount', 'lines', 'lineCount', 'varianceLineCount', 'shortageQty',
+          'surplusQty', 'netDiffQty', 'createdByName', 'createdByUid',
+          'createdAt', 'approvedAt', 'updatedAt'
+        ])
+        && isNonEmptyString(request.resource.data.ownerId, 128)
+        && isNonEmptyString(request.resource.data.stocktakeNo, 64)
+        && request.resource.data.status == 'draft'
+        && request.resource.data.warehouse in ['all', 'devices', 'accessories', 'parts', 'assets']
+        && isNonEmptyString(request.resource.data.reason, 300)
+        && request.resource.data.blindCount is bool
+        && request.resource.data.lines is list
+        && request.resource.data.lines.size() > 0
+        && request.resource.data.lines.size() <= 1000
+        && request.resource.data.lineCount == request.resource.data.lines.size()
+        && isNonEmptyString(request.resource.data.createdAt, 64)
+        && isNonEmptyString(request.resource.data.updatedAt, 64);
+      allow update: if canApproveStocktake(resource.data.ownerId)
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'stocktakeNo', 'warehouse', 'category', 'reason',
+          'blindCount', 'lines', 'lineCount', 'varianceLineCount',
+          'shortageQty', 'surplusQty', 'netDiffQty', 'createdByName',
+          'createdByUid', 'createdAt'
+        ])
+        && resource.data.status == 'draft'
+        && request.resource.data.status in ['approved', 'failed', 'cancelled']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'approvedAt', 'updatedAt'
+        ]);
+    }
+
+    match /dataArchives/{archiveId} {
+      allow get, list: if isWorkspaceOwner(resource.data.ownerId);
+      allow delete: if false;
+      allow create: if isWorkspaceOwner(request.resource.data.ownerId)
+        && hasOnlyAllowedFields(request.resource.data, [
+          'ownerId', 'scope', 'status', 'reason', 'backupFileName',
+          'backupChecksum', 'countsBefore', 'countsAffected',
+          'preservedCollections', 'actorName', 'actorUid', 'createdAt',
+          'completedAt', 'updatedAt'
+        ])
+        && request.resource.data.scope in ['goods', 'all']
+        && request.resource.data.status == 'started'
+        && isNonEmptyString(request.resource.data.reason, 300)
+        && isNonEmptyString(request.resource.data.backupFileName, 200)
+        && request.resource.data.backupChecksum is string
+        && request.resource.data.backupChecksum.matches('^[a-f0-9]{64}$')
+        && request.resource.data.countsBefore is map
+        && request.resource.data.countsAffected is map
+        && request.resource.data.preservedCollections is list
+        && isNonEmptyString(request.resource.data.createdAt, 64)
+        && isNonEmptyString(request.resource.data.updatedAt, 64);
+      allow update: if isWorkspaceOwner(resource.data.ownerId)
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'scope', 'reason', 'backupFileName', 'backupChecksum',
+          'countsBefore', 'preservedCollections', 'actorName', 'actorUid',
+          'createdAt'
+        ])
+        && resource.data.status == 'started'
+        && request.resource.data.status in ['completed', 'partial', 'failed']
+        && request.resource.data.countsAffected is map
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'countsAffected', 'completedAt', 'updatedAt'
+        ]);
+    }
+
 
     match /{document=**} {
       allow read, write: if false;

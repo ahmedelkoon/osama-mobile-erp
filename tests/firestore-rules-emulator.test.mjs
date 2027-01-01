@@ -370,7 +370,7 @@ test('8. Isolated financial line identity arrays are accepted with bounded size'
   }));
 });
 
-test('9. Nested sensitive fields and direct accounting-record deletes are denied', async () => {
+test('9. Nested sensitive fields denied; accounting deletes are owner-reset only', async () => {
   const nowIso = new Date().toISOString();
   const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
     email_verified: true,
@@ -421,8 +421,68 @@ test('9. Nested sensitive fields and direct accounting-record deletes are denied
   });
   await assertFails(mgrDb.collection('products').doc('p_delete').delete());
   await assertSucceeds(ownerDb.collection('products').doc('p_delete').delete());
-  await assertFails(ownerDb.collection('sales').doc('s_delete').delete());
+  await assertFails(mgrDb.collection('sales').doc('s_delete').delete());
+  await assertSucceeds(ownerDb.collection('sales').doc('s_delete').delete());
   await assertFails(mgrDb.collection('repairs').doc('r_delete_paid').delete());
   await assertSucceeds(mgrDb.collection('repairs').doc('r_delete_empty').delete());
-  await assertFails(ownerDb.collection('installments').doc('i_delete').delete());
+  await assertFails(mgrDb.collection('installments').doc('i_delete').delete());
+  await assertSucceeds(ownerDb.collection('installments').doc('i_delete').delete());
+});
+
+
+test('10. Stocktake documents and data archive manifests are permissioned and immutable', async () => {
+  const nowIso = new Date().toISOString();
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const stocktake = {
+    ownerId: OWNER_ID,
+    stocktakeNo: 'STK-TEST-1',
+    status: 'draft',
+    warehouse: 'parts',
+    category: 'الكل',
+    reason: 'جرد دوري',
+    blindCount: true,
+    lines: [{ productId: 'p1', sku: '1', name: 'صنف', warehouse: 'parts', category: 'قطع', systemQty: 10, countedQty: 7, diffQty: -3 }],
+    lineCount: 1,
+    varianceLineCount: 1,
+    shortageQty: 3,
+    surplusQty: 0,
+    netDiffQty: -3,
+    createdByName: 'مدير 1',
+    createdByUid: MANAGER_UID,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  await assertFails(cashierDb.collection('stocktakes').doc('stk_cashier').set(stocktake));
+  await assertSucceeds(mgrDb.collection('stocktakes').doc('stk_1').set(stocktake));
+  await assertSucceeds(mgrDb.collection('stocktakes').doc('stk_1').update({
+    status: 'approved', approvedAt: nowIso, updatedAt: nowIso,
+  }));
+  await assertFails(mgrDb.collection('stocktakes').doc('stk_1').delete());
+
+  const archive = {
+    ownerId: OWNER_ID,
+    scope: 'goods',
+    status: 'started',
+    reason: 'بدء تشغيل فعلي',
+    backupFileName: 'osama-erp-backup.json',
+    backupChecksum: 'a'.repeat(64),
+    countsBefore: { products: 2 },
+    countsAffected: {},
+    preservedCollections: ['settings', 'appUsers', 'auditLogs', 'dataArchives'],
+    actorName: 'المالك',
+    actorUid: OWNER_ID,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  await assertFails(mgrDb.collection('dataArchives').doc('arc_mgr').set(archive));
+  await assertSucceeds(ownerDb.collection('dataArchives').doc('arc_1').set(archive));
+  await assertSucceeds(ownerDb.collection('dataArchives').doc('arc_1').update({
+    status: 'completed', countsAffected: { productsZeroed: 2 }, completedAt: nowIso, updatedAt: nowIso,
+  }));
+  await assertFails(ownerDb.collection('dataArchives').doc('arc_1').delete());
 });

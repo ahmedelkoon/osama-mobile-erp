@@ -34,6 +34,7 @@ import { BarcodeScanButton } from '../components/BarcodeScannerModal';
 import { BarcodeSettingsModal } from '../components/BarcodeSettingsModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
 import type { Product, WarehouseType } from '../types';
+import { canApproveStocktake, summarizeStocktakeLines } from '../utils/resetStocktakePolicy';
 
 export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefront' }) {
   const {
@@ -87,6 +88,14 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
   // Sahl power tools state
   const [stocktakeMode, setStocktakeMode] = useState(false);
   const [countedMap, setCountedMap] = useState<Record<string, number>>({});
+  const [stocktakeReason, setStocktakeReason] = useState('');
+  const [stocktakeBlind, setStocktakeBlind] = useState(false);
+  const [savingStocktake, setSavingStocktake] = useState(false);
+  const canStocktake = canApproveStocktake({
+    isOwner,
+    role: currentAppUser?.role,
+    perms: currentAppUser?.perms,
+  });
   const [showBulkPrice, setShowBulkPrice] = useState(false);
   const [bulkScope, setBulkScope] = useState<'screen' | 'selected' | 'category' | 'warehouse' | 'all'>('screen');
   const [bulkCat, setBulkCat] = useState('all');
@@ -411,21 +420,54 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
     await addProduct(rest);
   };
 
+  const stocktakeSummary = summarizeStocktakeLines(
+    Object.entries(countedMap)
+      .map(([id, countedQty]) => {
+        const p = products.find((x) => x.id === id);
+        return p && !p.isService ? { systemQty: p.qty, countedQty } : null;
+      })
+      .filter(Boolean) as { systemQty: number; countedQty: number }[]
+  );
+
   const handleSaveStocktake = async () => {
     const adjustments = Object.entries(countedMap)
       .filter(([id, val]) => {
         const p = products.find((x) => x.id === id);
-        return p && p.qty !== val;
+        return p && !p.isService && p.qty !== val;
       })
-      .map(([productId, actualQty]) => ({ productId, actualQty }));
+      .map(([productId, actualQty]) => {
+        const p = products.find((x) => x.id === productId)!;
+        return { productId, actualQty, expectedQty: p.qty };
+      });
     if (adjustments.length === 0) {
       pushToast('لا توجد فروقات جرد لتسويتها', 'info');
-      setStocktakeMode(false);
       return;
     }
-    await applyStocktakeAdjustments(adjustments);
-    setCountedMap({});
-    setStocktakeMode(false);
+    if (stocktakeReason.trim().length < 3) {
+      pushToast('اكتب سبب الجرد قبل الاعتماد', 'error');
+      return;
+    }
+    const ok = window.confirm(
+      `اعتماد مستند جرد جديد؟\nالأصناف ذات الفروقات: ${stocktakeSummary.varianceLineCount}\nالعجز: ${stocktakeSummary.shortageQty} قطعة\nالزيادة: ${stocktakeSummary.surplusQty} قطعة\nالسبب: ${stocktakeReason.trim()}`
+    );
+    if (!ok) return;
+    setSavingStocktake(true);
+    try {
+      const id = await applyStocktakeAdjustments(adjustments, {
+        reason: stocktakeReason,
+        warehouse: warehouseFilter,
+        category: catFilter === 'all' ? 'الكل' : catFilter,
+        blindCount: stocktakeBlind,
+      });
+      if (id) {
+        setCountedMap({});
+        setStocktakeReason('');
+        setStocktakeBlind(false);
+        setStocktakeMode(false);
+      }
+    } finally {
+      setSavingStocktake(false);
+    }
   };
 
   const handleExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -907,11 +949,13 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
             <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelImport} className="hidden" />
             <button
               type="button"
+              disabled={!canStocktake}
+              title={canStocktake ? 'فتح مستند جرد وتسوية' : 'الجرد للمالك أو المدير أو من له صلاحية الجرد'}
               onClick={() => {
                 setStocktakeMode((v) => !v);
                 setCountedMap({});
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition disabled:opacity-40 disabled:cursor-not-allowed ${
                 stocktakeMode
                   ? 'bg-amber-600 text-white border-amber-500'
                   : 'bg-white dark:bg-[#0f172a] border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -923,11 +967,38 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
             {stocktakeMode && (
               <button
                 type="button"
+                disabled={savingStocktake}
                 onClick={handleSaveStocktake}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black"
               >
-                اعتماد ({Object.keys(countedMap).length})
+                {savingStocktake ? 'جاري الاعتماد...' : `اعتماد مستند الجرد (${stocktakeSummary.varianceLineCount} فرق)`}
               </button>
+            )}
+
+            {stocktakeMode && (
+              <div className="w-full order-first rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                  <span className="font-black text-amber-600 dark:text-amber-400">مستند جرد جديد</span>
+                  <span>المخزن: {warehouseFilter === 'all' ? 'الكل' : { devices: 'الأجهزة', accessories: 'الإكسسوارات', parts: 'قطع الغيار', assets: 'الأصول الثابتة' }[warehouseFilter]}</span>
+                  <span>التصنيف: {catFilter === 'all' ? 'الكل' : catFilter}</span>
+                  <span>فروقات: {stocktakeSummary.varianceLineCount}</span>
+                  <span className="text-rose-500">عجز {stocktakeSummary.shortageQty}</span>
+                  <span className="text-emerald-500">زيادة {stocktakeSummary.surplusQty}</span>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={stocktakeBlind} onChange={(e) => setStocktakeBlind(e.target.checked)} />
+                    جرد أعمى (إخفاء كمية النظام والفرق أثناء العد)
+                  </label>
+                </div>
+                <input
+                  value={stocktakeReason}
+                  onChange={(e) => setStocktakeReason(e.target.value)}
+                  placeholder="سبب الجرد إلزامي — مثال: جرد دوري نهاية الشهر / مراجعة عجز شاشات"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-500/40 text-xs font-bold"
+                />
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  الاعتماد ينشئ مستند جرد مرقماً ببنود كمية النظام والفعلي والفرق، ويوقف الاعتماد إذا تغيّرت كمية أي صنف أثناء العد. الخدمات لا تدخل الجرد.
+                </p>
+              </div>
             )}
 
             <button
@@ -1329,7 +1400,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                       : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
-                  {p.isService ? 'خدمة' : p.qty}
+                  {p.isService ? 'خدمة' : stocktakeMode && stocktakeBlind ? '•••' : p.qty}
                 </span>
               ),
             },
@@ -1381,7 +1452,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                             }
                             className="w-16 px-1.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/40 font-black text-center"
                           />
-                          {diff !== 0 && (
+                          {!stocktakeBlind && diff !== 0 && (
                             <span
                               className={`text-[10px] font-black ${
                                 diff > 0 ? 'text-emerald-500' : 'text-rose-500'
@@ -1575,7 +1646,7 @@ export function InventoryAndStorePage({ mode }: { mode: 'inventory' | 'storefron
                             : 'bg-emerald-500/15 text-emerald-500'
                         }`}
                       >
-                        {p.isService ? 'خدمة' : p.qty === 0 ? 'نفد' : `متاح ${p.qty}`}
+                        {p.isService ? 'خدمة' : stocktakeMode && stocktakeBlind ? 'جرد أعمى' : p.qty === 0 ? 'نفد' : `متاح ${p.qty}`}
                       </span>
                     </div>
 

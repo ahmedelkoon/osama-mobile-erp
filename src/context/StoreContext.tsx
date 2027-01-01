@@ -46,6 +46,14 @@ import {
   WALLETS,
 } from '../utils/format';
 import {
+  canApproveStocktake,
+  DATA_RESET_DELETE_COLLECTIONS,
+  DATA_RESET_PRESERVED_COLLECTIONS,
+  summarizeStocktakeLines,
+  validateDataResetRequest,
+  type DataResetScope,
+} from '../utils/resetStocktakePolicy';
+import {
   enqueueFinancialSyncOutbox,
   financialSyncRetryDelayMs,
   isRetryableFinancialSyncStatus,
@@ -288,6 +296,7 @@ import type {
   ShiftSession,
   ShopSettings,
   StaffMember,
+  StocktakeDoc,
   Transaction,
   UserPermissionsMap,
   UserTableColumnPrefs,
@@ -358,6 +367,7 @@ interface StoreContextValue {
   activeWallets: string[];
   activeBranches: string[];
   shifts: ShiftSession[];
+  stocktakes: StocktakeDoc[];
   auditLogs: AuditLogEntry[];
   openShift: (openingCash: number, walletName: string) => Promise<boolean>;
   closeShift: (shift: ShiftSession, countedCash: number, reason: string) => Promise<boolean>;
@@ -369,7 +379,15 @@ interface StoreContextValue {
   updateProduct: (id: string, patch: Partial<Product>) => Promise<boolean>;
   deleteProduct: (id: string) => Promise<boolean>;
   bulkImportProducts: (items: Omit<Product, 'id' | 'ownerId' | 'updatedAt'>[]) => Promise<number>;
-  applyStocktakeAdjustments: (adjustments: { productId: string; actualQty: number }[]) => Promise<void>;
+  applyStocktakeAdjustments: (
+    adjustments: { productId: string; actualQty: number; expectedQty?: number }[],
+    options?: {
+      reason?: string;
+      warehouse?: WarehouseType | 'all';
+      category?: string;
+      blindCount?: boolean;
+    }
+  ) => Promise<string | null>;
   bulkUpdateCategoryPrices: (
     category: string,
     target: 'retail' | 'wholesale' | 'both',
@@ -654,6 +672,15 @@ interface StoreContextValue {
     transactions?: Transaction[];
     settings?: Partial<ShopSettings>;
   }) => Promise<number>;
+  resetBusinessData: (input: {
+    scope: DataResetScope;
+    confirmation: string;
+    reason: string;
+    backupFileName: string;
+    backupChecksum: string;
+    backupSaved: boolean;
+    backupCounts?: Record<string, number>;
+  }) => Promise<{ ok: boolean; archiveId?: string; affected: Record<string, number>; error?: string }>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -683,6 +710,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [rawTransactions, setRawTransactions] = useState<Transaction[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [shifts, setShifts] = useState<ShiftSession[]>([]);
+  const [stocktakes, setStocktakes] = useState<StocktakeDoc[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [appUsers, setAppUsers] = useState<AppUser[]>([]);
 
@@ -799,6 +827,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setCustomers([]);
       setRawTransactions([]);
       setStaff([]);
+      setStocktakes([]);
       setAppUsers([]);
       setSettings({ ...DEFAULT_SETTINGS, ownerId: '', updatedAt: nowIso() });
       setOwnerSecretsPin({ pinHash: '', pinSalt: '' });
@@ -1117,6 +1146,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       subscribeCol<ShiftSession>('shifts', setShifts);
+      if (hasAnyTab(['dashboard', 'inventory', 'reports', 'sales'])) {
+        subscribeCol<StocktakeDoc>('stocktakes', setStocktakes);
+      } else {
+        setStocktakes([]);
+      }
 
       if (isManagerSession) {
         subscribeCol<StaffMember>('staff', setStaff);
@@ -1590,44 +1624,135 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const applyStocktakeAdjustments = async (
-    adjustments: { productId: string; actualQty: number }[]
+  const applyStocktakeAdjustments: StoreContextValue['applyStocktakeAdjustments'] = async (
+    adjustments,
+    options = {}
   ) => {
     const u = await ensureUser();
-    if (!u || adjustments.length === 0) return;
+    if (!u || adjustments.length === 0) return null;
+    const ownerSession = Boolean(user && user.uid === u.uid);
+    if (!canApproveStocktake({ isOwner: ownerSession, role: currentAppUser?.role, perms: currentAppUser?.perms })) {
+      pushToast('اعتماد الجرد مقتصر على المالك أو المدير أو من له صلاحية الجرد.', 'error');
+      return null;
+    }
+    const reason = String(options.reason || '').trim().slice(0, 300);
+    if (reason.length < 3) {
+      pushToast('اكتب سبب الجرد قبل الاعتماد حتى يبقى المستند قابلاً للمراجعة.', 'error');
+      return null;
+    }
+    if (adjustments.length > 1000) {
+      pushToast('مستند الجرد الواحد بحد أقصى 1000 صنف — قسّم الجرد حسب المخزن أو التصنيف.', 'error');
+      return null;
+    }
     const ts = nowIso();
-    const chunkSize = 350;
+    const stocktakeRef = doc(collection(db, 'stocktakes'));
+    const stocktakeNo = generateCode('STK-');
+    let applied = 0;
     try {
-      for (let i = 0; i < adjustments.length; i += chunkSize) {
-        const chunk = adjustments.slice(i, i + chunkSize);
+      // Fresh reads at approval time: a sale/purchase during counting must
+      // stop approval instead of being overwritten by a stale absolute qty.
+      const fresh = await Promise.all(
+        adjustments.map(async (adj) => {
+          const snap = await getDoc(doc(db, 'products', adj.productId));
+          return { adj, snap };
+        })
+      );
+      const lines = [];
+      for (const { adj, snap } of fresh) {
+        if (!snap.exists()) throw new Error('أحد أصناف الجرد لم يعد موجوداً — أعد تحميل المخزون وراجع الجرد.');
+        const data = snap.data() as Product;
+        if (data.ownerId !== u.uid) throw new Error('أحد أصناف الجرد لا يخص مساحة العمل الحالية.');
+        if (data.isService) continue;
+        const systemQty = Math.max(0, Math.round(Number(data.qty) || 0));
+        if (adj.expectedQty !== undefined && Math.round(adj.expectedQty) !== systemQty) {
+          throw new Error(`تغيّرت كمية "${data.name}" أثناء الجرد من ${Math.round(adj.expectedQty)} إلى ${systemQty} — أعد عدّ الصنف قبل الاعتماد.`);
+        }
+        const countedQty = Math.max(0, Math.round(Number(adj.actualQty) || 0));
+        if (countedQty === systemQty) continue;
+        lines.push({
+          productId: snap.id,
+          sku: String(data.sku || '').slice(0, 64),
+          name: String(data.name || '').slice(0, 200),
+          warehouse: data.warehouse,
+          category: String(data.category || '').slice(0, 80),
+          systemQty,
+          countedQty,
+          diffQty: countedQty - systemQty,
+          showInStore: Boolean(data.showInStore),
+        });
+      }
+      if (lines.length === 0) {
+        pushToast('لا توجد فروقات جرد لتسويتها', 'info');
+        return null;
+      }
+      const summary = summarizeStocktakeLines(lines);
+      const publicLines = summary.lines.map(({ showInStore: _show, ...line }) => line);
+      await setDoc(stocktakeRef, {
+        ownerId: u.uid,
+        stocktakeNo,
+        status: 'draft',
+        warehouse: options.warehouse || 'all',
+        category: String(options.category || 'الكل').slice(0, 80),
+        reason,
+        blindCount: Boolean(options.blindCount),
+        lines: publicLines,
+        lineCount: summary.lineCount,
+        varianceLineCount: summary.varianceLineCount,
+        shortageQty: summary.shortageQty,
+        surplusQty: summary.surplusQty,
+        netDiffQty: summary.netDiffQty,
+        createdByName: getActorDisplayName(),
+        createdByUid: user?.uid || u.uid,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      for (let i = 0; i < lines.length; i += 350) {
+        const chunk = lines.slice(i, i + 350);
         const batch = writeBatch(db);
-        chunk.forEach(({ productId, actualQty }) => {
-          const cleanQty = Math.max(0, Math.round(actualQty));
-          const prod = products.find((p) => p.id === productId);
-          batch.update(doc(db, 'products', productId), {
-            qty: cleanQty,
-            ...(prod ? { showInStore: cleanQty > 0 ? prod.showInStore : false } : {}),
+        chunk.forEach((line) => {
+          batch.update(doc(db, 'products', line.productId), {
+            qty: line.countedQty,
+            showInStore: line.countedQty > 0 ? line.showInStore : false,
             ...(canDeleteLegacyProductCostFlag ? legacySensitiveDeletePatch('products') : {}),
             updatedAt: ts,
           });
         });
         await batch.commit();
+        applied += chunk.length;
       }
-      // Keep storefront synced for adjusted store items
-      for (const { productId, actualQty } of adjustments) {
-        const prod = products.find((p) => p.id === productId);
+      await updateDoc(stocktakeRef, { status: 'approved', approvedAt: nowIso(), updatedAt: nowIso() });
+      await addDoc(collection(db, 'auditLogs'), {
+        ownerId: u.uid,
+        actorName: getActorDisplayName(),
+        action: `اعتماد جرد ${stocktakeNo}`,
+        entityType: 'stocktake',
+        entityRef: stocktakeNo,
+        beforeSummary: `${summary.lineCount} صنف بفروقات`,
+        afterSummary: `عجز ${summary.shortageQty} / زيادة ${summary.surplusQty} — ${reason}`.slice(0, 300),
+        createdAt: nowIso(),
+      }).catch(() => undefined);
+      for (const line of lines) {
+        const prod = products.find((p) => p.id === line.productId);
         if (prod && prod.showInStore) {
-          const cleanQty = Math.max(0, Math.round(actualQty));
-          void syncSinglePublicItem(u.uid, productId, {
+          void syncSinglePublicItem(u.uid, line.productId, {
             ...prod,
-            qty: cleanQty,
-            showInStore: cleanQty > 0 ? prod.showInStore : false,
+            qty: line.countedQty,
+            showInStore: line.countedQty > 0 ? prod.showInStore : false,
           });
         }
       }
-      pushToast(`تم اعتماد تسوية الجرد لـ ${adjustments.length} صنف بنجاح!`, 'success');
+      pushToast(`تم اعتماد مستند الجرد ${stocktakeNo} لـ ${lines.length} صنف بنجاح!`, 'success');
+      return stocktakeRef.id;
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'products');
+      if (applied > 0) {
+        await updateDoc(stocktakeRef, { status: 'failed', updatedAt: nowIso() }).catch(() => undefined);
+        pushToast(`فشل اعتماد الجرد جزئياً بعد تسوية ${applied} صنف — راجع مستند ${stocktakeNo} قبل أي إعادة.`, 'error');
+      } else {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg) pushToast(msg, 'error');
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'stocktakes');
+      return null;
     }
   };
 
@@ -6016,6 +6141,122 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const resetBusinessData: StoreContextValue['resetBusinessData'] = async (input) => {
+    const u = await ensureUser();
+    const affected: Record<string, number> = {};
+    if (!u) return { ok: false, affected, error: 'يرجى تسجيل الدخول أولاً' };
+    const ownerSession = Boolean(user && user.uid === u.uid);
+    const validation = validateDataResetRequest({ ...input, isOwner: ownerSession });
+    if (!validation.ok) {
+      pushToast(validation.error, 'error');
+      return { ok: false, affected, error: validation.error };
+    }
+    const archiveRef = doc(collection(db, 'dataArchives'));
+    const ts = nowIso();
+    const countsBefore: Record<string, number> = { ...(input.backupCounts || {}) };
+    let manifestCreated = false;
+    try {
+      const deleteCollections = DATA_RESET_DELETE_COLLECTIONS[input.scope];
+      const snapshots = new Map<string, { id: string; ref: ReturnType<typeof doc> }[]>();
+      for (const colName of deleteCollections) {
+        const snap = await getDocs(query(collection(db, colName), where('ownerId', '==', u.uid)));
+        snapshots.set(colName, snap.docs.map((d) => ({ id: d.id, ref: d.ref as ReturnType<typeof doc> })));
+        countsBefore[colName] = snap.size;
+      }
+      let goodsToZero: { id: string; ref: ReturnType<typeof doc> }[] = [];
+      if (input.scope === 'goods') {
+        const snap = await getDocs(query(collection(db, 'products'), where('ownerId', '==', u.uid)));
+        goodsToZero = snap.docs
+          .filter((d) => Number((d.data() as Product).qty) !== 0 || Boolean((d.data() as Product).showInStore))
+          .map((d) => ({ id: d.id, ref: d.ref as ReturnType<typeof doc> }));
+        countsBefore.products = snap.size;
+        countsBefore.productsToZero = goodsToZero.length;
+      }
+      await setDoc(archiveRef, {
+        ownerId: u.uid,
+        scope: input.scope,
+        status: 'started',
+        reason: input.reason.trim().slice(0, 300),
+        backupFileName: input.backupFileName.trim().slice(0, 200),
+        backupChecksum: input.backupChecksum.toLowerCase(),
+        countsBefore,
+        countsAffected: {},
+        preservedCollections: DATA_RESET_PRESERVED_COLLECTIONS,
+        actorName: getActorDisplayName(),
+        actorUid: user?.uid || u.uid,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      manifestCreated = true;
+      await addDoc(collection(db, 'auditLogs'), {
+        ownerId: u.uid,
+        actorName: getActorDisplayName(),
+        action: input.scope === 'goods' ? 'بدء تصفير البضاعة' : 'بدء تصفير كل بيانات الشغل',
+        entityType: 'data_reset',
+        entityRef: archiveRef.id,
+        beforeSummary: `نسخة احتياطية ${input.backupFileName}`.slice(0, 300),
+        afterSummary: input.reason.trim().slice(0, 300),
+        createdAt: nowIso(),
+      });
+      const runBatches = async (
+        refs: { ref: ReturnType<typeof doc> }[],
+        apply: (batch: ReturnType<typeof writeBatch>, ref: ReturnType<typeof doc>) => void
+      ) => {
+        let done = 0;
+        for (let i = 0; i < refs.length; i += 350) {
+          const chunk = refs.slice(i, i + 350);
+          const batch = writeBatch(db);
+          chunk.forEach(({ ref }) => apply(batch, ref));
+          await batch.commit();
+          done += chunk.length;
+        }
+        return done;
+      };
+      if (input.scope === 'goods') {
+        affected.productsZeroed = await runBatches(goodsToZero, (batch, ref) =>
+          batch.update(ref, { qty: 0, showInStore: false, updatedAt: nowIso() })
+        );
+      }
+      for (const colName of deleteCollections) {
+        affected[colName] = await runBatches(snapshots.get(colName) || [], (batch, ref) => batch.delete(ref));
+      }
+      await updateDoc(archiveRef, {
+        status: 'completed',
+        countsAffected: affected,
+        completedAt: nowIso(),
+        updatedAt: nowIso(),
+      });
+      await addDoc(collection(db, 'auditLogs'), {
+        ownerId: u.uid,
+        actorName: getActorDisplayName(),
+        action: input.scope === 'goods' ? 'اكتمل تصفير البضاعة' : 'اكتمل تصفير كل بيانات الشغل',
+        entityType: 'data_reset',
+        entityRef: archiveRef.id,
+        beforeSummary: `أرشيف ${archiveRef.id}`,
+        afterSummary: JSON.stringify(affected).slice(0, 300),
+        createdAt: nowIso(),
+      }).catch(() => undefined);
+      pushToast('تم التصفير بنجاح مع حفظ أرشيف وسجل تدقيق.', 'success');
+      return { ok: true, archiveId: archiveRef.id, affected };
+    } catch (err) {
+      const partial = Object.values(affected).some((n) => n > 0);
+      if (manifestCreated) {
+        await updateDoc(archiveRef, {
+          status: partial ? 'partial' : 'failed',
+          countsAffected: affected,
+          updatedAt: nowIso(),
+        }).catch(() => undefined);
+      }
+      const msg = partial
+        ? 'توقف التصفير جزئياً — لا تعتبره مكتملاً، وراجع أرشيف التصفير والنسخة الاحتياطية قبل أي إعادة.'
+        : 'فشل التصفير قبل اكتماله — لم يُعلن نجاحاً، وراجع الصلاحيات والقواعد.';
+      pushToast(msg, 'error');
+      handleFirestoreError(err, OperationType.WRITE, 'data_reset');
+      return { ok: false, archiveId: manifestCreated ? archiveRef.id : undefined, affected, error: msg };
+    }
+  };
+
+
   const isPreviewMode = false;
   const isOwner = Boolean(user && workspaceOwnerId && user.uid === workspaceOwnerId);
   const rawAllowedTabs: NavSection[] = isOwner
@@ -6242,6 +6483,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       activeWallets,
       activeBranches,
       shifts,
+      stocktakes,
       auditLogs,
       openShift,
       closeShift,
@@ -6294,6 +6536,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       userTablePrefs,
       saveUserTablePrefs,
       restoreBackupJson,
+      resetBusinessData,
     }),
     [
       user,
@@ -6314,6 +6557,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       transactions,
       staff,
       shifts,
+      stocktakes,
       auditLogs,
       appUsers,
       settings,

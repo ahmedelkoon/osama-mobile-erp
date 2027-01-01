@@ -191,3 +191,74 @@ test('policy wiring: exchange UI, PIN rotation, wallet balance, FIFO aging, net 
   assert.match(repairs, /status === 'delivered'\)\.reduce/);
   assert.match(store, /firstDueDate/);
 });
+
+import {
+  canApproveStocktake,
+  DATA_RESET_DELETE_COLLECTIONS,
+  DATA_RESET_PRESERVED_COLLECTIONS,
+  summarizeStocktakeLines,
+  validateDataResetRequest,
+} from '../src/utils/resetStocktakePolicy.js';
+
+test('data reset policy is owner-only and requires backup, checksum, reason, exact phrase', () => {
+  const base = {
+    isOwner: true,
+    scope: 'goods',
+    confirmation: 'تصفير البضاعة',
+    reason: 'بدء تشغيل فعلي',
+    backupFileName: 'osama-erp-backup.json',
+    backupChecksum: 'a'.repeat(64),
+    backupSaved: true,
+  };
+  assert.equal(validateDataResetRequest(base).ok, true);
+  assert.equal(validateDataResetRequest({ ...base, isOwner: false }).ok, false);
+  assert.equal(validateDataResetRequest({ ...base, backupSaved: false }).ok, false);
+  assert.equal(validateDataResetRequest({ ...base, backupChecksum: 'bad' }).ok, false);
+  assert.equal(validateDataResetRequest({ ...base, confirmation: 'تصفير' }).ok, false);
+  assert.equal(validateDataResetRequest({ ...base, scope: 'all', confirmation: 'تصفير كل البيانات' }).ok, true);
+});
+
+test('data reset scopes preserve settings, users, secrets, audit and archives', () => {
+  assert.deepEqual(DATA_RESET_DELETE_COLLECTIONS.goods, ['publicStoreItems']);
+  assert.ok(DATA_RESET_DELETE_COLLECTIONS.all.includes('sales'));
+  assert.ok(DATA_RESET_DELETE_COLLECTIONS.all.includes('transactions'));
+  for (const preserved of ['settings', 'appUsers', 'ownerSecrets', 'auditLogs', 'dataArchives']) {
+    assert.ok(DATA_RESET_PRESERVED_COLLECTIONS.includes(preserved));
+    assert.ok(!DATA_RESET_DELETE_COLLECTIONS.all.includes(preserved));
+  }
+});
+
+test('stocktake summary separates shortage and surplus; approval is permissioned', () => {
+  const summary = summarizeStocktakeLines([
+    { systemQty: 10, countedQty: 7 },
+    { systemQty: 5, countedQty: 9 },
+    { systemQty: 3, countedQty: 3 },
+  ]);
+  assert.equal(summary.varianceLineCount, 2);
+  assert.equal(summary.shortageQty, 3);
+  assert.equal(summary.surplusQty, 4);
+  assert.equal(summary.netDiffQty, 1);
+  assert.equal(canApproveStocktake({ role: 'cashier', perms: {} }), false);
+  assert.equal(canApproveStocktake({ role: 'cashier', perms: { stocktake_add: true } }), true);
+  assert.equal(canApproveStocktake({ role: 'manager', perms: {} }), true);
+  assert.equal(canApproveStocktake({ isOwner: true }), true);
+});
+
+test('reset and stocktake are wired as owner/archive and invoice-like documents', () => {
+  const store = readFileSync(new URL('../src/context/StoreContext.tsx', import.meta.url), 'utf8');
+  const settings = readFileSync(new URL('../src/pages/ReportsAndSettingsPage.tsx', import.meta.url), 'utf8');
+  const inventory = readFileSync(new URL('../src/pages/InventoryAndStorePage.tsx', import.meta.url), 'utf8');
+  const hub = readFileSync(new URL('../src/components/UnifiedInvoicesHub.tsx', import.meta.url), 'utf8');
+  const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
+  assert.match(store, /collection\(db, 'dataArchives'\)/);
+  assert.match(store, /collection\(db, 'stocktakes'\)/);
+  assert.match(store, /تغيّرت كمية/);
+  assert.match(settings, /تصفير بيانات الشغل — للمالك فقط/);
+  assert.match(settings, /SHA-256/);
+  assert.match(inventory, /مستند جرد جديد/);
+  assert.match(inventory, /جرد أعمى/);
+  assert.match(hub, /Real stocktake documents/);
+  assert.match(rules, /match \/stocktakes\/\{stocktakeId\}/);
+  assert.match(rules, /match \/dataArchives\/\{archiveId\}/);
+  assert.match(rules, /allow delete: if isWorkspaceOwner\(resource\.data\.ownerId\);/);
+});

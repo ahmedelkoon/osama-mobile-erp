@@ -51,6 +51,7 @@ import {
 } from '../utils/format';
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits, verifyQuickPin } from '../utils/pinHash';
 import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
+import { DATA_RESET_CONFIRMATIONS, type DataResetScope } from '../utils/resetStocktakePolicy';
 import type {
   AppUser,
   CustomFieldsConfig,
@@ -151,6 +152,9 @@ export function ReportsAndSettingsPage({
     updateAppUser,
     deleteAppUser,
     restoreBackupJson,
+    resetBusinessData,
+    shifts,
+    stocktakes,
     pushToast,
   } = useStore();
 
@@ -168,6 +172,12 @@ export function ReportsAndSettingsPage({
   const [lastSaveError, setLastSaveError] = useState<string | null>(null);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
+  const [resetScope, setResetScope] = useState<DataResetScope>('goods');
+  const [resetReason, setResetReason] = useState('');
+  const [resetConfirmation, setResetConfirmation] = useState('');
+  const [resetBackupSaved, setResetBackupSaved] = useState(false);
+  const [resetBackup, setResetBackup] = useState<{ fileName: string; checksum: string; counts: Record<string, number> } | null>(null);
+  const [resettingData, setResettingData] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<{
     fileName: string;
     data: Record<string, unknown>;
@@ -928,27 +938,30 @@ export function ReportsAndSettingsPage({
   }
 
   // ==================== 6-TAB COMPREHENSIVE SETTINGS (ELOS + SAHL) ====================
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async (): Promise<{ fileName: string; checksum: string; counts: Record<string, number> } | null> => {
     const { ownerPinHash: _pinHash, ownerPinSalt: _pinSalt, ...safeSettings } = settings as typeof settings & {
       ownerPinHash?: string;
       ownerPinSalt?: string;
     };
     const sensitiveIncluded = isOwner || currentAppUser?.canViewCosts === true;
+    const counts = {
+      products: products.length,
+      sales: sales.length,
+      repairs: repairs.length,
+      installments: installments.length,
+      customers: customers.length,
+      transactions: transactions.length,
+      staff: staff.length,
+      shifts: shifts.length,
+      stocktakes: stocktakes.length,
+    };
     const payload = {
       schemaVersion: 2,
       costsIncluded: sensitiveIncluded,
       sensitiveIncluded,
       exportedAt: new Date().toISOString(),
       shopName: settings.shopName,
-      counts: {
-        products: products.length,
-        sales: sales.length,
-        repairs: repairs.length,
-        installments: installments.length,
-        customers: customers.length,
-        transactions: transactions.length,
-        staff: staff.length,
-      },
+      counts,
       products,
       sales,
       repairs,
@@ -956,14 +969,18 @@ export function ReportsAndSettingsPage({
       customers,
       transactions,
       staff,
+      shifts,
+      stocktakes,
       settings: safeSettings,
     };
     setDownloadingBackup(true);
     try {
       const jsonStr = JSON.stringify(payload, null, 2);
+      const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(jsonStr));
+      const checksum = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const sizeKb = Math.max(1, Math.round(blob.size / 1024));
-      const fileName = `osama-erp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const fileName = `osama-erp-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -971,8 +988,44 @@ export function ReportsAndSettingsPage({
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       pushToast(`تم تحميل النسخة الاحتياطية (${fileName} • ${sizeKb} KB) بنجاح`, 'success');
+      return { fileName, checksum, counts };
+    } catch {
+      pushToast('تعذّر تجهيز النسخة الاحتياطية وبصمتها — لم يبدأ أي تصفير.', 'error');
+      return null;
     } finally {
       setTimeout(() => setDownloadingBackup(false), 600);
+    }
+  };
+
+  const handleResetBackup = async () => {
+    const backup = await handleDownloadBackup();
+    if (backup) {
+      setResetBackup(backup);
+      setResetBackupSaved(false);
+    }
+  };
+
+  const handleResetBusinessData = async () => {
+    if (!resetBackup) return;
+    setResettingData(true);
+    try {
+      const result = await resetBusinessData({
+        scope: resetScope,
+        confirmation: resetConfirmation,
+        reason: resetReason,
+        backupFileName: resetBackup.fileName,
+        backupChecksum: resetBackup.checksum,
+        backupSaved: resetBackupSaved,
+        backupCounts: resetBackup.counts,
+      });
+      if (result.ok) {
+        setResetReason('');
+        setResetConfirmation('');
+        setResetBackupSaved(false);
+        setResetBackup(null);
+      }
+    } finally {
+      setResettingData(false);
     }
   };
 
@@ -1012,7 +1065,7 @@ export function ReportsAndSettingsPage({
     setRestoringBackup(true);
     try {
       // Auto-download a safety backup of current data before restoring
-      handleDownloadBackup();
+      await handleDownloadBackup();
       await restoreBackupJson(pendingRestore.data);
       setPendingRestore(null);
     } finally {
@@ -3055,7 +3108,7 @@ export function ReportsAndSettingsPage({
             <button
               type="button"
               disabled={downloadingBackup || (!isOwner && !currentAppUser?.canBackup)}
-              onClick={handleDownloadBackup}
+              onClick={() => void handleDownloadBackup()}
               className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
             >
               <Download className="w-4 h-4" />{' '}
@@ -3131,6 +3184,79 @@ export function ReportsAndSettingsPage({
                   </button>
                 </div>
               </div>
+            )}
+          </div>
+          <div className="md:col-span-2 p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/20 border border-rose-300 dark:border-rose-800 space-y-3">
+            <h3 className="font-extrabold text-sm flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="w-4 h-4" /> تصفير بيانات الشغل — للمالك فقط
+            </h3>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              سياسة التصفير: نسخة احتياطية إجبارية وبصمتها تُحفظ في أرشيف غير قابل للحذف، سبب واضح، عبارة تأكيد مكتوبة، وسجل تدقيق قبل وبعد.
+              «البضاعة فقط» يصفّر الكميات ويخفي الأصناف من المتجر مع بقاء بطاقات الأصناف والتكاليف والتاريخ.
+              «كل بيانات الشغل» يحذف الأصناف والعملاء والفواتير والصيانة والأقساط والخزينة والموظفين والورديات ومستندات الجرد،
+              ويُبقي الإعدادات وحسابات الدخول وPIN المالك وسجل التدقيق والأرشيف.
+            </p>
+            {!isOwner ? (
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 font-bold text-rose-600">
+                تصفير البيانات مقتصر على المالك فقط، حتى لو كان الحساب مديراً أو له صلاحية نسخ احتياطي.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <label className={`p-3 rounded-xl border cursor-pointer font-bold ${resetScope === 'goods' ? 'border-rose-500 bg-white dark:bg-slate-900' : 'border-slate-300 dark:border-slate-700'}`}>
+                    <input type="radio" name="resetScope" checked={resetScope === 'goods'} onChange={() => { setResetScope('goods'); setResetConfirmation(''); }} className="ml-2" />
+                    تصفير كميات البضاعة فقط
+                  </label>
+                  <label className={`p-3 rounded-xl border cursor-pointer font-bold ${resetScope === 'all' ? 'border-rose-500 bg-white dark:bg-slate-900' : 'border-slate-300 dark:border-slate-700'}`}>
+                    <input type="radio" name="resetScope" checked={resetScope === 'all'} onChange={() => { setResetScope('all'); setResetConfirmation(''); }} className="ml-2" />
+                    تصفير كل بيانات الشغل
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  disabled={downloadingBackup || resettingData}
+                  onClick={() => void handleResetBackup()}
+                  className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-black"
+                >
+                  1) تحميل النسخة الاحتياطية الإجبارية الآن
+                </button>
+                {resetBackup && (
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 text-[11px] font-bold space-y-1">
+                    <div>النسخة: {resetBackup.fileName}</div>
+                    <div className="font-mono break-all">SHA-256: {resetBackup.checksum}</div>
+                    <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                      <input type="checkbox" checked={resetBackupSaved} onChange={(e) => setResetBackupSaved(e.target.checked)} />
+                      حفظت ملف النسخة الاحتياطية في مكان آمن خارج النظام
+                    </label>
+                  </div>
+                )}
+                <input
+                  value={resetReason}
+                  onChange={(e) => setResetReason(e.target.value)}
+                  placeholder="2) سبب التصفير إلزامي — مثال: بدء تشغيل فعلي بعد فترة تجربة"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 font-bold"
+                />
+                <input
+                  value={resetConfirmation}
+                  onChange={(e) => setResetConfirmation(e.target.value)}
+                  placeholder={`3) اكتب حرفياً: ${DATA_RESET_CONFIRMATIONS[resetScope]}`}
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 font-black"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    resettingData ||
+                    !resetBackup ||
+                    !resetBackupSaved ||
+                    resetReason.trim().length < 5 ||
+                    resetConfirmation.trim() !== DATA_RESET_CONFIRMATIONS[resetScope]
+                  }
+                  onClick={() => void handleResetBusinessData()}
+                  className="w-full py-3 rounded-xl bg-rose-700 hover:bg-rose-600 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black"
+                >
+                  {resettingData ? 'جاري التصفير والأرشفة...' : 'تنفيذ التصفير الآن'}
+                </button>
+              </>
             )}
           </div>
         </div>

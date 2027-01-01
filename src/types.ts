@@ -625,3 +625,56 @@ export interface AuditLogEntry {
   afterSummary: string;
   createdAt: string;
 }
+
+export interface StocktakeLine {
+  productId: string;
+  sku: string;
+  name: string;
+  warehouse: WarehouseType;
+  category: string;
+  systemQty: number;
+  countedQty: number;
+  diffQty: number;
+}
+
+export interface StocktakeDoc {
+  id: string;
+  ownerId: string;
+  stocktakeNo: string;
+  status: 'draft' | 'approved' | 'failed' | 'cancelled';
+  warehouse: WarehouseType | 'all';
+  category: string;
+  reason: string;
+  blindCount: boolean;
+  lines: StocktakeLine[];
+  lineCount: number;
+  varianceLineCount: number;
+  shortageQty: number;
+  surplusQty: number;
+  netDiffQty: number;
+  createdByName: string;
+  createdByUid: string;
+  createdAt: string;
+  approvedAt?: string;
+  updatedAt: string;
+}
+
+export type DataResetScope = 'goods' | 'all';
+
+export interface DataArchiveManifest {
+  id: string;
+  ownerId: string;
+  scope: DataResetScope;
+  status: 'started' | 'completed' | 'partial' | 'failed';
+  reason: string;
+  backupFileName: string;
+  backupChecksum: string;
+  countsBefore: Record<string, number>;
+  countsAffected: Record<string, number>;
+  preservedCollections: string[];
+  actorName: string;
+  actorUid: string;
+  createdAt: string;
+  completedAt?: string;
+  updatedAt: string;
+}
