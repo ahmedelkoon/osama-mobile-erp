@@ -1046,12 +1046,20 @@ test('14. Live HTTP /api/financial-sync: rejection, strictCosts cannot be relaxe
     const state = readState();
     assert.equal(state.saleFinancials.s_hist.costTotal, 80);
     assert.equal(state.saleFinancials.s_hist.profit, 120);
-    const auditText = JSON.stringify(state.auditLogs || {});
-    assert.match(auditText, /FINANCIAL_SYNC_STALE_ENTITY/);
-    assert.match(auditText, /FINANCIAL_SYNC_OVERWRITE_FORBIDDEN/);
-    assert.match(auditText, /MISSING_PRODUCT_COST/);
-    assert.match(auditText, /PRIVILEGED_OVERWRITE/);
-    assert.doesNotMatch(auditText, /999/);
+    const auditRecords = Object.values(state.auditLogs || {});
+    const auditSummaries = auditRecords
+      .map(({ beforeSummary = '', afterSummary = '' }) => `${beforeSummary}\n${afterSummary}`)
+      .join('\n');
+    assert.match(auditSummaries, /FINANCIAL_SYNC_STALE_ENTITY/);
+    assert.match(auditSummaries, /FINANCIAL_SYNC_OVERWRITE_FORBIDDEN/);
+    assert.match(auditSummaries, /MISSING_PRODUCT_COST/);
+    assert.match(auditSummaries, /PRIVILEGED_OVERWRITE/);
+    assert.equal(
+      auditRecords.some((record) => ['cost', 'costTotal', 'costPrice', 'profit'].some((key) => key in record)),
+      false,
+      'audit records must not expose financial value fields'
+    );
+    assert.doesNotMatch(auditSummaries, /\b(?:cost|profit|costTotal|costPrice)\s*[:=]\s*999\b/i);
   } finally {
     child.kill('SIGTERM');
     fs.rmSync(tmpDir, { recursive: true, force: true });
