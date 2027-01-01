@@ -307,7 +307,29 @@ export async function syncFinancialRecord(
   let historicalCostPreserved = false;
 
   const finishWrite = async (data, extra = {}) => {
-    await adapter.setDoc(config.financialCol, cleanId, { ownerId: cleanOwner, ...data, updatedAt: nowIso });
+    const financialDoc = { ownerId: cleanOwner, ...data, updatedAt: nowIso };
+    if (actor.privileged) {
+      await adapter.setDoc(config.financialCol, cleanId, financialDoc);
+    } else {
+      // The earlier read is not enough: two first-write requests can race.
+      // Require an atomic create-if-absent at the storage layer so a normal
+      // member can never overwrite a record created after the initial read.
+      if (typeof adapter.createDocIfAbsent !== 'function') {
+        return reject(
+          503,
+          'FINANCIAL_SYNC_ATOMIC_CREATE_UNAVAILABLE',
+          'تعذر تأمين إنشاء السجل المالي ضد الطلبات المتزامنة — لم تتم الكتابة.'
+        );
+      }
+      const created = await adapter.createDocIfAbsent(config.financialCol, cleanId, financialDoc);
+      if (!created) {
+        return reject(
+          409,
+          'FINANCIAL_SYNC_OVERWRITE_FORBIDDEN',
+          'تم إنشاء سجل مالي لهذا الكيان بالتزامن — لن تتم الكتابة فوقه.'
+        );
+      }
+    }
     if (actor.privileged && (existingFin || entityHistorical)) {
       await writeAudit(adapter, {
         ownerId: cleanOwner,
@@ -613,6 +635,33 @@ export function createFirestoreFinancialSyncAdapter({
         body: JSON.stringify({ fields }),
       });
       if (!resp.ok) throw new Error(`financialSync setDoc(${col}/${id}) HTTP ${resp.status}`);
+    },
+    async createDocIfAbsent(col, id, data) {
+      const token = await getAccessToken();
+      const fields = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, encodeFirestoreValue(v)]));
+      const resp = await fetchImpl(
+        `${base}/${encodeURIComponent(col)}/${encodeURIComponent(String(id))}?currentDocument.exists=false`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ fields }),
+        }
+      );
+      if (resp.ok) return true;
+      let errorStatus = '';
+      try {
+        const body = await resp.json();
+        errorStatus = String(body?.error?.status || '');
+      } catch {
+        // Keep the HTTP status as the fallback diagnostic.
+      }
+      if (resp.status === 409 || errorStatus === 'FAILED_PRECONDITION' || errorStatus === 'ALREADY_EXISTS') {
+        return false;
+      }
+      throw new Error(`financialSync createDocIfAbsent(${col}/${id}) HTTP ${resp.status}`);
     },
   };
 }
