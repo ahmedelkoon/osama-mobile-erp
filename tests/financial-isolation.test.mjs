@@ -1260,3 +1260,33 @@ test('18. Historical line costs are reused only when product identity is recorde
   assert.equal(repair.code, 'HISTORICAL_COST_UNAVAILABLE');
   assert.equal(adapter.store.repairFinancials.r_no_ids.partsCost, 30);
 });
+
+ 
+test('19. Returns do not trust original sale line costs without matching product identity', async () => {
+  const adapter = makeMockAdapter({
+    sales: {
+      s_old_return: {
+        ownerId: 'o1', createdAt: OLD_ISO(),
+        items: [{ productId: 'p2', qty: 1 }, { productId: 'p1', qty: 1 }],
+      },
+    },
+    saleFinancials: {
+      s_old_return: {
+        ownerId: 'o1', lineCosts: [30, 50], lineProductIds: ['p1', 'p2'],
+      },
+    },
+    transactions: {
+      tr_old_return: {
+        ownerId: 'o1', createdAt: NOW_ISO(), type: 'sale_return',
+        originalSaleId: 's_old_return', invoiceTotal: 100,
+        items: [{ productId: 'p2', qty: 1 }],
+      },
+    },
+  });
+  const result = await syncFinancialRecord(adapter, {
+    kind: 'transaction_return', entityId: 'tr_old_return', ownerId: 'o1', actor: OWNER,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.equal(adapter.store.transactionFinancials.tr_old_return, undefined);
+});
