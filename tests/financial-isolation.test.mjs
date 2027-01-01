@@ -1119,3 +1119,45 @@ test('14. Live HTTP /api/financial-sync: rejection, strictCosts cannot be relaxe
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+
+test('15. Migration preserves unknown historical line costs and rollback does not delete unrelated transaction financials', async () => {
+  const plan = buildFinancialMigrationPlan({
+    sales: [{
+      id: 's_partial', ownerId: 'o1', costTotal: 40, profit: 60,
+      items: [{ productId: 'p1', qty: 1, costPrice: 40 }, { productId: 'p2', qty: 1 }],
+    }],
+    repairs: [{
+      id: 'r_partial', ownerId: 'o1', partsCost: 25,
+      partsLog: [{ productId: 'p1', qty: 1, cost: 25 }, { productId: 'p2', qty: 1 }],
+    }],
+  });
+  assert.deepEqual(plan.writes.find((w) => w.collection === 'saleFinancials').data.lineCosts, [40, null]);
+  assert.deepEqual(plan.writes.find((w) => w.collection === 'repairFinancials').data.lineCosts, [25, null]);
+
+  const adapter = makeMockAdapter({
+    transactions: {
+      t_note_only: {
+        ownerId: 'o1', type: 'purchase', note: 'تم الشراء بسعر 20',
+        items: [{ productId: 'p1', qty: 1, unitPrice: 0 }],
+      },
+    },
+    // This record predates the note-only migration and must survive rollback.
+    transactionFinancials: {
+      t_note_only: { ownerId: 'o1', costTotal: 777, updatedAt: '2026-12-01T00:00:00.000Z' },
+    },
+  });
+  const applied = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/note-only.json',
+    resumeStatePath: '/bk/note-only-state.json',
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(adapter.store.transactionFinancials.t_note_only.costTotal, 777);
+
+  const rollback = await runFinancialMigration(adapter, {
+    mode: 'rollback', confirmOwner: 'o1', backupPath: '/bk/note-only.json',
+  });
+  assert.equal(rollback.ok, true);
+  assert.equal(adapter.store.transactionFinancials.t_note_only.costTotal, 777);
+  assert.equal(adapter.store.transactions.t_note_only.note, 'تم الشراء بسعر 20');
+});
