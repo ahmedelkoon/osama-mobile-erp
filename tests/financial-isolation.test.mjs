@@ -656,7 +656,7 @@ test('10. syncFinancialRecord multiplies repair qty, prefers original saleFinanc
       },
     },
     saleFinancials: {
-      s1: { ownerId: 'o1', costTotal: 80, profit: 120, lineCosts: [80] },
+      s1: { ownerId: 'o1', costTotal: 80, profit: 120, lineCosts: [80], lineProductIds: ['p1'] },
     },
     repairs: {
       r1: { ownerId: 'o1', createdAt: OLD_ISO(), updatedAt: NOW_ISO(), partsLog: [{ productId: 'p1', qty: 2, name: 'Battery', at: NOW_ISO() }] },
