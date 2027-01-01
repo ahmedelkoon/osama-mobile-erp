@@ -1206,3 +1206,53 @@ test('17. Migration resume requires the original backup and matching checkpoint'
   assert.equal(resumed.ok, true);
   assert.equal(resumed.backupChecksum, applied.backupChecksum);
 });
+
+ 
+test('18. Historical line costs are reused only when product identity is recorded and still matches', async () => {
+  const adapter = makeMockAdapter({
+    sales: {
+      s_no_ids: {
+        ownerId: 'o1', createdAt: OLD_ISO(), subtotal: 200,
+        items: [{ productId: 'p1', qty: 1 }, { productId: 'p2', qty: 1 }],
+      },
+      s_mismatch: {
+        ownerId: 'o1', createdAt: OLD_ISO(), subtotal: 200,
+        items: [{ productId: 'p2', qty: 1 }, { productId: 'p1', qty: 1 }],
+      },
+    },
+    saleFinancials: {
+      s_no_ids: { ownerId: 'o1', costTotal: 80, profit: 120, lineCosts: [30, 50] },
+      s_mismatch: { ownerId: 'o1', costTotal: 80, profit: 120, lineCosts: [30, 50], lineProductIds: ['p1', 'p2'] },
+    },
+    repairs: {
+      r_no_ids: {
+        ownerId: 'o1', createdAt: OLD_ISO(),
+        partsLog: [{ productId: 'p1', qty: 1, at: OLD_ISO() }],
+      },
+    },
+    repairFinancials: {
+      r_no_ids: { ownerId: 'o1', partsCost: 30, lineCosts: [30] },
+    },
+  });
+  const beforeSale = structuredClone(adapter.store.saleFinancials);
+  const noIds = await syncFinancialRecord(adapter, {
+    kind: 'sale', entityId: 's_no_ids', ownerId: 'o1', actor: OWNER,
+  });
+  assert.equal(noIds.ok, false);
+  assert.equal(noIds.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.deepEqual(adapter.store.saleFinancials.s_no_ids, beforeSale.s_no_ids);
+
+  const mismatch = await syncFinancialRecord(adapter, {
+    kind: 'sale', entityId: 's_mismatch', ownerId: 'o1', actor: OWNER,
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.deepEqual(adapter.store.saleFinancials.s_mismatch, beforeSale.s_mismatch);
+
+  const repair = await syncFinancialRecord(adapter, {
+    kind: 'repair', entityId: 'r_no_ids', ownerId: 'o1', actor: OWNER,
+  });
+  assert.equal(repair.ok, false);
+  assert.equal(repair.code, 'HISTORICAL_COST_UNAVAILABLE');
+  assert.equal(adapter.store.repairFinancials.r_no_ids.partsCost, 30);
+});
