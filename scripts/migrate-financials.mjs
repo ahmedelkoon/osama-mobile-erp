@@ -81,7 +81,7 @@ export function buildFinancialMigrationPlan({
           ownerId: s.ownerId,
           costTotal: Math.max(0, Number(s.costTotal) || 0),
           profit: Number(s.profit) || 0,
-          ...(lineCosts ? { lineCosts } : {}),
+          ...(lineCosts ? { lineCosts, lineProductIds: s.items.map((li) => cleanStr(li?.productId)) } : {}),
           updatedAt: nowIso,
         },
       });
@@ -133,7 +133,7 @@ export function buildFinancialMigrationPlan({
       data: {
         ownerId: r.ownerId,
         partsCost: Math.max(0, Number(r.partsCost) || 0),
-        ...(lineCosts ? { lineCosts } : {}),
+        ...(lineCosts ? { lineCosts, lineProductIds: r.partsLog.map((pl) => cleanStr(pl?.productId)) } : {}),
         updatedAt: nowIso,
       },
     });
@@ -509,12 +509,16 @@ export async function runFinancialMigration(
       return Number(existing.costTotal) !== Number(expected.costTotal)
         || Number(existing.profit) !== Number(expected.profit)
         || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
-          && !arraysEqualNum(existing.lineCosts, expected.lineCosts));
+          && !arraysEqualNum(existing.lineCosts, expected.lineCosts))
+        || (Array.isArray(existing.lineProductIds) && Array.isArray(expected.lineProductIds)
+          && JSON.stringify(existing.lineProductIds) !== JSON.stringify(expected.lineProductIds));
     }
     if (collection === 'repairFinancials') {
       return Number(existing.partsCost) !== Number(expected.partsCost)
         || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
-          && !arraysEqualNum(existing.lineCosts, expected.lineCosts));
+          && !arraysEqualNum(existing.lineCosts, expected.lineCosts))
+        || (Array.isArray(existing.lineProductIds) && Array.isArray(expected.lineProductIds)
+          && JSON.stringify(existing.lineProductIds) !== JSON.stringify(expected.lineProductIds));
     }
     if (collection === 'transactionFinancials') {
       return (expected.costTotal !== undefined && existing.costTotal !== undefined
