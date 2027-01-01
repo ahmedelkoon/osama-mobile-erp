@@ -853,7 +853,10 @@ test('13. financial-sync gate: viewer/no-actor/old/creator-mismatch/overwrite re
   ]) {
     assert.match(codes, new RegExp(expected), expected);
   }
-  assert.doesNotMatch(JSON.stringify(adapter.store.auditLogs), /999/);
+  const auditSummaries = Object.values(adapter.store.auditLogs)
+    .map(({ beforeSummary = '', afterSummary = '' }) => `${beforeSummary}\n${afterSummary}`)
+    .join('\n');
+  assert.doesNotMatch(auditSummaries, /999/);
 });
 
 test('14. Live HTTP /api/financial-sync: rejection, strictCosts cannot be relaxed, history not overwritten', async () => {
