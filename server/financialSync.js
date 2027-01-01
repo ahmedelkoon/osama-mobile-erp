@@ -541,12 +541,15 @@ export async function syncFinancialRecord(
         const origTsMs = parseTimeMs(origSale.createdAt);
         origSaleRecent =
           origTsMs !== null && nowMs - origTsMs >= -windowMs && nowMs - origTsMs <= windowMs;
-        if (
+        const recordedIdsMatch =
           origFin &&
-          origFin.ownerId === cleanOwner &&
           Array.isArray(origSale.items) &&
-          Array.isArray(origFin.lineCosts)
-        ) {
+          Array.isArray(origFin.lineCosts) &&
+          Array.isArray(origFin.lineProductIds) &&
+          origFin.lineCosts.length === origSale.items.length &&
+          origFin.lineProductIds.length === origSale.items.length &&
+          origFin.lineProductIds.every((pid, idx) => cleanStr(pid) === cleanStr(origSale.items[idx]?.productId));
+        if (origFin && origFin.ownerId === cleanOwner && recordedIdsMatch) {
           origSaleCostMap = new Map();
           origSale.items.forEach((sLi, idx) => {
             if (sLi?.productId && hasFiniteNumber(origFin.lineCosts[idx])) {
