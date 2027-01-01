@@ -46,6 +46,12 @@ function makeMockAdapter(seed) {
       if (!store[col]) store[col] = {};
       store[col][id] = next;
     },
+    async createDocIfAbsent(col, id, data) {
+      if (store[col]?.[id]) return false;
+      if (!store[col]) store[col] = {};
+      store[col][id] = structuredClone(data);
+      return true;
+    },
     async getDoc(col, id) {
       return store[col]?.[id] ? structuredClone(store[col][id]) : null;
     },
@@ -348,6 +354,34 @@ test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on
   assert.equal(adapter.store.productFinancials.trd1.costPrice, 50);
 });
 
+test('4b. Concurrent normal-member first syncs cannot overwrite the first financial record', async () => {
+  const adapter = makeMockAdapter({
+    products: { p1: { ownerId: 'o1', name: 'Cable', retailPrice: 100 } },
+    productFinancials: { p1: { ownerId: 'o1', costPrice: 40 } },
+    sales: {
+      s_race: {
+        ownerId: 'o1',
+        createdAt: NOW_ISO(),
+        createdByName: 'Cashier A',
+        subtotal: 100,
+        discount: 0,
+        deliveryFee: 0,
+        extraChargesTotal: 0,
+        items: [{ productId: 'p1', qty: 1, unitPrice: 100 }],
+      },
+    },
+  });
+
+  const results = await Promise.all([
+    syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_race', ownerId: 'o1', actor: CASHIER }),
+    syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_race', ownerId: 'o1', actor: CASHIER }),
+  ]);
+
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(results.filter((result) => result.code === 'FINANCIAL_SYNC_OVERWRITE_FORBIDDEN').length, 1);
+  assert.equal(adapter.store.saleFinancials.s_race.costTotal, 40);
+  assert.equal(adapter.store.saleFinancials.s_race.profit, 60);
+});
 test('5. Agent daily report profit is IDENTICAL before and after financial isolation via mergeIsolatedErpFinancials', () => {
   const createdAt = '2026-12-30T10:00:00.000Z';
   const preIsolation = buildDailyReport(
