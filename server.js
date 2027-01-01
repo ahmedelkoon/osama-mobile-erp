@@ -55,10 +55,64 @@ if (persistentStore.isDegraded()) {
 // Strictly read-only Firestore REST ERP data provider (NEVER writes to ERP collections)
 const erpDataProvider = createFirestoreErpDataProvider();
 const erpProjectInfo = erpDataProvider.getProjectInfo();
-const financialSyncAdapter = createFirestoreFinancialSyncAdapter({
+const firestoreFinancialSyncAdapter = createFirestoreFinancialSyncAdapter({
   projectId: erpProjectInfo.projectId,
   databaseId: erpProjectInfo.databaseId,
 });
+
+/**
+ * TEST-ONLY in-memory financial-sync adapter (mirrors ALLOW_TEST_AUTH /
+ * ALLOW_TEST_DATASET): enabled only outside production/Cloud Run AND only with
+ * ALLOW_TEST_FINANCIAL_SYNC=true. Seeded from TEST_FINANCIAL_SYNC_STORE_JSON
+ * ({ collection: { id: doc } }); every write is mirrored to
+ * TEST_FINANCIAL_SYNC_STATE_FILE when set so HTTP tests can assert that a
+ * rejected sync wrote nothing / did not overwrite history.
+ */
+function createTestFinancialSyncAdapter() {
+  let store = {};
+  try {
+    store = JSON.parse(process.env.TEST_FINANCIAL_SYNC_STORE_JSON || '{}');
+  } catch {
+    store = {};
+  }
+  if (!store || typeof store !== 'object') store = {};
+  const stateFile = String(process.env.TEST_FINANCIAL_SYNC_STATE_FILE || '').trim();
+  const persist = () => {
+    if (!stateFile) return;
+    try {
+      fs.writeFileSync(stateFile, JSON.stringify(store));
+    } catch {
+      // test-only mirror; ignore
+    }
+  };
+  persist();
+  return {
+    isConfigured: () => true,
+    async getDoc(col, id) {
+      const doc = store[col]?.[String(id)];
+      return doc ? structuredClone(doc) : null;
+    },
+    async setDoc(col, id, data) {
+      if (!store[col] || typeof store[col] !== 'object') store[col] = {};
+      store[col][String(id)] = structuredClone(data);
+      persist();
+    },
+    async createDocIfAbsent(col, id, data) {
+      if (!store[col] || typeof store[col] !== 'object') store[col] = {};
+      const key = String(id);
+      if (Object.prototype.hasOwnProperty.call(store[col], key)) return false;
+      store[col][key] = structuredClone(data);
+      persist();
+      return true;
+    },
+  };
+}
+
+const useTestFinancialSyncAdapter =
+  !isProdRuntime && process.env.ALLOW_TEST_FINANCIAL_SYNC === 'true';
+const financialSyncAdapter = useTestFinancialSyncAdapter
+  ? createTestFinancialSyncAdapter()
+  : firestoreFinancialSyncAdapter;
 
 // Server-side-only instances (dryRun=true by default; zero real messages sent until Ahmed approves)
 const agentService = createAgentService({
@@ -681,19 +735,39 @@ app.post('/api/whatsapp-agent/restore', requireOwnerKey, async (req, res) => {
 });
 
 /**
- * Authenticated authoritative financial-sync endpoint for workspace members (owner/manager/cashier/technician).
- * - Derives `ownerId` strictly server-side (never trusts caller body `ownerId`).
- * - Returns ONLY `{ ok, kind, id, financialDocWritten, missingCostCount }` — NEVER any cost/profit numbers!
+ * Authenticated authoritative financial-sync endpoint.
+ * - Derives `ownerId` AND the actor (role + canEditCosts) strictly server-side
+ *   (never trusts caller body `ownerId` / `role` / `strictCosts`).
+ * - Costs are always strict: a missing cost rejects the sync and writes no
+ *   final profit/cost document. Caller-supplied `strictCosts: false` is ignored.
+ * - Normal members (cashier/technician/manager without canEditCosts) may only
+ *   perform the first financial write for a recent entity they created; viewer
+ *   and unknown roles are rejected. Re-syncing an old entity or overwriting an
+ *   existing financial document requires the owner or a manager with
+ *   canEditCosts, and historical values are never recomputed from today's cost
+ *   (enforced in server/financialSync.js, with auditLogs records).
+ * - Returns ONLY `{ ok, kind, id, financialDocWritten, ... }` — NEVER any
+ *   cost/profit numbers!
  */
 app.post('/api/financial-sync', async (req, res) => {
   try {
     let authOwnerId = String(process.env.ERP_WORKSPACE_OWNER_ID || '').trim();
+    let actor = null;
     const configuredOwnerKey = process.env.OWNER_ADMIN_KEY || '';
     const providedOwnerKey = req.get('X-Owner-Admin-Key') || '';
     const isOwnerKey =
       Boolean(configuredOwnerKey && providedOwnerKey && timingSafeEqualsStr(providedOwnerKey, configuredOwnerKey));
 
-    if (!isOwnerKey) {
+    if (isOwnerKey) {
+      actor = {
+        uid: authOwnerId,
+        role: 'owner',
+        active: true,
+        canViewCosts: true,
+        canEditCosts: true,
+        displayName: 'owner',
+      };
+    } else {
       const authHeader = req.get('Authorization') || '';
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       if (!bearer) {
@@ -714,6 +788,42 @@ app.post('/api/financial-sync', async (req, res) => {
         return res.status(403).json({ ok: false, code: 'FORBIDDEN', error: 'الحساب غير مفعّل أو غير مصرح له' });
       }
       authOwnerId = String(userRoleInfo.ownerId || authOwnerId).trim();
+      actor = {
+        uid: String(userRoleInfo.uid || ''),
+        role: String(userRoleInfo.role || 'viewer'),
+        active: userRoleInfo.active !== false,
+        // canEditCosts is honoured only for managers; canViewCosts is read-only.
+        canEditCosts: userRoleInfo.role === 'manager' && userRoleInfo.canEditCosts === true,
+        canViewCosts: userRoleInfo.canViewCosts === true,
+        displayName: String(userRoleInfo.displayName || ''),
+        staffName: String(userRoleInfo.staffName || ''),
+        username: String(userRoleInfo.username || ''),
+        staffId: String(userRoleInfo.staffId || ''),
+      };
+      if (actor.role === 'owner') {
+        actor.canEditCosts = true;
+        actor.canViewCosts = true;
+      }
+    }
+
+    const kind = String(req.body?.kind || '').trim();
+    const entityId = String(req.body?.entityId || '').trim();
+    const allowedKinds = new Set(['sale', 'repair', 'trade_in_product', 'transaction_return', 'transfer_product']);
+    if (!allowedKinds.has(kind) || !entityId) {
+      return res.status(400).json({ ok: false, code: 'INVALID_PARAMS', error: 'نوع العملية أو معرف المستند غير صالح.' });
+    }
+
+    // Defense in depth (syncFinancialRecord enforces the same): viewer/unknown
+    // roles never trigger a financial write.
+    if (!['owner', 'manager', 'cashier', 'technician'].includes(actor.role)) {
+      console.error(
+        `[FINANCIAL_SYNC_REJECTED] code=FINANCIAL_SYNC_FORBIDDEN_ROLE kind=${kind} entityId=${entityId} role=${actor.role} uid=${actor.uid}`
+      );
+      return res.status(403).json({
+        ok: false,
+        code: 'FINANCIAL_SYNC_FORBIDDEN_ROLE',
+        error: 'هذا الدور لا يملك صلاحية المزامنة المالية.',
+      });
     }
 
     if (!authOwnerId || !financialSyncAdapter.isConfigured()) {
@@ -724,20 +834,18 @@ app.post('/api/financial-sync', async (req, res) => {
       });
     }
 
-    const kind = String(req.body?.kind || '').trim();
-    const entityId = String(req.body?.entityId || '').trim();
-    const allowedKinds = new Set(['sale', 'repair', 'trade_in_product', 'transaction_return', 'transfer_product']);
-    if (!allowedKinds.has(kind) || !entityId) {
-      return res.status(400).json({ ok: false, code: 'INVALID_PARAMS', error: 'نوع العملية أو معرف المستند غير صالح.' });
-    }
-
     const result = await syncFinancialRecord(financialSyncAdapter, {
       kind,
       entityId,
       ownerId: authOwnerId,
-      strictCosts: req.body?.strictCosts === true,
+      actor,
+      // Always strict — caller input can never relax this.
+      strictCosts: true,
     });
     if (!result.ok) {
+      console.error(
+        `[FINANCIAL_SYNC_REJECTED] code=${result.code || 'UNKNOWN'} kind=${kind} entityId=${entityId} role=${actor.role} uid=${actor.uid} auditLogged=${result.auditLogged === true}`
+      );
       return res.status(result.status || 400).json(result);
     }
     return res.json(result);

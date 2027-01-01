@@ -4,6 +4,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -44,7 +45,17 @@ import {
   WALLETS,
 } from '../utils/format';
 import {
+  enqueueFinancialSyncOutbox,
+  financialSyncRetryDelayMs,
+  isRetryableFinancialSyncStatus,
+  LEGACY_SENSITIVE_FIELDS_BY_COLLECTION,
   mergeProductWithFinancials,
+  parseFinancialSyncOutbox,
+  publicRepairPartsLog,
+  publicSaleLineItems,
+  publicTransactionLineItems,
+  removeFinancialSyncOutboxEntry,
+  stripSensitivePublicFields,
   mergeRepairWithFinancials,
   mergeSaleWithFinancials,
   mergeTransactionWithFinancials,
@@ -57,35 +68,177 @@ import {
   type RepairFinancialDoc,
   type SaleFinancialDoc,
   type SalePrivateNoteDoc,
+  type FinancialSyncKind,
+  type FinancialSyncOutboxEntry,
   type TransactionFinancialDoc,
 } from '../utils/financialPrivacy';
+
+/** deleteField() patch removing legacy sensitive fields from a public doc. */
+function legacySensitiveDeletePatch(collectionName: string): Record<string, ReturnType<typeof deleteField>> {
+  const patch: Record<string, ReturnType<typeof deleteField>> = {};
+  for (const field of LEGACY_SENSITIVE_FIELDS_BY_COLLECTION[collectionName] || []) {
+    patch[field] = deleteField();
+  }
+  return patch;
+}
 
 /**
  * Triggers authoritative server-side financial-record sync via POST /api/financial-sync
  * when an unauthorized user (e.g. cashier/tech without canViewCosts) commits a write.
  * Never expects or reads any cost/profit numbers in the response.
+ *
+ * Reliability (client side only): the request is first recorded in a small
+ * localStorage outbox (kind + entityId + owner uid only, NO financial numbers),
+ * then attempted with bounded retries on transient failures. Entries are
+ * de-duplicated by owner+kind+entity and concurrent calls for the same entity
+ * share one in-flight request, and the server recomputes + setDoc()s the
+ * isolated financial doc from authoritative data — so a retry/replay is
+ * idempotent and can never duplicate a financial effect. Anything still
+ * failing stays queued and is flushed on login / reconnect; the caller gets a
+ * clear result to surface to the user instead of a silent fire-and-forget.
+ * strictCosts=true is always sent so a missing product cost fails loudly
+ * (422) instead of silently writing zero costs.
  */
-async function notifyServerFinancialSync(
-  kind: 'sale' | 'repair' | 'trade_in_product' | 'transaction_return' | 'transfer_product',
-  entityId: string
-): Promise<boolean> {
+export interface FinancialSyncResult {
+  ok: boolean;
+  /** True when the sync is still pending in the local outbox for later flush. */
+  queued: boolean;
+  status?: number;
+  code?: string;
+}
+
+const FINANCIAL_SYNC_OUTBOX_STORAGE_KEY = 'osama_financial_sync_outbox_v1';
+const FINANCIAL_SYNC_MAX_IMMEDIATE_ATTEMPTS = 3;
+const financialSyncInFlight = new Map<string, Promise<FinancialSyncResult>>();
+
+function loadFinancialSyncOutbox(): FinancialSyncOutboxEntry[] {
   try {
-    const token = await auth.currentUser?.getIdToken?.();
-    if (!token || !entityId) return false;
-    const resp = await fetch('/api/financial-sync', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ kind, entityId }),
-    });
-    return resp.ok;
-  } catch (err) {
-    console.warn('[FINANCIAL_SYNC_CLIENT_WARN]', kind, entityId, err instanceof Error ? err.message : 'unknown');
-    return false;
+    return parseFinancialSyncOutbox(window.localStorage.getItem(FINANCIAL_SYNC_OUTBOX_STORAGE_KEY));
+  } catch {
+    return [];
   }
 }
+
+function saveFinancialSyncOutbox(entries: FinancialSyncOutboxEntry[]): void {
+  try {
+    if (entries.length === 0) {
+      window.localStorage.removeItem(FINANCIAL_SYNC_OUTBOX_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(FINANCIAL_SYNC_OUTBOX_STORAGE_KEY, JSON.stringify(entries));
+    }
+  } catch {
+    // Storage unavailable (private mode/quota): immediate retries still ran;
+    // the caller is told the sync is queued/unconfirmed via the result.
+  }
+}
+
+async function attemptFinancialSyncOnce(
+  kind: FinancialSyncKind,
+  entityId: string,
+  forceTokenRefresh: boolean
+): Promise<FinancialSyncResult> {
+  const token = await auth.currentUser?.getIdToken?.(forceTokenRefresh);
+  if (!token) return { ok: false, queued: true, code: 'NO_AUTH_TOKEN' };
+  const resp = await fetch('/api/financial-sync', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ kind, entityId, strictCosts: true }),
+  });
+  if (resp.ok) return { ok: true, queued: false, status: resp.status };
+  let code = `HTTP_${resp.status}`;
+  try {
+    const body = (await resp.json()) as { code?: unknown };
+    if (typeof body?.code === 'string' && body.code) code = body.code;
+  } catch {
+    // Non-JSON error body: keep the HTTP status code label.
+  }
+  return { ok: false, queued: true, status: resp.status, code };
+}
+
+async function runFinancialSyncWithRetries(
+  entry: FinancialSyncOutboxEntry
+): Promise<FinancialSyncResult> {
+  let last: FinancialSyncResult = { ok: false, queued: true, code: 'NOT_ATTEMPTED' };
+  for (let attempt = 0; attempt < FINANCIAL_SYNC_MAX_IMMEDIATE_ATTEMPTS; attempt += 1) {
+    try {
+      last = await attemptFinancialSyncOnce(entry.kind, entry.entityId, attempt > 0 && last.status === 401);
+    } catch (err) {
+      last = {
+        ok: false,
+        queued: true,
+        code: 'NETWORK_ERROR',
+      };
+      console.warn(
+        '[FINANCIAL_SYNC_CLIENT_WARN]',
+        entry.kind,
+        entry.entityId,
+        err instanceof Error ? err.message : 'unknown'
+      );
+    }
+    if (last.ok) {
+      saveFinancialSyncOutbox(removeFinancialSyncOutboxEntry(loadFinancialSyncOutbox(), entry));
+      return last;
+    }
+    const retryable =
+      last.code === 'NETWORK_ERROR' ||
+      last.status === 401 ||
+      (typeof last.status === 'number' && isRetryableFinancialSyncStatus(last.status));
+    if (!retryable || attempt === FINANCIAL_SYNC_MAX_IMMEDIATE_ATTEMPTS - 1) break;
+    await new Promise((resolve) => window.setTimeout(resolve, financialSyncRetryDelayMs(attempt)));
+  }
+  // Keep (or refresh) the queued entry with the failure reason for later flush.
+  saveFinancialSyncOutbox(
+    enqueueFinancialSyncOutbox(loadFinancialSyncOutbox(), {
+      ...entry,
+      attempts: entry.attempts + 1,
+      ...(last.code ? { lastErrorCode: last.code } : {}),
+    })
+  );
+  console.warn('[FINANCIAL_SYNC_QUEUED]', entry.kind, entry.entityId, last.code || last.status || 'unknown');
+  return last;
+}
+
+async function notifyServerFinancialSync(
+  kind: FinancialSyncKind,
+  entityId: string
+): Promise<FinancialSyncResult> {
+  const ownerUid = auth.currentUser?.uid || '';
+  if (!entityId || !ownerUid) {
+    return { ok: false, queued: false, code: 'NO_AUTH_TOKEN' };
+  }
+  const entry: FinancialSyncOutboxEntry = {
+    kind,
+    entityId,
+    ownerUid,
+    attempts: 0,
+    queuedAt: new Date().toISOString(),
+  };
+  // Record BEFORE attempting so a crash/close mid-request cannot lose the sync.
+  saveFinancialSyncOutbox(enqueueFinancialSyncOutbox(loadFinancialSyncOutbox(), entry));
+  const inFlightKey = `${ownerUid}:${kind}:${entityId}`;
+  const existing = financialSyncInFlight.get(inFlightKey);
+  if (existing) return existing;
+  const run = runFinancialSyncWithRetries(entry).finally(() => {
+    financialSyncInFlight.delete(inFlightKey);
+  });
+  financialSyncInFlight.set(inFlightKey, run);
+  return run;
+}
+
+/** Flushes queued syncs belonging to the currently signed-in user. */
+async function flushFinancialSyncOutbox(): Promise<void> {
+  const ownerUid = auth.currentUser?.uid || '';
+  if (!ownerUid) return;
+  const pending = loadFinancialSyncOutbox().filter((e) => e.ownerUid === ownerUid);
+  for (const entry of pending) {
+    // Sequential + de-duplicated: replay is idempotent on the server.
+    await notifyServerFinancialSync(entry.kind, entry.entityId);
+  }
+}
+
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
 import { playToastSound } from '../utils/sounds';
 import type {
@@ -493,6 +646,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const canViewCostsSessionFlag = isManagerSessionFlag || Boolean(currentAppUser?.canViewCosts);
   const canWriteCostsSessionFlag =
     isOwnerSessionFlag || (currentAppUser?.role === 'manager' && Boolean(currentAppUser?.canEditCosts));
+  // Rules only let inventory/manager/owner sessions touch products.costPrice
+  // (qty-only staff paths are affectedKeys-restricted), so legacy-cost
+  // deleteField() on product updates is gated to those sessions.
+  const canDeleteLegacyProductCostFlag =
+    isManagerSessionFlag || Boolean(currentAppUser?.allowedTabs?.includes('inventory'));
 
   const products = useMemo<Product[]>(
     () => rawProducts.map((p) => mergeProductWithFinancials(p, productFinancials[p.id], canViewCostsSessionFlag)),
@@ -535,6 +693,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
   };
+
+  /** Surfaces a queued/failed financial sync instead of failing silently. */
+  const warnIfFinancialSyncQueued = (result: FinancialSyncResult) => {
+    if (result.ok) return;
+    pushToast(
+      result.code === 'MISSING_PRODUCT_COST'
+        ? 'تم الحفظ، لكن تعذّرت مزامنة تكلفة بعض الأصناف (تكلفة صنف مفقودة). ستُعاد المحاولة تلقائياً بعد إدخال التكلفة — راجع تكلفة الأصناف.'
+        : 'تم الحفظ، لكن مزامنة التكلفة مع الخادم لم تكتمل بعد. ستُعاد المحاولة تلقائياً عند عودة الاتصال أو تسجيل الدخول.',
+      'warning'
+    );
+  };
+
+  // Replay any financial syncs queued by a previous session / offline period.
+  useEffect(() => {
+    if (!user) return;
+    void flushFinancialSyncOutbox();
+    const onOnline = () => void flushFinancialSyncOutbox();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [user]);
 
   useEffect(() => {
     normalizeLocalhost();
@@ -1252,7 +1430,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const tsUpd = nowIso();
       const { costPrice: isolatedUpdCost, ...publicUpd } = clean as Record<string, unknown>;
       const batch = writeBatch(db);
-      batch.update(doc(db, 'products', id), { ...publicUpd, updatedAt: tsUpd });
+      batch.update(doc(db, 'products', id), { ...publicUpd, ...legacySensitiveDeletePatch('products'), updatedAt: tsUpd });
       if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'productFinancials', id), {
           ownerId: u.uid,
@@ -1329,8 +1507,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const batch = writeBatch(db);
         chunk.forEach((it) => {
           const ref = doc(collection(db, 'products'));
-          const { costPrice: impCost, ...pubIt } = it as Record<string, unknown>;
-          batch.set(ref, { ...pubIt, ownerId: u.uid, updatedAt: ts });
+          const { costPrice: impCost } = it as Record<string, unknown>;
+          batch.set(ref, {
+            ...stripSensitivePublicFields(it as unknown as Record<string, unknown>),
+            ownerId: u.uid,
+            updatedAt: ts,
+          });
           if (canWriteCostsSessionFlag) {
             batch.set(doc(db, 'productFinancials', ref.id), {
               ownerId: u.uid,
@@ -1366,6 +1548,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           batch.update(doc(db, 'products', productId), {
             qty: cleanQty,
             ...(prod ? { showInStore: cleanQty > 0 ? prod.showInStore : false } : {}),
+            ...(canDeleteLegacyProductCostFlag ? legacySensitiveDeletePatch('products') : {}),
             updatedAt: ts,
           });
         });
@@ -1412,7 +1595,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       for (let i = 0; i < matched.length; i += chunkSize) {
         const batch = writeBatch(db);
         matched.slice(i, i + chunkSize).forEach((p) => {
-          const patch: Partial<Product> = { updatedAt: ts };
+          const patch: Record<string, unknown> = {
+            ...legacySensitiveDeletePatch('products'),
+            updatedAt: ts,
+          };
           if (target === 'retail' || target === 'both') {
             const nextRetail = calcNext(base === 'cost' ? p.costPrice : p.retailPrice);
             patch.retailPrice = nextRetail;
@@ -1728,9 +1914,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       await batch.commit();
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('sale', saleRef.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('sale', saleRef.id));
         if (createdTradeInId) {
-          void notifyServerFinancialSync('trade_in_product', createdTradeInId);
+          warnIfFinancialSyncQueued(await notifyServerFinancialSync('trade_in_product', createdTradeInId));
         }
       }
       for (const pid of depletedStoreIds) {
@@ -1861,6 +2047,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       status: nextStatus,
       note: String(payload.note || '').trim().slice(0, 490),
       customFields: cleanCustomFields,
+      // Remove any legacy costTotal/profit/internalNote still on the public doc.
+      ...legacySensitiveDeletePatch('sales'),
     };
 
     const wasCompleted = originalSale.status === 'completed';
@@ -2080,16 +2268,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       await batch.commit();
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('sale', originalSale.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('sale', originalSale.id));
         if (createdTradeInId) {
-          void notifyServerFinancialSync('trade_in_product', createdTradeInId);
+          warnIfFinancialSyncQueued(await notifyServerFinancialSync('trade_in_product', createdTradeInId));
         }
       }
       for (const pid of depletedStoreIds) {
         void deleteDoc(doc(db, 'publicStoreItems', pid)).catch(() => {});
       }
       pushToast(`تم حفظ تعديلات الفاتورة ${originalSale.invoiceNo} وتسوية المخزون والخزينة بنجاح!`, 'success');
-      return { ...originalSale, ...patch };
+      // patch carries deleteField() sentinels for legacy fields — never hand
+      // those back to the UI as if they were values.
+      const { costTotal: _ct, profit: _pf, internalNote: _in, ...publicPatch } = patch;
+      return { ...originalSale, ...publicPatch };
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `sales/${originalSale.id}`);
     }
@@ -2143,6 +2334,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         paidAmount,
         paymentMethod: effectivePayMethod,
         walletName: cleanWallet,
+        ...(Array.isArray(quote.items)
+          ? { items: publicSaleLineItems(quote.items as unknown as Record<string, unknown>[]) }
+          : {}),
+        ...legacySensitiveDeletePatch('sales'),
       });
 
       // Deduct stock for all non-service items
@@ -2231,9 +2426,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       await batch.commit();
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('sale', quote.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('sale', quote.id));
         if (createdTradeInId) {
-          void notifyServerFinancialSync('trade_in_product', createdTradeInId);
+          warnIfFinancialSyncQueued(await notifyServerFinancialSync('trade_in_product', createdTradeInId));
         }
       }
       for (const pid of depletedStoreIds) {
@@ -2288,6 +2483,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       batch.update(doc(db, 'sales', sale.id), {
         status: 'returned',
         returnedItems: nextReturned,
+        // Never rewrite legacy line costs; top-level legacy fields are
+        // deleteField()ed where rules allow (manager/owner). Cashier returns
+        // are affectedKeys-restricted to status/returnedItems/items.
+        ...(Array.isArray(sale.items)
+          ? { items: publicSaleLineItems(sale.items as unknown as Record<string, unknown>[]) }
+          : {}),
+        ...legacySensitiveDeletePatch('sales'),
       });
 
       let restockedCount = 0;
@@ -2348,7 +2550,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       await batch.commit();
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('transaction_return', txRef.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('transaction_return', txRef.id));
       }
       pushToast(
         restockedCount > 0
@@ -2538,11 +2740,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const nextStatus: Sale['status'] =
           markInvoiceReturned || allItemsNowReturned ? 'returned' : 'partial_returned';
 
-        // Atomic writes
+        // Atomic writes. Public items are stripped of legacy line costs
+        // (returnedCostTotal above was computed from the pre-strip values and
+        // goes only to the isolated transactionFinancials doc / server sync).
         transaction.update(saleRef, {
-          items: saleItemsList,
+          items: publicSaleLineItems(saleItemsList as unknown as Record<string, unknown>[]),
           returnedItems: nextReturned,
           status: nextStatus,
+          ...legacySensitiveDeletePatch('sales'),
         });
 
         for (const ps of prodSnaps) {
@@ -2615,7 +2820,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { id: txRef.id, ...txPayload } as Transaction;
       });
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('transaction_return', createdTx.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('transaction_return', createdTx.id));
       }
 
       pushToast(`تم إصدار فاتورة مرتجع ${createdTx.refNo} من الفاتورة ${sale.invoiceNo} بنجاح`, 'warning');
@@ -2650,12 +2855,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const batch = writeBatch(db);
       const ref = doc(collection(db, 'repairs'));
-      const { partsCost: initPartsCost, ...publicRepair } = data as Record<string, unknown>;
+      // Public doc never carries partsCost or per-part costs from the spread payload.
+      const publicRepair = stripSensitivePublicFields(data as unknown as Record<string, unknown>);
       batch.set(ref, publicRepair);
       if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'repairFinancials', ref.id), {
           ownerId: u.uid,
-          partsCost: Math.max(0, Number(initPartsCost) || 0),
+          partsCost: Math.max(0, Number(data.partsCost) || 0),
+          ...(Array.isArray(data.partsLog)
+            ? { lineCosts: data.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)) }
+            : {}),
           updatedAt: ts,
         });
       }
@@ -2678,7 +2887,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       await batch.commit();
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('repair', ref.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('repair', ref.id));
       }
       pushToast(`تم استلام جهاز الصيانة بتذكرة ${ticketNo}`, 'success');
       return { id: ref.id, ...data };
@@ -2699,6 +2908,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const ts = nowIso();
     const chosenWallet = (walletName || currentAppUser?.defaultWallet || activeWallets[0] || 'الخزينة الرئيسية').slice(0, 80);
     const actorName = getActorDisplayName();
+    let needsServerFinancialSync = false;
     try {
       await runTransaction(db, async (trx) => {
         const ref = doc(db, 'repairs', id);
@@ -2706,7 +2916,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (!snap.exists()) throw new Error('تذكرة الصيانة غير موجودة.');
         const current = snap.data() as RepairTicket;
         const { id: _id, ownerId: _o, ...rest } = patch || {};
-        const updatePayload: Record<string, unknown> = { ...rest, status, updatedAt: ts };
+        const updatePayload: Record<string, unknown> = {
+          ...stripSensitivePublicFields(rest as Record<string, unknown>),
+          ...legacySensitiveDeletePatch('repairs'),
+          status,
+          updatedAt: ts,
+        };
+        if (rest.partsCost !== undefined || Array.isArray(rest.partsLog)) {
+          if (canWriteCostsSessionFlag) {
+            trx.set(doc(db, 'repairFinancials', id), {
+              ownerId: u.uid,
+              partsCost: Math.max(
+                0,
+                Number(
+                  rest.partsCost ??
+                    (Array.isArray(rest.partsLog)
+                      ? rest.partsLog.reduce((sum, pl) => sum + Math.max(0, Number(pl.cost) || 0), 0)
+                      : 0)
+                ) || 0
+              ),
+              ...(Array.isArray(rest.partsLog)
+                ? { lineCosts: rest.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)) }
+                : {}),
+              updatedAt: ts,
+            }, { merge: true });
+          } else if (Array.isArray(rest.partsLog)) {
+            needsServerFinancialSync = true;
+          }
+        }
         if (status === 'delivered' && current.status !== 'delivered') {
           const finalCost = Math.max(0, Number(patch?.finalCost ?? current.finalCost ?? current.estimatedCost) || 0);
           const alreadyPaid = Math.max(0, Number(current.paidAmount ?? current.deposit ?? 0) || 0);
@@ -2733,6 +2970,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         trx.update(ref, updatePayload);
       });
+      if (needsServerFinancialSync) {
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('repair', id));
+      }
       pushToast('تم تحديث حالة تذكرة الصيانة', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `repairs/${id}`);
@@ -2745,7 +2985,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const ts = nowIso();
     try {
       const { id: _id, ownerId: _o, status: _s, ...rest } = patch || {};
-      await updateDoc(doc(db, 'repairs', id), { ...rest, updatedAt: ts });
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'repairs', id), {
+        ...stripSensitivePublicFields(rest as Record<string, unknown>),
+        ...legacySensitiveDeletePatch('repairs'),
+        updatedAt: ts,
+      });
+      const hasFinancialPatch = rest.partsCost !== undefined || Array.isArray(rest.partsLog);
+      if (hasFinancialPatch && canWriteCostsSessionFlag) {
+        batch.set(doc(db, 'repairFinancials', id), {
+          ownerId: u.uid,
+          partsCost: Math.max(
+            0,
+            Number(
+              rest.partsCost ??
+                (Array.isArray(rest.partsLog)
+                  ? rest.partsLog.reduce((sum, pl) => sum + Math.max(0, Number(pl.cost) || 0), 0)
+                  : 0)
+            ) || 0
+          ),
+          ...(Array.isArray(rest.partsLog)
+            ? { lineCosts: rest.partsLog.map((pl) => Math.max(0, Number(pl.cost) || 0)) }
+            : {}),
+          updatedAt: ts,
+        }, { merge: true });
+      }
+      await batch.commit();
+      if (hasFinancialPatch && !canWriteCostsSessionFlag && Array.isArray(rest.partsLog)) {
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('repair', id));
+      }
       pushToast('تم تحديث بيانات تذكرة الصيانة', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `repairs/${id}`);
@@ -2787,6 +3055,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       batch.update(doc(db, 'repairs', repair.id), {
         finalCost: nextFinal,
         partsLog: publicPartsLog,
+        ...legacySensitiveDeletePatch('repairs'),
         notes: `${repair.notes ? repair.notes + ' | ' : ''}تم صرف قطعة: ${product.name}`.slice(0, 990),
         updatedAt: ts,
       });
@@ -2807,7 +3076,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       batch.update(doc(db, 'products', product.id), prodPatch);
       await batch.commit();
       if (!canWriteCostsSessionFlag) {
-        void notifyServerFinancialSync('repair', repair.id);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('repair', repair.id));
       }
       pushToast(`تم صرف "${product.name}" للتذكرة ${repair.ticketNo} وخصمها من المخزن`, 'success');
     } catch (err) {
@@ -2846,7 +3115,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const batch = writeBatch(db);
       const ref = doc(collection(db, 'installments'));
-      batch.set(ref, { ...payload, ownerId: u.uid, contractNo, createdAt: ts });
+      batch.set(ref, { ...stripSensitivePublicFields(payload as unknown as Record<string, unknown>), ownerId: u.uid, contractNo, createdAt: ts });
       const upfront = Math.max(0, (payload.downPayment || 0) + (payload.adminFee || 0));
       if (upfront > 0) {
         const txRef = doc(collection(db, 'transactions'));
@@ -2973,14 +3242,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return null;
     try {
       const ts = nowIso();
-      const docData: Omit<Customer, 'id'> = {
-        ...payload,
+      const docData = {
+        ...stripSensitivePublicFields(payload as unknown as Record<string, unknown>),
         ownerId: u.uid,
         createdAt: ts,
       };
       const ref = await addDoc(collection(db, 'customers'), docData);
       pushToast(`تم تسجيل "${payload.name}" بنجاح`, 'success');
-      return { id: ref.id, ...docData };
+      return { id: ref.id, ...docData } as unknown as Customer;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'customers');
     }
@@ -3016,7 +3285,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return;
     try {
       const { id: _id, ownerId: _o, ...rest } = patch;
-      await updateDoc(doc(db, 'customers', id), rest);
+      await updateDoc(doc(db, 'customers', id), stripSensitivePublicFields(rest as Record<string, unknown>));
       pushToast('تم تحديث بيانات الحساب', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `customers/${id}`);
@@ -3128,10 +3397,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       await addDoc(collection(db, 'transactions'), {
-        ...payload,
+        // Spread payload may carry costTotal/profit/items.priorCostPrice or a
+        // purchase note with unit costs — none of that reaches the public doc.
+        ...stripTransactionFinancials(payload),
         amount: cleanAmt,
         fee: cleanFee,
-        note: String(payload.note || '').slice(0, 490),
+        note: (sanitizeTransactionNote(
+          String(payload.note || ''),
+          String(payload.type || '') === 'purchase' ||
+            String(payload.type || '') === 'purchase_return' ||
+            String(payload.category || '').includes('شراء')
+        ) || '').slice(0, 490),
         category: String(payload.category || '').slice(0, 78),
         ownerId: u.uid,
         refNo: generateCode('TRX-'),
@@ -3175,6 +3451,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const batch = writeBatch(db);
       batch.update(doc(db, 'products', prod.id), {
         qty: prod.qty + qty,
+        ...legacySensitiveDeletePatch('products'),
         updatedAt: ts,
       });
       if (canWriteCostsSessionFlag) {
@@ -3268,7 +3545,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const batch = writeBatch(db);
       if (!prod.isService) {
         const nextQty = Math.max(0, prod.qty - qty);
-        const prodPatch: Record<string, unknown> = { qty: increment(-qty), updatedAt: ts };
+        const prodPatch: Record<string, unknown> = { qty: increment(-qty), ...legacySensitiveDeletePatch('products'), updatedAt: ts };
         if (nextQty <= 0 && prod.showInStore) {
           prodPatch.showInStore = false;
           batch.delete(doc(db, 'publicStoreItems', prod.id));
@@ -3367,6 +3644,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!prod.isService) {
         batch.update(doc(db, 'products', prod.id), {
           qty: prod.qty + qty,
+          ...legacySensitiveDeletePatch('products'),
           updatedAt: ts,
         });
       }
@@ -3482,6 +3760,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : Math.round((incomingNetTotal / Math.max(1, addQty)) * 100) / 100;
           batch.update(doc(db, 'products', prod.id), {
             qty: increment(addQty),
+            ...legacySensitiveDeletePatch('products'),
             updatedAt: ts,
           });
           if (canWriteCostsSessionFlag) {
@@ -3598,11 +3877,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           warehouse: targetWarehouse,
           ...(targetBranch ? { branch: targetBranch } : {}),
           notes: `${prod.notes ? `${prod.notes} | ` : ''}نُقل من ${srcLabel}${note ? `: ${note}` : ''}`.slice(0, 490),
+          ...(canDeleteLegacyProductCostFlag ? legacySensitiveDeletePatch('products') : {}),
           updatedAt: ts,
         });
       } else {
         const nextSrcQty = Math.max(0, prod.qty - moveQty);
-        const srcPatch: Record<string, unknown> = { qty: nextSrcQty, updatedAt: ts };
+        const srcPatch: Record<string, unknown> = {
+          qty: nextSrcQty,
+          ...(canDeleteLegacyProductCostFlag ? legacySensitiveDeletePatch('products') : {}),
+          updatedAt: ts,
+        };
         if (nextSrcQty <= 0 && prod.showInStore) {
           srcPatch.showInStore = false;
           batch.delete(doc(db, 'publicStoreItems', prod.id));
@@ -3611,6 +3895,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (existingTarget) {
           batch.update(doc(db, 'products', existingTarget.id), {
             qty: existingTarget.qty + moveQty,
+            ...(canDeleteLegacyProductCostFlag ? legacySensitiveDeletePatch('products') : {}),
             updatedAt: ts,
           });
         } else {
@@ -3618,7 +3903,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const destRef = doc(collection(db, 'products'));
           createdDestId = destRef.id;
           batch.set(destRef, {
-            ...rest,
+            ...stripSensitivePublicFields(rest as unknown as Record<string, unknown>),
             ownerId: u.uid,
             warehouse: targetWarehouse,
             ...(targetBranch ? { branch: targetBranch } : {}),
@@ -3638,7 +3923,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       await batch.commit();
       if (!canWriteCostsSessionFlag && createdDestId) {
-        void notifyServerFinancialSync('transfer_product', createdDestId);
+        warnIfFinancialSyncQueued(await notifyServerFinancialSync('transfer_product', createdDestId));
       }
       pushToast(`تم تحويل ${moveQty} من "${prod.name}" إلى ${destLabel} بنجاح`, 'success');
       return true;
@@ -3767,13 +4052,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const nextReturnStatus: Transaction['returnStatus'] = allReturned ? 'returned' : 'partial_returned';
 
         transaction.update(purRef, {
-          items: purItems,
+          // Never rewrite legacy purchase unit costs / priorCostPrice on the
+          // public invoice; resolvedItems keeps the real values only for the
+          // refund math and the isolated transactionFinancials doc.
+          items: publicTransactionLineItems(purItems as unknown as Record<string, unknown>[], true),
           returnStatus: nextReturnStatus,
+          ...legacySensitiveDeletePatch('transactions'),
         });
 
         for (const ps of prodSnaps) {
           const nextQty = Math.max(0, Number(ps.data.qty || 0) - ps.subQty);
-          const patch: Record<string, unknown> = { qty: nextQty, updatedAt: ts };
+          const patch: Record<string, unknown> = { qty: nextQty, ...legacySensitiveDeletePatch('products'), updatedAt: ts };
           if (nextQty <= 0 && ps.data.showInStore) {
             patch.showInStore = false;
             transaction.delete(doc(db, 'publicStoreItems', ps.ref.id));
@@ -4066,6 +4355,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const nextQty = Math.max(0, (info?.qty || 0) - subQty);
           const prodUpdate: Record<string, unknown> = {
             qty: increment(-subQty),
+            ...legacySensitiveDeletePatch('products'),
             updatedAt: ts,
           };
           if (nextQty <= 0) {
@@ -4168,7 +4458,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return;
     try {
       await addDoc(collection(db, 'staff'), {
-        ...payload,
+        ...stripSensitivePublicFields(payload as unknown as Record<string, unknown>),
         ownerId: u.uid,
         createdAt: nowIso(),
       });
@@ -4183,7 +4473,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return;
     try {
       const { id: _id, ownerId: _o, ...rest } = patch;
-      await updateDoc(doc(db, 'staff', id), rest);
+      await updateDoc(doc(db, 'staff', id), stripSensitivePublicFields(rest as Record<string, unknown>));
       pushToast('تم تحديث بيانات الموظف', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `staff/${id}`);
@@ -4579,7 +4869,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     let totalRestored = 0;
 
     try {
-      const ops: { col: string; id?: string; data: Record<string, unknown> }[] = [];
+      // Restore is owner-only (checked above). Merge writes below carry
+      // deleteField() for every legacy sensitive field so restoring over an
+      // existing public doc can never keep its old cost/profit/note values;
+      // isolated financial/private docs absent from the backup are deleted
+      // explicitly instead of leaving stale values behind.
+      const ops: { col: string; id?: string; data?: Record<string, unknown>; delete?: boolean }[] = [];
 
       if (Array.isArray(backup.products)) {
         const validWarehouses = new Set(['devices', 'accessories', 'parts', 'assets']);
@@ -4615,6 +4910,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               storePrice: clampNum(p.storePrice ?? p.retailPrice ?? 0),
               notes: String(p.notes || '').slice(0, 500),
               ...(p.customFields && typeof p.customFields === 'object' ? { customFields: p.customFields } : {}),
+              ...legacySensitiveDeletePatch('products'),
               updatedAt: ts,
             },
           });
@@ -4689,7 +4985,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               finalCost: clampNum(r.finalCost ?? 0),
               warrantyDays: clampNum(r.warrantyDays ?? 14, 0, 3650),
               notes: String(r.notes || '').slice(0, 1000),
-              ...(Array.isArray(r.partsLog) ? { partsLog: r.partsLog.slice(0, 50).map((pl) => ({ ...pl, cost: 0 })) } : {}),
+              ...(Array.isArray(r.partsLog)
+                ? { partsLog: publicRepairPartsLog(r.partsLog.slice(0, 50) as unknown as Record<string, unknown>[]) }
+                : { partsLog: deleteField() }),
+              ...legacySensitiveDeletePatch('repairs'),
               createdAt: String(r.createdAt || ts).slice(0, 64),
               updatedAt: ts,
             },
@@ -4701,7 +5000,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               data: {
                 ownerId: u.uid,
                 partsCost: clampNum(r.partsCost ?? 0),
-                ...(Array.isArray(r.partsLog) ? { lineCosts: r.partsLog.slice(0, 50).map((pl) => clampNum(pl.cost ?? 0)) } : {}),
+                ...(Array.isArray(r.partsLog)
+                  ? { lineCosts: r.partsLog.slice(0, 50).map((pl) => clampNum(pl.cost ?? 0)) }
+                  : { lineCosts: deleteField() }),
                 updatedAt: ts,
               },
             });
@@ -4742,17 +5043,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             Object.entries(rest).filter(([, v]) => v !== undefined)
           );
           const safeItems = Array.isArray(sItems)
-            ? sItems.map((li) => {
-                const { costPrice: _lc, ...pubLi } = li;
-                return pubLi;
-              })
+            ? publicSaleLineItems(sItems as unknown as Record<string, unknown>[])
             : undefined;
           ops.push({
             col: 'sales',
             id: isValidDocId(sid) ? sid : undefined,
             data: {
-              ...clean,
-              ...(safeItems ? { items: safeItems } : {}),
+              ...stripSensitivePublicFields(clean),
+              ...(safeItems ? { items: safeItems } : { items: deleteField() }),
+              ...legacySensitiveDeletePatch('sales'),
               ownerId: u.uid,
               createdAt: String(s.createdAt || ts).slice(0, 64),
             },
@@ -4765,7 +5064,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 ownerId: u.uid,
                 costTotal: clampNum(sCost ?? 0),
                 profit: clampNum(sProfit ?? 0, -1000000000, 1000000000),
-                ...(Array.isArray(sItems) ? { lineCosts: sItems.slice(0, 100).map((li) => clampNum(li.costPrice ?? 0)) } : {}),
+                ...(Array.isArray(sItems)
+                  ? { lineCosts: sItems.slice(0, 100).map((li) => clampNum(li.costPrice ?? 0)) }
+                  : { lineCosts: deleteField() }),
                 updatedAt: ts,
               },
             });
@@ -4775,6 +5076,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 id: sid,
                 data: { ownerId: u.uid, internalNote: sNote.trim().slice(0, 500), updatedAt: ts },
               });
+            } else {
+              // No note in backup: delete any stale private note explicitly.
+              ops.push({ col: 'salePrivateNotes', id: sid, delete: true });
             }
           }
         });
@@ -4790,7 +5094,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             col: 'installments',
             id: isValidDocId(iid) ? iid : undefined,
             data: {
-              ...clean,
+              ...stripSensitivePublicFields(clean),
               ownerId: u.uid,
               createdAt: String(ins.createdAt || ts).slice(0, 64),
             },
@@ -4811,6 +5115,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             id: safeId,
             data: {
               ...cleanSafe,
+              ...(Array.isArray(t.items) ? {} : { items: deleteField() }),
+              ...legacySensitiveDeletePatch('transactions'),
               ownerId: u.uid,
               createdAt: String(t.createdAt || ts).slice(0, 64),
             },
@@ -4839,7 +5145,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               }
             }
             if (hasFin && canWriteCostsSessionFlag) {
+              // Clear any stale isolated fields the backup does not carry.
+              for (const field of ['costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts']) {
+                if (!(field in finData)) finData[field] = deleteField();
+              }
               ops.push({ col: 'transactionFinancials', id: safeId, data: finData });
+            } else if (!hasFin) {
+              ops.push({ col: 'transactionFinancials', id: safeId, delete: true });
             }
           }
         });
@@ -4850,10 +5162,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const chunk = ops.slice(i, i + 350);
         for (const item of chunk) {
           const ref = item.id ? doc(db, item.col, item.id) : doc(collection(db, item.col));
-          batch.set(ref, item.data, { merge: true });
+          if (item.delete) {
+            batch.delete(ref);
+          } else {
+            batch.set(ref, item.data || {}, { merge: true });
+          }
         }
         await batch.commit();
-        totalRestored += chunk.length;
+        totalRestored += chunk.filter((item) => !item.delete).length;
       }
 
       if (backup.settings && typeof backup.settings === 'object') {

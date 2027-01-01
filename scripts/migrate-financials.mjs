@@ -12,8 +12,8 @@ import {
  * One-time, reversible, resumable migration engine isolating sensitive fields out of
  * `products`, `sales`, `repairs`, AND `transactions` into restricted collections:
  *   - productFinancials/{id}:     { ownerId, costPrice, updatedAt }
- *   - saleFinancials/{id}:        { ownerId, costTotal, profit, lineCosts?, updatedAt }
- *   - repairFinancials/{id}:      { ownerId, partsCost, lineCosts?, updatedAt }
+ *   - saleFinancials/{id}:        { ownerId, costTotal, profit, lineCosts?, lineProductIds?, updatedAt }
+ *   - repairFinancials/{id}:      { ownerId, partsCost, lineCosts?, lineProductIds?, updatedAt }
  *   - salePrivateNotes/{id}:      { ownerId, internalNote, updatedAt }
  *   - transactionFinancials/{id}: { ownerId, costTotal?, profit?, priorCostPrices?, purchaseUnitCosts?, updatedAt }
  *
@@ -72,7 +72,8 @@ export function buildFinancialMigrationPlan({
     };
 
     if (hasCost || hasProfit || hasLineCosts) {
-      const lineCosts = Array.isArray(s.items) ? s.items.map((li) => Math.max(0, Number(li?.costPrice) || 0)) : undefined;
+      // Preserve unknown line costs as null; never fabricate a zero historical cost.
+      const lineCosts = Array.isArray(s.items) ? s.items.map((li) => recordedCostOrNull(li?.costPrice)) : undefined;
       writes.push({
         collection: 'saleFinancials',
         id: s.id,
@@ -80,7 +81,7 @@ export function buildFinancialMigrationPlan({
           ownerId: s.ownerId,
           costTotal: Math.max(0, Number(s.costTotal) || 0),
           profit: Number(s.profit) || 0,
-          ...(lineCosts ? { lineCosts } : {}),
+          ...(lineCosts ? { lineCosts, lineProductIds: s.items.map((li) => String(li?.productId ?? '').trim()) } : {}),
           updatedAt: nowIso,
         },
       });
@@ -124,14 +125,15 @@ export function buildFinancialMigrationPlan({
       ...(hasPartsCost ? { partsCost: r.partsCost } : {}),
       ...(Array.isArray(r.partsLog) ? { partsLog: structuredClone(r.partsLog) } : {}),
     };
-    const lineCosts = Array.isArray(r.partsLog) ? r.partsLog.map((pl) => Math.max(0, Number(pl?.cost) || 0)) : undefined;
+    // Preserve unknown per-part costs as null; zero is a valid recorded cost.
+    const lineCosts = Array.isArray(r.partsLog) ? r.partsLog.map((pl) => recordedCostOrNull(pl?.cost)) : undefined;
     writes.push({
       collection: 'repairFinancials',
       id: r.id,
       data: {
         ownerId: r.ownerId,
         partsCost: Math.max(0, Number(r.partsCost) || 0),
-        ...(lineCosts ? { lineCosts } : {}),
+        ...(lineCosts ? { lineCosts, lineProductIds: r.partsLog.map((pl) => String(pl?.productId ?? '').trim()) } : {}),
         updatedAt: nowIso,
       },
     });
@@ -171,14 +173,15 @@ export function buildFinancialMigrationPlan({
       ...(hasProfit ? { profit: t.profit } : {}),
       ...(hasSensitiveNote ? { note: rawNote } : {}),
       ...(Array.isArray(t.items) ? { items: structuredClone(t.items) } : {}),
+      ...(hasPurchaseUnitCosts ? { _financialMigration: { purchaseUnitCosts: true } } : {}),
     };
 
     if (hasCost || hasProfit || hasPriorCosts || hasPurchaseUnitCosts) {
       const finData = { ownerId: t.ownerId, updatedAt: nowIso };
       if (hasCost) finData.costTotal = Number(t.costTotal) || 0;
       if (hasProfit) finData.profit = Number(t.profit) || 0;
-      if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => Math.max(0, Number(li?.priorCostPrice) || 0));
-      if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => Math.max(0, Number(li?.unitPrice) || 0));
+      if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => recordedCostOrNull(li?.priorCostPrice));
+      if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => recordedCostOrNull(li?.unitPrice));
 
       writes.push({
         collection: 'transactionFinancials',
@@ -211,11 +214,23 @@ export function buildFinancialMigrationPlan({
   return { writes, strips, backup };
 }
 
+function recordedCostOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number) : null;
+}
+
 function arraysEqualNum(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (Number(a[i]) !== Number(b[i])) return false;
+    if (a[i] === null || a[i] === undefined || b[i] === null || b[i] === undefined) {
+      if (a[i] !== b[i]) return false;
+      continue;
+    }
+    const av = Number(a[i]);
+    const bv = Number(b[i]);
+    if (!Number.isFinite(av) || !Number.isFinite(bv) || av !== bv) return false;
   }
   return true;
 }
@@ -261,9 +276,49 @@ export async function runFinancialMigration(
       }
     }
 
+    // Preflight every isolated record before restoring any public document.
+    // This prevents a late owner mismatch from leaving a partially rolled-back workspace.
+    const isolatedTargets = [
+      ...Object.keys(bk.products || {}).map((id) => ['productFinancials', id]),
+      ...Object.entries(bk.sales || {}).flatMap(([id, data]) => [
+        ...(('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.costPrice !== undefined))) ? [['saleFinancials', id]] : []),
+        ...(('internalNote' in data) ? [['salePrivateNotes', id]] : []),
+      ]),
+      ...Object.entries(bk.repairs || {}).flatMap(([id, data]) =>
+        ('partsCost' in data || (Array.isArray(data.partsLog) && data.partsLog.some((pl) => pl?.cost !== undefined)))
+          ? [['repairFinancials', id]] : []),
+      ...Object.entries(bk.transactions || {}).flatMap(([id, data]) =>
+        ('costTotal' in data || 'profit' in data
+          || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined))
+          || data._financialMigration?.purchaseUnitCosts === true)
+          ? [['transactionFinancials', id]] : []),
+    ];
+    for (const [collection, id] of isolatedTargets) {
+      const existing = await adapter.getDoc(collection, id);
+      if (existing && String(existing.ownerId || '') !== String(confirmOwner).trim()) {
+        return {
+          ok: false,
+          code: 'ROLLBACK_ISOLATED_OWNER_MISMATCH',
+          error: `المستند المعزول ${collection}/${id} تابع لمالك مختلف؛ تم إيقاف الرجوع قبل تعديل أي مستند عام.`,
+        };
+      }
+    }
+
     let restored = 0;
+    const removeIsolated = async (collection, id) => {
+      if (typeof adapter.deleteDoc !== 'function') {
+        throw new Error('ROLLBACK_DELETE_ADAPTER_REQUIRED: adapter.deleteDoc is required to remove isolated records safely.');
+      }
+      const existing = await adapter.getDoc(collection, id);
+      if (!existing) return;
+      if (String(existing.ownerId || '') !== String(confirmOwner).trim()) {
+        throw new Error(`ROLLBACK_ISOLATED_OWNER_MISMATCH: refusing to delete ${collection}/${id} because its ownerId does not match the confirmed workspace.`);
+      }
+      await adapter.deleteDoc(collection, id);
+    };
     for (const [id, data] of Object.entries(bk.products || {})) {
       await adapter.patchDoc('products', id, { costPrice: data.costPrice });
+      await removeIsolated('productFinancials', id);
       restored += 1;
     }
     for (const [id, data] of Object.entries(bk.sales || {})) {
@@ -273,6 +328,10 @@ export async function runFinancialMigration(
       if ('internalNote' in data) patch.internalNote = data.internalNote;
       if ('items' in data) patch.items = data.items;
       await adapter.patchDoc('sales', id, patch);
+      if ('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.costPrice !== undefined))) {
+        await removeIsolated('saleFinancials', id);
+      }
+      if ('internalNote' in data) await removeIsolated('salePrivateNotes', id);
       restored += 1;
     }
     for (const [id, data] of Object.entries(bk.repairs || {})) {
@@ -280,6 +339,9 @@ export async function runFinancialMigration(
       if ('partsCost' in data) patch.partsCost = data.partsCost;
       if ('partsLog' in data) patch.partsLog = data.partsLog;
       await adapter.patchDoc('repairs', id, patch);
+      if ('partsCost' in data || (Array.isArray(data.partsLog) && data.partsLog.some((pl) => pl?.cost !== undefined))) {
+        await removeIsolated('repairFinancials', id);
+      }
       restored += 1;
     }
     for (const [id, data] of Object.entries(bk.transactions || {})) {
@@ -289,6 +351,11 @@ export async function runFinancialMigration(
       if ('note' in data) patch.note = data.note;
       if ('items' in data) patch.items = data.items;
       await adapter.patchDoc('transactions', id, patch);
+      if ('costTotal' in data || 'profit' in data
+        || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined))
+        || data._financialMigration?.purchaseUnitCosts === true) {
+        await removeIsolated('transactionFinancials', id);
+      }
       restored += 1;
     }
     return { ok: true, mode: 'rollback', restored };
@@ -350,6 +417,12 @@ export async function runFinancialMigration(
       ? await adapter.backupExists(backupPath)
       : fs.existsSync(backupPath);
 
+  if (resume && !resumeStatePath) {
+    return { ok: false, code: 'RESUME_STATE_REQUIRED', error: 'لا يمكن استكمال الترحيل دون مسار ملف حالة الاستئناف الأصلي.' };
+  }
+  if (resume && !backupExists) {
+    return { ok: false, code: 'RESUME_BACKUP_NOT_FOUND', error: 'لا توجد نسخة احتياطية سابقة بهذا المسار؛ أوقف الاستئناف واختر مساراً جديداً لبدء ترحيل مستقل.' };
+  }
   if (backupExists && !resume) {
     return {
       ok: false,
@@ -361,6 +434,17 @@ export async function runFinancialMigration(
   // 1) Save full reversible backup ONLY when creating a new run (NEVER overwrite existing backup on resume!)
   const serializedBackup = JSON.stringify(plan.backup, null, 2);
   summary.backupChecksum = crypto.createHash('sha256').update(serializedBackup, 'utf8').digest('hex');
+  if (resume) {
+    const savedBackup = typeof adapter.loadBackup === 'function'
+      ? await adapter.loadBackup(backupPath)
+      : JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+    if (!savedBackup) {
+      return { ok: false, code: 'RESUME_BACKUP_NOT_FOUND', error: 'تعذر قراءة النسخة الاحتياطية الأصلية للاستئناف.' };
+    }
+    summary.backupChecksum = crypto.createHash('sha256')
+      .update(JSON.stringify(savedBackup, null, 2), 'utf8')
+      .digest('hex');
+  }
   if (!backupExists) {
     if (typeof adapter.saveBackup === 'function') {
       await adapter.saveBackup(backupPath, plan.backup);
@@ -374,17 +458,35 @@ export async function runFinancialMigration(
     }
   }
 
-  const state =
-    resume && resumeStatePath && typeof adapter.loadResumeState === 'function'
-      ? (await adapter.loadResumeState(resumeStatePath)) || { copiedKeys: [], strippedKeys: [] }
-      : resume && resumeStatePath && fs.existsSync(resumeStatePath)
+  const loadedState = resume && resumeStatePath && typeof adapter.loadResumeState === 'function'
+    ? await adapter.loadResumeState(resumeStatePath)
+    : resume && resumeStatePath && fs.existsSync(resumeStatePath)
       ? JSON.parse(fs.readFileSync(resumeStatePath, 'utf8'))
-      : { copiedKeys: [], strippedKeys: [] };
-
+      : null;
+  if (resume && (
+    !loadedState
+    || loadedState.backupPath !== backupPath
+    || loadedState.backupChecksum !== summary.backupChecksum
+    || !Array.isArray(loadedState.copiedKeys)
+    || !Array.isArray(loadedState.strippedKeys)
+  )) {
+    return {
+      ok: false,
+      code: 'RESUME_STATE_MISMATCH',
+      error: 'ملف حالة الاستئناف غير موجود أو لا يطابق النسخة الاحتياطية الأصلية؛ تم إيقاف الاستكمال دون كتابة.',
+    };
+  }
+  const state = loadedState || { copiedKeys: [], strippedKeys: [] };
   const copiedSet = new Set(state.copiedKeys || []);
   const strippedSet = new Set(state.strippedKeys || []);
   const persistState = async () => {
-    const next = { updatedAt: nowIso, copiedKeys: Array.from(copiedSet), strippedKeys: Array.from(strippedSet) };
+    const next = {
+      updatedAt: nowIso,
+      backupPath,
+      backupChecksum: summary.backupChecksum,
+      copiedKeys: Array.from(copiedSet),
+      strippedKeys: Array.from(strippedSet),
+    };
     if (!resumeStatePath) return;
     if (typeof adapter.saveResumeState === 'function') {
       await adapter.saveResumeState(resumeStatePath, next);
@@ -393,30 +495,43 @@ export async function runFinancialMigration(
       fs.writeFileSync(resumeStatePath, JSON.stringify(next, null, 2), 'utf8');
     }
   };
+  // Persist an empty checkpoint before the first Firestore write so an
+  // interrupted first copy can be resumed against this exact backup.
+  if (!resume) await persistState();
 
   // Helper checking if an already-existing isolated document conflicts with the migration payload
   const hasConflict = (existing, expected, collection) => {
     if (!existing) return false;
-    if (existing.ownerId && existing.ownerId !== expected.ownerId) return true;
+    // An existing isolated record must be explicitly owned by this workspace.
+    if (existing.ownerId !== expected.ownerId) return true;
     if (collection === 'productFinancials' && Number(existing.costPrice) !== Number(expected.costPrice)) return true;
-    if (
-      collection === 'saleFinancials' &&
-      (Number(existing.costTotal) !== Number(expected.costTotal) ||
-        Number(existing.profit) !== Number(expected.profit))
-    ) {
-      return true;
+    if (collection === 'saleFinancials') {
+      return Number(existing.costTotal) !== Number(expected.costTotal)
+        || Number(existing.profit) !== Number(expected.profit)
+        || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
+          && !arraysEqualNum(existing.lineCosts, expected.lineCosts))
+        || (Array.isArray(existing.lineProductIds) && Array.isArray(expected.lineProductIds)
+          && JSON.stringify(existing.lineProductIds) !== JSON.stringify(expected.lineProductIds));
     }
-    if (collection === 'repairFinancials' && Number(existing.partsCost) !== Number(expected.partsCost)) return true;
-    if (
-      collection === 'transactionFinancials' &&
-      ((expected.costTotal !== undefined &&
-        existing.costTotal !== undefined &&
-        Number(existing.costTotal) !== Number(expected.costTotal)) ||
-        (expected.profit !== undefined &&
-          existing.profit !== undefined &&
-          Number(existing.profit) !== Number(expected.profit)))
-    ) {
-      return true;
+    if (collection === 'repairFinancials') {
+      return Number(existing.partsCost) !== Number(expected.partsCost)
+        || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
+          && !arraysEqualNum(existing.lineCosts, expected.lineCosts))
+        || (Array.isArray(existing.lineProductIds) && Array.isArray(expected.lineProductIds)
+          && JSON.stringify(existing.lineProductIds) !== JSON.stringify(expected.lineProductIds));
+    }
+    if (collection === 'transactionFinancials') {
+      return (expected.costTotal !== undefined && existing.costTotal !== undefined
+          && Number(existing.costTotal) !== Number(expected.costTotal))
+        || (expected.profit !== undefined && existing.profit !== undefined
+          && Number(existing.profit) !== Number(expected.profit))
+        || (Array.isArray(existing.priorCostPrices) && Array.isArray(expected.priorCostPrices)
+          && !arraysEqualNum(existing.priorCostPrices, expected.priorCostPrices))
+        || (Array.isArray(existing.purchaseUnitCosts) && Array.isArray(expected.purchaseUnitCosts)
+          && !arraysEqualNum(existing.purchaseUnitCosts, expected.purchaseUnitCosts));
+    }
+    if (collection === 'salePrivateNotes') {
+      return String(existing.internalNote ?? '') !== String(expected.internalNote ?? '');
     }
     return false;
   };
@@ -454,17 +569,19 @@ export async function runFinancialMigration(
       if (
         Number(readBack.costTotal) !== Number(w.data.costTotal) ||
         Number(readBack.profit) !== Number(w.data.profit) ||
-        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts))
+        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts)) ||
+        (w.data.lineProductIds && JSON.stringify(readBack.lineProductIds) !== JSON.stringify(w.data.lineProductIds))
       ) {
-        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'sale_financial_or_lineCosts_mismatch' });
+        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'sale_financial_lineCosts_or_productIds_mismatch' });
       }
     }
     if (w.collection === 'repairFinancials') {
       if (
         Number(readBack.partsCost) !== Number(w.data.partsCost) ||
-        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts))
+        (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts)) ||
+        (w.data.lineProductIds && JSON.stringify(readBack.lineProductIds) !== JSON.stringify(w.data.lineProductIds))
       ) {
-        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'repair_financial_or_lineCosts_mismatch' });
+        summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'repair_financial_lineCosts_or_productIds_mismatch' });
       }
     }
     if (w.collection === 'transactionFinancials') {
@@ -564,6 +681,10 @@ export function createFirestoreRestMigrationAdapter({
         body: JSON.stringify({ fields }),
       });
       if (!resp.ok) throw new Error(`patchDoc(${col}/${id}) HTTP ${resp.status}`);
+    },
+    async deleteDoc(col, id) {
+      const resp = await fetchImpl(docUrl(col, id), { method: 'DELETE', headers: await authHeaders() });
+      if (!resp.ok && resp.status !== 404) throw new Error(`deleteDoc(${col}/${id}) HTTP ${resp.status}`);
     },
     async stripDoc(col, id, deleteFields = [], setFields = null) {
       const maskKeys = [...deleteFields, ...(setFields ? Object.keys(setFields) : [])];

@@ -194,7 +194,9 @@ export function mergeIsolatedErpFinancials({
     }
     const items = Array.isArray(s.items)
       ? s.items.map((li, idx) =>
-          f.lineCosts?.[idx] !== undefined ? { ...li, costPrice: Number(f.lineCosts[idx]) || 0 } : li
+          typeof f.lineCosts?.[idx] === 'number' && Number.isFinite(f.lineCosts[idx])
+            ? { ...li, costPrice: Math.max(0, f.lineCosts[idx]) }
+            : li
         )
       : s.items;
     return {
@@ -218,8 +220,8 @@ export function mergeIsolatedErpFinancials({
       if (!f || !sameOwner(r, f)) return r;
       const partsLog = Array.isArray(r.partsLog)
         ? r.partsLog.map((pl, idx) =>
-            f.lineCosts?.[idx] !== undefined
-              ? { ...pl, cost: Number(f.lineCosts[idx]) || 0 }
+            typeof f.lineCosts?.[idx] === 'number' && Number.isFinite(f.lineCosts[idx])
+              ? { ...pl, cost: Math.max(0, f.lineCosts[idx]) }
               : pl
           )
         : r.partsLog;
@@ -236,11 +238,11 @@ export function mergeIsolatedErpFinancials({
       const items = Array.isArray(t.items)
         ? t.items.map((li, idx) => ({
             ...li,
-            ...(isPurchaseDoc && f.purchaseUnitCosts?.[idx] !== undefined
-              ? { unitPrice: Number(f.purchaseUnitCosts[idx]) || 0 }
+            ...(isPurchaseDoc && typeof f.purchaseUnitCosts?.[idx] === 'number' && Number.isFinite(f.purchaseUnitCosts[idx])
+              ? { unitPrice: Math.max(0, f.purchaseUnitCosts[idx]) }
               : {}),
-            ...(f.priorCostPrices?.[idx] !== undefined
-              ? { priorCostPrice: Number(f.priorCostPrices[idx]) || 0 }
+            ...(typeof f.priorCostPrices?.[idx] === 'number' && Number.isFinite(f.priorCostPrices[idx])
+              ? { priorCostPrice: Math.max(0, f.priorCostPrices[idx]) }
               : {}),
           }))
         : t.items;
@@ -258,6 +260,43 @@ export function mergeIsolatedErpFinancials({
   };
 }
 
+
+
+/**
+ * Normalizes an appUsers document into the server-side actor shape used for RBAC.
+ * `canEditCosts` is honoured ONLY for managers (owner is implicitly privileged);
+ * `canViewCosts` alone is read-only and never grants a financial write.
+ */
+function actorFromAppUserDoc(cleanUid, ownerId, userDoc) {
+  const role = String(userDoc.role || 'viewer');
+  return {
+    uid: cleanUid,
+    ownerId,
+    role,
+    active: userDoc.active !== false,
+    displayName: String(userDoc.displayName || userDoc.username || cleanUid),
+    username: String(userDoc.username || ''),
+    staffId: String(userDoc.staffId || ''),
+    staffName: String(userDoc.staffName || ''),
+    canViewCosts: role === 'manager' || userDoc.canViewCosts === true,
+    canEditCosts: role === 'manager' && userDoc.canEditCosts === true,
+  };
+}
+
+function ownerActor(cleanUid, ownerId) {
+  return {
+    uid: cleanUid,
+    ownerId,
+    role: 'owner',
+    active: true,
+    displayName: 'owner',
+    username: '',
+    staffId: '',
+    staffName: '',
+    canViewCosts: true,
+    canEditCosts: true,
+  };
+}
 
 export function createFirestoreErpDataProvider(options = {}) {
   const cfg = loadFirebaseConfig();
@@ -452,17 +491,11 @@ export function createFirestoreErpDataProvider(options = {}) {
     const cleanUid = String(uid || '').trim();
     if (!cleanUid || !isConfigured()) return null;
     if (cleanUid === ownerId) {
-      return { uid: cleanUid, ownerId, role: 'owner', active: true };
+      return ownerActor(cleanUid, ownerId);
     }
     const userDoc = await getDocument('appUsers', cleanUid);
     if (!userDoc || userDoc.ownerId !== ownerId) return null;
-    return {
-      uid: cleanUid,
-      ownerId,
-      role: String(userDoc.role || 'viewer'),
-      active: userDoc.active !== false,
-      displayName: String(userDoc.displayName || userDoc.username || cleanUid),
-    };
+    return actorFromAppUserDoc(cleanUid, ownerId, userDoc);
   };
 
   /**
@@ -474,21 +507,15 @@ export function createFirestoreErpDataProvider(options = {}) {
     const cleanUid = String(uid || '').trim();
     if (!cleanUid || !projectId || !databaseId) return null;
     if (ownerId && cleanUid === ownerId) {
-      return { uid: cleanUid, ownerId, role: 'owner', active: true, displayName: 'owner' };
+      return ownerActor(cleanUid, ownerId);
     }
     const userDoc = await getDocument('appUsers', cleanUid);
     if (userDoc && typeof userDoc.ownerId === 'string' && userDoc.ownerId.trim()) {
-      return {
-        uid: cleanUid,
-        ownerId: String(userDoc.ownerId).trim(),
-        role: String(userDoc.role || 'viewer'),
-        active: userDoc.active !== false,
-        displayName: String(userDoc.displayName || userDoc.username || cleanUid),
-      };
+      return actorFromAppUserDoc(cleanUid, String(userDoc.ownerId).trim(), userDoc);
     }
     const settingsDoc = await getDocument('settings', cleanUid);
     if (settingsDoc && String(settingsDoc.ownerId || '').trim() === cleanUid) {
-      return { uid: cleanUid, ownerId: cleanUid, role: 'owner', active: true, displayName: 'owner' };
+      return ownerActor(cleanUid, cleanUid);
     }
     return null;
   };
