@@ -344,7 +344,7 @@ test('voiding a receipt caps invoice allocation reversal and voids linked salary
   const staffPage = readFileSync(new URL('../src/pages/CustomersAndStaffPage.tsx', import.meta.url), 'utf8');
   assert.match(store, /amountToReverse: roundMoney\(Math\.min\(/);
   assert.match(store, /Number\(isSale \? allocationData\.paidAmount : allocationData\.amount\)/);
-  assert.match(store, /salaryMovements\?\.docs\.forEach/);
+  assert.match(store, /salaryMovementRefs[\s\S]*?salaryMovementSnaps/);
   assert.match(store, /voided: true,\s*voidedAt: ts,\s*voidedBy: actorName,\s*voidReason: cleanReason/);
   assert.match(types, /interface StaffMovement[\s\S]*?voided\?: boolean/);
   assert.match(staffPage, /mv\.kind === 'salary' && !mv\.voided/);
