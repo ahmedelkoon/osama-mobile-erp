@@ -262,8 +262,15 @@ export async function runFinancialMigration(
     }
 
     let restored = 0;
+    const removeIsolated = async (collection, id) => {
+      if (typeof adapter.deleteDoc !== 'function') {
+        throw new Error('ROLLBACK_DELETE_ADAPTER_REQUIRED: adapter.deleteDoc is required to remove isolated records safely.');
+      }
+      await adapter.deleteDoc(collection, id);
+    };
     for (const [id, data] of Object.entries(bk.products || {})) {
       await adapter.patchDoc('products', id, { costPrice: data.costPrice });
+      await removeIsolated('productFinancials', id);
       restored += 1;
     }
     for (const [id, data] of Object.entries(bk.sales || {})) {
@@ -273,6 +280,10 @@ export async function runFinancialMigration(
       if ('internalNote' in data) patch.internalNote = data.internalNote;
       if ('items' in data) patch.items = data.items;
       await adapter.patchDoc('sales', id, patch);
+      if ('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.costPrice !== undefined))) {
+        await removeIsolated('saleFinancials', id);
+      }
+      if ('internalNote' in data) await removeIsolated('salePrivateNotes', id);
       restored += 1;
     }
     for (const [id, data] of Object.entries(bk.repairs || {})) {
@@ -280,6 +291,9 @@ export async function runFinancialMigration(
       if ('partsCost' in data) patch.partsCost = data.partsCost;
       if ('partsLog' in data) patch.partsLog = data.partsLog;
       await adapter.patchDoc('repairs', id, patch);
+      if ('partsCost' in data || (Array.isArray(data.partsLog) && data.partsLog.some((pl) => pl?.cost !== undefined))) {
+        await removeIsolated('repairFinancials', id);
+      }
       restored += 1;
     }
     for (const [id, data] of Object.entries(bk.transactions || {})) {
@@ -289,6 +303,9 @@ export async function runFinancialMigration(
       if ('note' in data) patch.note = data.note;
       if ('items' in data) patch.items = data.items;
       await adapter.patchDoc('transactions', id, patch);
+      if ('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined || li?.unitPrice !== undefined))) {
+        await removeIsolated('transactionFinancials', id);
+      }
       restored += 1;
     }
     return { ok: true, mode: 'rollback', restored };
@@ -570,6 +587,10 @@ export function createFirestoreRestMigrationAdapter({
         body: JSON.stringify({ fields }),
       });
       if (!resp.ok) throw new Error(`patchDoc(${col}/${id}) HTTP ${resp.status}`);
+    },
+    async deleteDoc(col, id) {
+      const resp = await fetchImpl(docUrl(col, id), { method: 'DELETE', headers: await authHeaders() });
+      if (!resp.ok && resp.status !== 404) throw new Error(`deleteDoc(${col}/${id}) HTTP ${resp.status}`);
     },
     async stripDoc(col, id, deleteFields = [], setFields = null) {
       const maskKeys = [...deleteFields, ...(setFields ? Object.keys(setFields) : [])];
