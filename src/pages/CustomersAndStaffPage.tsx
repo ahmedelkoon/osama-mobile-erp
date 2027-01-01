@@ -2453,7 +2453,7 @@ export function CustomersAndStaffPage({
                         }
                         if (
                           !window.confirm(
-                            `تحذير: هل أنت متأكد من حذف «${editingStaff.name}» نهائياً؟`
+  `هل تريد إيقاف «${editingStaff.name}»؟ ستظل كل حركاته وسجلاته محفوظة ويمكن مراجعتها لاحقاً.`
                           )
                         ) {
                           return;
@@ -2463,7 +2463,7 @@ export function CustomersAndStaffPage({
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-black transition"
                     >
-                      <Trash2 className="w-4 h-4" /> حذف نهائي
+                      <Trash2 className="w-4 h-4" /> إيقاف الموظف
                     </button>
                   ) : (
                     <div />
