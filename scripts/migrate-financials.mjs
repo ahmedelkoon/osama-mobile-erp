@@ -24,8 +24,101 @@ import {
  *   - Verifies EVERY copied value including `lineCosts`, `priorCostPrices`, and `purchaseUnitCosts`
  *     before stripping ANY legacy inline field.
  *   - Tracks auditable resume state (`copiedKeys`, `strippedKeys`) across interruptions.
- *   - Full `--rollback <backup.json>` restores all 4 collections identically.
+ *   - Schema-2 backups bind the exact plan, source fields, expected stripped
+ *     fields, and pre-existing isolated documents. Resume and rollback abort
+ *     instead of overwriting later edits or unrelated isolated fields.
+ *   - Existing isolated documents are merged field-by-field after a full
+ *     preflight; they are never silently replaced as whole documents.
  */
+
+const SENSITIVE_NESTED_KEYS = new Set([
+  'costPrice', 'lastPurchasePrice', 'costTotal', 'profit', 'internalNote',
+  'partsCost', 'priorCostPrice', 'lineCosts', 'priorCostPrices',
+  'purchaseUnitCosts', 'unitCost', 'supplierPrice',
+]);
+
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+      && a.every((value, index) => deepEqual(value, b[index]));
+  }
+  if (typeof a === 'object') {
+    const aKeys = Object.keys(a).sort();
+    const bKeys = Object.keys(b).sort();
+    return deepEqual(aKeys, bKeys) && aKeys.every((key) => deepEqual(a[key], b[key]));
+  }
+  return false;
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function checksumJson(value) {
+  return crypto.createHash('sha256').update(canonicalJson(value), 'utf8').digest('hex');
+}
+
+/**
+ * Recursively removes known sensitive keys from nested maps/arrays.
+ * Repair part costs keep their public shape as zero; purchase item unit
+ * prices are zeroed only in purchase documents. Returns [clean, changed].
+ */
+function sanitizeNestedSensitive(value, { purchaseDoc = false, parentKey = '' } = {}) {
+  if (Array.isArray(value)) {
+    let changed = false;
+    const clean = value.map((entry) => {
+      const [next, entryChanged] = sanitizeNestedSensitive(entry, { purchaseDoc, parentKey });
+      changed ||= entryChanged;
+      return next;
+    });
+    return [clean, changed];
+  }
+  if (!value || typeof value !== 'object') return [value, false];
+  let changed = false;
+  const clean = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (SENSITIVE_NESTED_KEYS.has(key)) {
+      changed = true;
+      continue;
+    }
+    if (key === 'cost' && parentKey === 'partsLog') {
+      clean[key] = 0;
+      changed ||= entry !== 0;
+      continue;
+    }
+    if (key === 'cost' && ['items', 'partsLog'].includes(parentKey)) {
+      changed = true;
+      continue;
+    }
+    if (purchaseDoc && parentKey === 'items' && key === 'unitPrice') {
+      clean[key] = 0;
+      changed ||= entry !== 0;
+      continue;
+    }
+    const [next, entryChanged] = sanitizeNestedSensitive(entry, { purchaseDoc, parentKey: key });
+    clean[key] = next;
+    changed ||= entryChanged;
+  }
+  return [clean, changed];
+}
+
+function hasNestedSensitive(value, options = {}) {
+  return sanitizeNestedSensitive(value, options)[1];
+}
+
+function isValidCostValue(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+function isValidSignedValue(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 export function buildFinancialMigrationPlan({
   products = [],
   sales = [],
@@ -35,24 +128,60 @@ export function buildFinancialMigrationPlan({
 }) {
   const writes = [];
   const strips = [];
+  const validationErrors = [];
+  const ownerIds = [...new Set([...products, ...sales, ...repairs, ...transactions].map((d) => d?.ownerId).filter(Boolean))];
   const backup = {
+    schemaVersion: 2,
+    runId: checksumJson({ nowIso, ownerIds, ids: [...products, ...sales, ...repairs, ...transactions].map((d) => d?.id).filter(Boolean).sort() }).slice(0, 32),
+    ownerId: ownerIds.length === 1 ? ownerIds[0] : '',
     createdAt: nowIso,
     products: {},
     sales: {},
     repairs: {},
     transactions: {},
+    documents: { products: {}, sales: {}, repairs: {}, transactions: {} },
+    isolatedBefore: {},
+    plan: null,
+  };
+  const stripByKey = new Map();
+  const addStrip = (strip) => {
+    const key = `${strip.collection}:${strip.id}`;
+    const existing = stripByKey.get(key);
+    if (!existing) {
+      const next = { ...strip, deleteFields: [...new Set(strip.deleteFields || [])], setFields: { ...(strip.setFields || {}) } };
+      stripByKey.set(key, next);
+      strips.push(next);
+      return next;
+    }
+    existing.deleteFields = [...new Set([...existing.deleteFields, ...(strip.deleteFields || [])])];
+    existing.setFields = { ...existing.setFields, ...(strip.setFields || {}) };
+    return existing;
   };
 
   for (const p of products) {
-    if (!p?.id || !p.ownerId || p.costPrice === undefined) continue;
-    const costPrice = Math.max(0, Number(p.costPrice) || 0);
-    backup.products[p.id] = { ownerId: p.ownerId, costPrice: p.costPrice };
+    if (!p?.id || !p.ownerId || (p.costPrice === undefined && p.lastPurchasePrice === undefined)) continue;
+    if (p.costPrice !== undefined && !isValidCostValue(p.costPrice)) validationErrors.push({ collection: 'products', id: p.id, field: 'costPrice', reason: 'invalid_or_negative_cost' });
+    if (p.lastPurchasePrice !== undefined && !isValidCostValue(p.lastPurchasePrice)) validationErrors.push({ collection: 'products', id: p.id, field: 'lastPurchasePrice', reason: 'invalid_or_negative_cost' });
+    backup.products[p.id] = {
+      ownerId: p.ownerId,
+      ...(p.costPrice !== undefined ? { costPrice: p.costPrice } : {}),
+      ...(p.lastPurchasePrice !== undefined ? { lastPurchasePrice: p.lastPurchasePrice } : {}),
+    };
     writes.push({
       collection: 'productFinancials',
       id: p.id,
-      data: { ownerId: p.ownerId, costPrice, updatedAt: nowIso },
+      data: {
+        ownerId: p.ownerId,
+        ...(p.costPrice !== undefined ? { costPrice: p.costPrice } : {}),
+        ...(p.lastPurchasePrice !== undefined ? { lastPurchasePrice: p.lastPurchasePrice } : {}),
+        updatedAt: nowIso,
+      },
     });
-    strips.push({ collection: 'products', id: p.id, deleteFields: ['costPrice'] });
+    addStrip({
+      collection: 'products',
+      id: p.id,
+      deleteFields: [...(p.costPrice !== undefined ? ['costPrice'] : []), ...(p.lastPurchasePrice !== undefined ? ['lastPurchasePrice'] : [])],
+    });
   }
 
   for (const s of sales) {
@@ -62,6 +191,12 @@ export function buildFinancialMigrationPlan({
     const hasNote = s.internalNote !== undefined && String(s.internalNote).trim().length > 0;
     const hasLineCosts = Array.isArray(s.items) && s.items.some((li) => li && li.costPrice !== undefined);
     if (!hasCost && !hasProfit && !hasNote && !hasLineCosts) continue;
+    if (hasCost && !isValidCostValue(s.costTotal)) validationErrors.push({ collection: 'sales', id: s.id, field: 'costTotal', reason: 'invalid_or_negative_cost' });
+    if (hasProfit && !isValidSignedValue(s.profit)) validationErrors.push({ collection: 'sales', id: s.id, field: 'profit', reason: 'invalid_number' });
+    if (s.internalNote !== undefined && (typeof s.internalNote !== 'string' || s.internalNote.length > 500)) validationErrors.push({ collection: 'sales', id: s.id, field: 'internalNote', reason: 'invalid_or_too_long_note' });
+    if (Array.isArray(s.items)) s.items.forEach((li, index) => {
+      if (li?.costPrice !== undefined && li.costPrice !== null && !isValidCostValue(li.costPrice)) validationErrors.push({ collection: 'sales', id: s.id, field: `items[${index}].costPrice`, reason: 'invalid_or_negative_cost' });
+    });
 
     backup.sales[s.id] = {
       ownerId: s.ownerId,
@@ -79,8 +214,8 @@ export function buildFinancialMigrationPlan({
         id: s.id,
         data: {
           ownerId: s.ownerId,
-          costTotal: Math.max(0, Number(s.costTotal) || 0),
-          profit: Number(s.profit) || 0,
+          ...(hasCost ? { costTotal: s.costTotal } : {}),
+          ...(hasProfit ? { profit: s.profit } : {}),
           ...(lineCosts ? { lineCosts, lineProductIds: s.items.map((li) => String(li?.productId ?? '').trim()) } : {}),
           updatedAt: nowIso,
         },
@@ -92,7 +227,7 @@ export function buildFinancialMigrationPlan({
         id: s.id,
         data: {
           ownerId: s.ownerId,
-          internalNote: String(s.internalNote).trim().slice(0, 500),
+          internalNote: s.internalNote,
           updatedAt: nowIso,
         },
       });
@@ -107,7 +242,7 @@ export function buildFinancialMigrationPlan({
           return rest;
         })
       : undefined;
-    strips.push({
+    addStrip({
       collection: 'sales',
       id: s.id,
       deleteFields,
@@ -120,6 +255,10 @@ export function buildFinancialMigrationPlan({
     const hasPartsCost = r.partsCost !== undefined;
     const hasLogCosts = Array.isArray(r.partsLog) && r.partsLog.some((pl) => pl && pl.cost !== undefined && pl.cost !== 0);
     if (!hasPartsCost && !hasLogCosts) continue;
+    if (hasPartsCost && !isValidCostValue(r.partsCost)) validationErrors.push({ collection: 'repairs', id: r.id, field: 'partsCost', reason: 'invalid_or_negative_cost' });
+    if (Array.isArray(r.partsLog)) r.partsLog.forEach((pl, index) => {
+      if (pl?.cost !== undefined && pl.cost !== null && !isValidCostValue(pl.cost)) validationErrors.push({ collection: 'repairs', id: r.id, field: `partsLog[${index}].cost`, reason: 'invalid_or_negative_cost' });
+    });
     backup.repairs[r.id] = {
       ownerId: r.ownerId,
       ...(hasPartsCost ? { partsCost: r.partsCost } : {}),
@@ -132,13 +271,13 @@ export function buildFinancialMigrationPlan({
       id: r.id,
       data: {
         ownerId: r.ownerId,
-        partsCost: Math.max(0, Number(r.partsCost) || 0),
+        ...(hasPartsCost ? { partsCost: r.partsCost } : {}),
         ...(lineCosts ? { lineCosts, lineProductIds: r.partsLog.map((pl) => String(pl?.productId ?? '').trim()) } : {}),
         updatedAt: nowIso,
       },
     });
     const cleanLog = hasLogCosts ? r.partsLog.map((pl) => ({ ...pl, cost: 0 })) : undefined;
-    strips.push({
+    addStrip({
       collection: 'repairs',
       id: r.id,
       deleteFields: hasPartsCost ? ['partsCost'] : [],
@@ -166,6 +305,12 @@ export function buildFinancialMigrationPlan({
     const hasSensitiveNote = isPurchaseDoc && rawNote && sanitizedNote !== rawNote;
 
     if (!hasCost && !hasProfit && !hasPriorCosts && !hasPurchaseUnitCosts && !hasSensitiveNote) continue;
+    if (hasCost && !isValidSignedValue(t.costTotal)) validationErrors.push({ collection: 'transactions', id: t.id, field: 'costTotal', reason: 'invalid_number' });
+    if (hasProfit && !isValidSignedValue(t.profit)) validationErrors.push({ collection: 'transactions', id: t.id, field: 'profit', reason: 'invalid_number' });
+    if (Array.isArray(t.items)) t.items.forEach((li, index) => {
+      if (li?.priorCostPrice !== undefined && li.priorCostPrice !== null && !isValidCostValue(li.priorCostPrice)) validationErrors.push({ collection: 'transactions', id: t.id, field: `items[${index}].priorCostPrice`, reason: 'invalid_or_negative_cost' });
+      if (isPurchaseDoc && li?.unitPrice !== undefined && li.unitPrice !== null && !isValidCostValue(li.unitPrice)) validationErrors.push({ collection: 'transactions', id: t.id, field: `items[${index}].unitPrice`, reason: 'invalid_or_negative_cost' });
+    });
 
     backup.transactions[t.id] = {
       ownerId: t.ownerId,
@@ -178,10 +323,11 @@ export function buildFinancialMigrationPlan({
 
     if (hasCost || hasProfit || hasPriorCosts || hasPurchaseUnitCosts) {
       const finData = { ownerId: t.ownerId, updatedAt: nowIso };
-      if (hasCost) finData.costTotal = Number(t.costTotal) || 0;
-      if (hasProfit) finData.profit = Number(t.profit) || 0;
+      if (hasCost) finData.costTotal = t.costTotal;
+      if (hasProfit) finData.profit = t.profit;
       if (hasPriorCosts) finData.priorCostPrices = t.items.map((li) => recordedCostOrNull(li?.priorCostPrice));
       if (hasPurchaseUnitCosts) finData.purchaseUnitCosts = t.items.map((li) => recordedCostOrNull(li?.unitPrice));
+      if (hasPriorCosts || hasPurchaseUnitCosts) finData.lineProductIds = t.items.map((li) => String(li?.productId ?? '').trim());
 
       writes.push({
         collection: 'transactionFinancials',
@@ -203,7 +349,7 @@ export function buildFinancialMigrationPlan({
     if (hasSensitiveNote) {
       setFields.note = sanitizedNote;
     }
-    strips.push({
+    addStrip({
       collection: 'transactions',
       id: t.id,
       deleteFields,
@@ -211,13 +357,65 @@ export function buildFinancialMigrationPlan({
     });
   }
 
-  return { writes, strips, backup };
+  // Final recursive sweep: arbitrary nested maps/arrays must not retain a
+  // known sensitive key merely because it was outside items/partsLog.
+  const publicCollections = [
+    ['products', products, false],
+    ['sales', sales, false],
+    ['repairs', repairs, false],
+    ['transactions', transactions, null],
+  ];
+  for (const [collection, docs, purchaseFlag] of publicCollections) {
+    for (const doc of docs) {
+      if (!doc?.id || !doc.ownerId) continue;
+      const purchaseDoc = purchaseFlag === null
+        ? doc.type === 'purchase' || doc.type === 'purchase_return' || String(doc.category || '').includes('شراء')
+        : purchaseFlag;
+      const setFields = {};
+      for (const [field, value] of Object.entries(doc)) {
+        if (['id', 'ownerId'].includes(field)) continue;
+        const [clean, changed] = sanitizeNestedSensitive(value, { purchaseDoc, parentKey: field });
+        if (changed && !SENSITIVE_NESTED_KEYS.has(field)) setFields[field] = clean;
+      }
+      if (Object.keys(setFields).length > 0) {
+        if (!backup[collection][doc.id]) backup[collection][doc.id] = { ownerId: doc.ownerId };
+        addStrip({ collection, id: doc.id, deleteFields: [], setFields });
+      }
+    }
+  }
+
+  const sourceByCollection = { products, sales, repairs, transactions };
+  for (const strip of strips) {
+    if (!Object.keys(strip.setFields || {}).length) delete strip.setFields;
+    const source = sourceByCollection[strip.collection].find((doc) => doc?.id === strip.id) || {};
+    const originalFields = {};
+    const expectedFields = {};
+    for (const field of strip.deleteFields || []) {
+      if (field in source) originalFields[field] = structuredClone(source[field]);
+    }
+    for (const [field, value] of Object.entries(strip.setFields || {})) {
+      if (field in source) originalFields[field] = structuredClone(source[field]);
+      expectedFields[field] = structuredClone(value);
+    }
+    backup.documents[strip.collection][strip.id] = {
+      ownerId: source.ownerId || backup.ownerId,
+      deleteFields: [...(strip.deleteFields || [])],
+      originalFields,
+      expectedFields,
+    };
+    if (!backup[strip.collection][strip.id]) {
+      backup[strip.collection][strip.id] = { ownerId: source.ownerId || backup.ownerId };
+    }
+  }
+  backup.plan = structuredClone({ writes, strips });
+  backup.planChecksum = checksumJson(backup.plan);
+  return { writes, strips, backup, validationErrors };
 }
 
 function recordedCostOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
-  return Number.isFinite(number) ? Math.max(0, number) : null;
+  return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
 function arraysEqualNum(a, b) {
@@ -233,6 +431,25 @@ function arraysEqualNum(a, b) {
     if (!Number.isFinite(av) || !Number.isFinite(bv) || av !== bv) return false;
   }
   return true;
+}
+
+
+function splitDocMetadata(doc) {
+  if (!doc) return { data: null, updateTime: '' };
+  const { _updateTime, _documentName, ...data } = doc;
+  return { data, updateTime: _updateTime || '' };
+}
+
+function isolatedConflict(existing, expected) {
+  if (!existing) return false;
+  if (existing.ownerId !== expected.ownerId) return true;
+  return Object.entries(expected).some(([field, value]) =>
+    field !== 'updatedAt' && field in existing && !deepEqual(existing[field], value));
+}
+
+function isolatedMatchesExpected(existing, expected) {
+  return Boolean(existing) && Object.entries(expected).every(([field, value]) =>
+    field === 'updatedAt' || deepEqual(existing[field], value));
 }
 
 export async function runFinancialMigration(
@@ -276,7 +493,91 @@ export async function runFinancialMigration(
       }
     }
 
-    // Preflight every isolated record before restoring any public document.
+
+    if (bk.schemaVersion === 2) {
+      if (!bk.plan || bk.planChecksum !== checksumJson(bk.plan) || String(bk.ownerId || '') !== String(confirmOwner).trim()) {
+        return { ok: false, code: 'ROLLBACK_BACKUP_PLAN_MISMATCH', error: 'النسخة الاحتياطية لا تطابق خطتها أو مالكها؛ تم إيقاف الرجوع دون كتابة.' };
+      }
+      const publicBefore = new Map();
+      const isolatedBeforeRollback = new Map();
+      // Full preflight: rollback must never overwrite edits made after migration.
+      for (const [collection, docs] of Object.entries(bk.documents || {})) {
+        for (const [id, record] of Object.entries(docs || {})) {
+          const current = await adapter.getDoc(collection, id);
+          if (!current || String(current.ownerId || '') !== String(confirmOwner).trim()) {
+            return { ok: false, code: 'ROLLBACK_PUBLIC_DOC_MISSING_OR_OWNER_MISMATCH', error: `المستند العام ${collection}/${id} مفقود أو تابع لمالك مختلف؛ تم إيقاف الرجوع دون كتابة.` };
+          }
+          for (const field of record.deleteFields || []) {
+            if (field in current && !deepEqual(current[field], record.originalFields?.[field])) {
+              return { ok: false, code: 'ROLLBACK_LATER_EDIT_CONFLICT', error: `تغيّر الحقل ${collection}/${id}.${field} بعد الترحيل؛ تم إيقاف الرجوع بدلاً من طمس التعديل اللاحق.`, conflict: { collection, id, field } };
+            }
+          }
+          for (const [field, expected] of Object.entries(record.expectedFields || {})) {
+            if (!deepEqual(current[field], expected) && !deepEqual(current[field], record.originalFields?.[field])) {
+              return { ok: false, code: 'ROLLBACK_LATER_EDIT_CONFLICT', error: `تغيّر الحقل ${collection}/${id}.${field} بعد الترحيل؛ تم إيقاف الرجوع بدلاً من طمس التعديل اللاحق.`, conflict: { collection, id, field } };
+            }
+          }
+          publicBefore.set(`${collection}:${id}`, current);
+        }
+      }
+      for (const write of bk.plan.writes || []) {
+        const key = `${write.collection}:${write.id}`;
+        const current = await adapter.getDoc(write.collection, write.id);
+        const before = bk.isolatedBefore?.[key] ?? null;
+        if (current && String(current.ownerId || '') !== String(confirmOwner).trim()) {
+          return { ok: false, code: 'ROLLBACK_ISOLATED_OWNER_MISMATCH', error: `المستند المعزول ${key} تابع لمالك مختلف؛ تم إيقاف الرجوع دون كتابة.` };
+        }
+        if (!current && before) {
+          return { ok: false, code: 'ROLLBACK_LATER_EDIT_CONFLICT', error: `حُذف المستند المعزول ${key} بعد الترحيل؛ تم إيقاف الرجوع دون كتابة.`, conflict: { collection: write.collection, id: write.id } };
+        }
+        if (current) {
+          const allowedKeys = new Set([...Object.keys(before || {}), ...Object.keys(write.data || {})]);
+          const extraKeys = Object.keys(current).filter((field) => !allowedKeys.has(field));
+          if (extraKeys.length > 0) {
+            return { ok: false, code: 'ROLLBACK_LATER_EDIT_CONFLICT', error: `أُضيفت حقول لاحقة إلى ${key} بعد الترحيل؛ تم إيقاف الرجوع بدلاً من حذفها.`, conflict: { collection: write.collection, id: write.id, fields: extraKeys } };
+          }
+          for (const [field, expected] of Object.entries(write.data || {})) {
+            if (field === 'updatedAt') continue;
+            const beforeValue = before?.[field];
+            if (!deepEqual(current[field], expected) && !deepEqual(current[field], beforeValue)) {
+              return { ok: false, code: 'ROLLBACK_LATER_EDIT_CONFLICT', error: `تغيّر المستند المعزول ${key}.${field} بعد الترحيل؛ تم إيقاف الرجوع دون كتابة.`, conflict: { collection: write.collection, id: write.id, field } };
+            }
+          }
+        }
+        isolatedBeforeRollback.set(key, current);
+      }
+      let restored = 0;
+      for (const [collection, docs] of Object.entries(bk.documents || {})) {
+        for (const [id, record] of Object.entries(docs || {})) {
+          if (Object.keys(record.originalFields || {}).length > 0) {
+            await adapter.patchDoc(collection, id, structuredClone(record.originalFields));
+          }
+          restored += 1;
+        }
+      }
+      for (const write of bk.plan.writes || []) {
+        const key = `${write.collection}:${write.id}`;
+        const before = bk.isolatedBefore?.[key] ?? null;
+        const current = await adapter.getDoc(write.collection, write.id);
+        if (!current) continue;
+        if (!before) {
+          if (typeof adapter.deleteDoc !== 'function') throw new Error('ROLLBACK_DELETE_ADAPTER_REQUIRED');
+          await adapter.deleteDoc(write.collection, write.id);
+        } else {
+          const restoreFields = {};
+          const deleteFields = [];
+          for (const field of Object.keys(write.data || {})) {
+            if (field in before) restoreFields[field] = structuredClone(before[field]);
+            else deleteFields.push(field);
+          }
+          if (Object.keys(restoreFields).length > 0) await adapter.patchDoc(write.collection, write.id, restoreFields);
+          if (deleteFields.length > 0) await adapter.stripDoc(write.collection, write.id, deleteFields, null);
+        }
+      }
+      return { ok: true, mode: 'rollback', restored, runId: bk.runId };
+    }
+
+    // Legacy schema-1 rollback preflight.
     // This prevents a late owner mismatch from leaving a partially rolled-back workspace.
     const isolatedTargets = [
       ...Object.keys(bk.products || {}).map((id) => ['productFinancials', id]),
@@ -361,11 +662,12 @@ export async function runFinancialMigration(
     return { ok: true, mode: 'rollback', restored };
   }
 
+  const readTime = new Date().toISOString();
   const [products, sales, repairs, transactions] = await Promise.all([
-    adapter.listDocs('products'),
-    adapter.listDocs('sales'),
-    adapter.listDocs('repairs'),
-    adapter.listDocs('transactions'),
+    adapter.listDocs('products', readTime),
+    adapter.listDocs('sales', readTime),
+    adapter.listDocs('repairs', readTime),
+    adapter.listDocs('transactions', readTime),
   ]);
 
   const plan = buildFinancialMigrationPlan({ products, sales, repairs, transactions, nowIso });
@@ -381,11 +683,15 @@ export async function runFinancialMigration(
       inlineStrips: plan.strips.length,
     },
     mismatches: [],
+    validationErrors: plan.validationErrors || [],
     applied: false,
   };
 
   if (mode !== 'apply') {
-    return { ok: true, ...summary, sampleWrites: plan.writes.slice(0, 4) };
+    return { ok: summary.validationErrors.length === 0, ...(summary.validationErrors.length ? { code: 'MIGRATION_VALIDATION_FAILED' } : {}), ...summary }; // never print cost/note samples
+  }
+  if (summary.validationErrors.length > 0) {
+    return { ok: false, code: 'MIGRATION_VALIDATION_FAILED', error: 'توجد قيم مالية غير صالحة أو سالبة أو ملاحظة أطول من الحد؛ تم إيقاف الترحيل قبل أي كتابة بدلاً من تحويلها إلى صفر أو قصّها.', ...summary };
   }
 
   // Enforce confirmOwner strictly INSIDE the migration engine (never CLI-only!)
@@ -411,6 +717,12 @@ export async function runFinancialMigration(
   if (!backupPath) {
     return { ok: false, code: 'BACKUP_PATH_REQUIRED_BEFORE_APPLY', error: 'مسار النسخة الاحتياطية إجباري قبل الترحيل.' };
   }
+  if (!resumeStatePath) {
+    return { ok: false, code: 'RESUME_STATE_REQUIRED', error: 'مسار ملف حالة الاستئناف إجباري قبل أي ترحيل حتى يمكن الاستكمال بأمان بعد أي توقف.' };
+  }
+  if (path.resolve(backupPath) === path.resolve(resumeStatePath)) {
+    return { ok: false, code: 'BACKUP_AND_RESUME_STATE_MUST_DIFFER', error: 'يجب أن يكون مسار النسخة الاحتياطية مختلفًا عن مسار حالة الاستئناف.' };
+  }
 
   const backupExists =
     typeof adapter.backupExists === 'function'
@@ -431,32 +743,33 @@ export async function runFinancialMigration(
     };
   }
 
-  // 1) Save full reversible backup ONLY when creating a new run (NEVER overwrite existing backup on resume!)
-  const serializedBackup = JSON.stringify(plan.backup, null, 2);
-  summary.backupChecksum = crypto.createHash('sha256').update(serializedBackup, 'utf8').digest('hex');
+  // 1) Bind apply/resume to one immutable schema-2 plan. Resume never
+  // rebuilds a plan from changed source data.
+  let activePlan = plan;
+  let activeBackup = plan.backup;
   if (resume) {
     const savedBackup = typeof adapter.loadBackup === 'function'
       ? await adapter.loadBackup(backupPath)
       : JSON.parse(fs.readFileSync(backupPath, 'utf8'));
-    if (!savedBackup) {
-      return { ok: false, code: 'RESUME_BACKUP_NOT_FOUND', error: 'تعذر قراءة النسخة الاحتياطية الأصلية للاستئناف.' };
+    if (!savedBackup || savedBackup.schemaVersion !== 2 || !savedBackup.plan
+      || savedBackup.planChecksum !== checksumJson(savedBackup.plan)
+      || String(savedBackup.ownerId || '') !== String(confirmOwner).trim()) {
+      return { ok: false, code: 'RESUME_BACKUP_PLAN_MISMATCH', error: 'النسخة الاحتياطية الأصلية غير صالحة أو لا تطابق خطتها ومالكها؛ تم إيقاف الاستئناف دون كتابة.' };
     }
-    summary.backupChecksum = crypto.createHash('sha256')
-      .update(JSON.stringify(savedBackup, null, 2), 'utf8')
-      .digest('hex');
+    activeBackup = savedBackup;
+    activePlan = savedBackup.plan;
+    summary.counts = {
+      productsToMigrate: Object.keys(savedBackup.products || {}).length,
+      salesToMigrate: Object.keys(savedBackup.sales || {}).length,
+      repairsToMigrate: Object.keys(savedBackup.repairs || {}).length,
+      transactionsToMigrate: Object.keys(savedBackup.transactions || {}).length,
+      isolatedWrites: activePlan.writes.length,
+      inlineStrips: activePlan.strips.length,
+    };
   }
-  if (!backupExists) {
-    if (typeof adapter.saveBackup === 'function') {
-      await adapter.saveBackup(backupPath, plan.backup);
-    } else {
-      fs.mkdirSync(path.dirname(backupPath), { recursive: true });
-      fs.writeFileSync(backupPath, serializedBackup, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      fs.writeFileSync(`${backupPath}.sha256`, `${summary.backupChecksum}  ${path.basename(backupPath)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-    }
-  }
+  summary.runId = activeBackup.runId;
+  summary.planChecksum = activeBackup.planChecksum;
+  summary.backupChecksum = checksumJson(activeBackup);
 
   const loadedState = resume && resumeStatePath && typeof adapter.loadResumeState === 'function'
     ? await adapter.loadResumeState(resumeStatePath)
@@ -467,13 +780,16 @@ export async function runFinancialMigration(
     !loadedState
     || loadedState.backupPath !== backupPath
     || loadedState.backupChecksum !== summary.backupChecksum
+    || loadedState.runId !== activeBackup.runId
+    || loadedState.ownerId !== String(confirmOwner).trim()
+    || loadedState.planChecksum !== activeBackup.planChecksum
     || !Array.isArray(loadedState.copiedKeys)
     || !Array.isArray(loadedState.strippedKeys)
   )) {
     return {
       ok: false,
       code: 'RESUME_STATE_MISMATCH',
-      error: 'ملف حالة الاستئناف غير موجود أو لا يطابق النسخة الاحتياطية الأصلية؛ تم إيقاف الاستكمال دون كتابة.',
+      error: 'ملف حالة الاستئناف غير موجود أو لا يطابق النسخة والخطة الأصليتين؛ تم إيقاف الاستكمال دون كتابة.',
     };
   }
   const state = loadedState || { copiedKeys: [], strippedKeys: [] };
@@ -481,6 +797,10 @@ export async function runFinancialMigration(
   const strippedSet = new Set(state.strippedKeys || []);
   const persistState = async () => {
     const next = {
+      schemaVersion: 2,
+      runId: activeBackup.runId,
+      ownerId: String(confirmOwner).trim(),
+      planChecksum: activeBackup.planChecksum,
       updatedAt: nowIso,
       backupPath,
       backupChecksum: summary.backupChecksum,
@@ -492,83 +812,120 @@ export async function runFinancialMigration(
       await adapter.saveResumeState(resumeStatePath, next);
     } else {
       fs.mkdirSync(path.dirname(resumeStatePath), { recursive: true });
-      fs.writeFileSync(resumeStatePath, JSON.stringify(next, null, 2), 'utf8');
+      const tempStatePath = `${resumeStatePath}.tmp-${process.pid}`;
+      const fd = fs.openSync(tempStatePath, 'w', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(next, null, 2), 'utf8');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tempStatePath, resumeStatePath);
     }
   };
-  // Persist an empty checkpoint before the first Firestore write so an
-  // interrupted first copy can be resumed against this exact backup.
-  if (!resume) await persistState();
 
-  // Helper checking if an already-existing isolated document conflicts with the migration payload
-  const hasConflict = (existing, expected, collection) => {
-    if (!existing) return false;
-    // An existing isolated record must be explicitly owned by this workspace.
-    if (existing.ownerId !== expected.ownerId) return true;
-    if (collection === 'productFinancials' && Number(existing.costPrice) !== Number(expected.costPrice)) return true;
-    if (collection === 'saleFinancials') {
-      return Number(existing.costTotal) !== Number(expected.costTotal)
-        || Number(existing.profit) !== Number(expected.profit)
-        || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
-          && !arraysEqualNum(existing.lineCosts, expected.lineCosts))
-        || (Array.isArray(existing.lineProductIds) && Array.isArray(expected.lineProductIds)
-          && JSON.stringify(existing.lineProductIds) !== JSON.stringify(expected.lineProductIds));
+  if (resume) {
+    const currentByCollection = { products, sales, repairs, transactions };
+    for (const [collection, docs] of Object.entries(activeBackup.documents || {})) {
+      for (const [id, record] of Object.entries(docs || {})) {
+        const current = currentByCollection[collection].find((doc) => doc?.id === id);
+        if (!current || String(current.ownerId || '') !== String(confirmOwner).trim()) {
+          return { ok: false, code: 'RESUME_SOURCE_CHANGED', error: `المستند المصدر ${collection}/${id} مفقود أو تغيّر مالكه؛ تم إيقاف الاستئناف دون كتابة.`, ...summary };
+        }
+        for (const field of record.deleteFields || []) {
+          if (field in current && !deepEqual(current[field], record.originalFields?.[field])) {
+            return { ok: false, code: 'RESUME_SOURCE_CHANGED', error: `تغيّر الحقل المصدر ${collection}/${id}.${field} بعد بدء الترحيل؛ تم إيقاف الاستئناف دون كتابة.`, ...summary };
+          }
+        }
+        for (const [field, expected] of Object.entries(record.expectedFields || {})) {
+          if (!deepEqual(current[field], expected) && !deepEqual(current[field], record.originalFields?.[field])) {
+            return { ok: false, code: 'RESUME_SOURCE_CHANGED', error: `تغيّر الحقل المصدر ${collection}/${id}.${field} بعد بدء الترحيل؛ تم إيقاف الاستئناف دون كتابة.`, ...summary };
+          }
+        }
+      }
     }
-    if (collection === 'repairFinancials') {
-      return Number(existing.partsCost) !== Number(expected.partsCost)
-        || (Array.isArray(existing.lineCosts) && Array.isArray(expected.lineCosts)
-          && !arraysEqualNum(existing.lineCosts, expected.lineCosts))
-        || (Array.isArray(existing.lineProductIds) && Array.isArray(expected.lineProductIds)
-          && JSON.stringify(existing.lineProductIds) !== JSON.stringify(expected.lineProductIds));
+    const savedStripKeys = new Set(activePlan.strips.map((strip) => `${strip.collection}:${strip.id}`));
+    const newLegacy = plan.strips.filter((strip) => !savedStripKeys.has(`${strip.collection}:${strip.id}`));
+    if (newLegacy.length > 0) {
+      return { ok: false, code: 'RESUME_NEW_LEGACY_DOCS', error: 'ظهرت مستندات حساسة جديدة بعد بدء الترحيل؛ أكمل الخطة الأصلية أولاً ثم ابدأ ترحيلاً جديداً لها.', newLegacy: newLegacy.map(({ collection, id }) => ({ collection, id })), ...summary };
     }
-    if (collection === 'transactionFinancials') {
-      return (expected.costTotal !== undefined && existing.costTotal !== undefined
-          && Number(existing.costTotal) !== Number(expected.costTotal))
-        || (expected.profit !== undefined && existing.profit !== undefined
-          && Number(existing.profit) !== Number(expected.profit))
-        || (Array.isArray(existing.priorCostPrices) && Array.isArray(expected.priorCostPrices)
-          && !arraysEqualNum(existing.priorCostPrices, expected.priorCostPrices))
-        || (Array.isArray(existing.purchaseUnitCosts) && Array.isArray(expected.purchaseUnitCosts)
-          && !arraysEqualNum(existing.purchaseUnitCosts, expected.purchaseUnitCosts));
-    }
-    if (collection === 'salePrivateNotes') {
-      return String(existing.internalNote ?? '') !== String(expected.internalNote ?? '');
-    }
-    return false;
-  };
+  }
 
-  // 2) Copy sensitive fields to isolated collections (detects conflicts instead of silent overwrite!)
-  for (const w of plan.writes) {
-    const key = `${w.collection}:${w.id}`;
+  // 2) Full isolated preflight before saving a new backup or writing anything.
+  // Existing documents are merged, never replaced; unrelated fields survive.
+  const existingIsolated = new Map();
+  const existingIsolatedUpdateTimes = new Map();
+  for (const write of activePlan.writes) {
+    const key = `${write.collection}:${write.id}`;
+    const rawExisting = await adapter.getDoc(write.collection, write.id);
+    const { data: existing, updateTime: existingUpdateTime } = splitDocMetadata(rawExisting);
+    existingIsolated.set(key, existing);
+    existingIsolatedUpdateTimes.set(key, existingUpdateTime);
+    if (resume && copiedSet.has(key) && !isolatedMatchesExpected(existing, write.data)) {
+      return { ok: false, code: 'RESUME_COPIED_DOC_CHANGED', error: `تغيّر المستند المعزول المنسوخ ${key} بعد توقف الترحيل؛ تم إيقاف الاستئناف دون كتابة.`, conflict: { collection: write.collection, id: write.id }, ...summary };
+    }
+    if (!resume && isolatedConflict(existing, write.data)) {
+      return { ok: false, code: 'ISOLATED_DOC_CONFLICT_ABORTED', error: `تعارض في المستند المعزول ${key} — تم الإيقاف قبل أي كتابة بدلاً من الكتابة فوق بيانات مختلفة.`, conflict: { collection: write.collection, id: write.id }, ...summary };
+    }
+    if (resume && !copiedSet.has(key)) {
+      const before = activeBackup.isolatedBefore?.[key] ?? null;
+      const unchangedBefore = deepEqual(existing, before);
+      const alreadyWritten = isolatedMatchesExpected(existing, write.data)
+        && Object.keys(existing || {}).every((field) => field in (before || {}) || field in write.data);
+      if (!unchangedBefore && !alreadyWritten) {
+        return { ok: false, code: 'RESUME_ISOLATED_DOC_CHANGED', error: `تغيّر المستند المعزول ${key} بعد توقف الترحيل؛ تم إيقاف الاستئناف دون كتابة.`, conflict: { collection: write.collection, id: write.id }, ...summary };
+      }
+    }
+  }
+
+  if (!resume) {
+    activeBackup.isolatedBefore = Object.fromEntries(
+      [...existingIsolated.entries()].filter(([, existing]) => existing).map(([key, existing]) => [key, structuredClone(existing)])
+    );
+    summary.backupChecksum = checksumJson(activeBackup);
+    const serializedBackup = JSON.stringify(activeBackup, null, 2);
+    if (typeof adapter.saveBackup === 'function') {
+      await adapter.saveBackup(backupPath, activeBackup);
+    } else {
+      fs.mkdirSync(path.dirname(backupPath), { recursive: true });
+      fs.writeFileSync(backupPath, serializedBackup, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(`${backupPath}.sha256`, `${summary.backupChecksum}  ${path.basename(backupPath)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+    }
+    await persistState();
+  }
+
+  // 3) Merge only planned fields into isolated collections.
+  for (const write of activePlan.writes) {
+    const key = `${write.collection}:${write.id}`;
     if (copiedSet.has(key)) continue;
-    const existing = await adapter.getDoc(w.collection, w.id);
-    if (hasConflict(existing, w.data, w.collection)) {
-      return {
-        ok: false,
-        code: 'ISOLATED_DOC_CONFLICT_ABORTED',
-        error: `تعارض في المستند المعزول ${w.collection}/${w.id} — تم الإيقاف بدلاً من الكتابة فوق بيانات مختلفة.`,
-        conflict: { collection: w.collection, id: w.id },
-        ...summary,
-      };
+    const existing = existingIsolated.get(key);
+    if (!isolatedMatchesExpected(existing, write.data)) {
+      if (typeof adapter.patchDoc !== 'function') throw new Error('MIGRATION_PATCH_ADAPTER_REQUIRED');
+      await adapter.patchDoc(write.collection, write.id, write.data, existing
+        ? { expectedUpdateTime: existingIsolatedUpdateTimes.get(key) }
+        : { mustNotExist: true });
     }
-    await adapter.setDoc(w.collection, w.id, w.data);
     copiedSet.add(key);
     await persistState();
   }
 
   // 3) Verify EVERY copied document & nested array (lineCosts / priorCostPrices / purchaseUnitCosts) BEFORE stripping!
-  for (const w of plan.writes) {
-    const readBack = await adapter.getDoc(w.collection, w.id);
+  for (const w of activePlan.writes) {
+    const { data: readBack } = splitDocMetadata(await adapter.getDoc(w.collection, w.id));
     if (!readBack || readBack.ownerId !== w.data.ownerId) {
       summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'missing_or_owner_mismatch' });
       continue;
     }
-    if (w.collection === 'productFinancials' && Number(readBack.costPrice) !== Number(w.data.costPrice)) {
+    if (w.collection === 'productFinancials' && ((w.data.costPrice !== undefined && Number(readBack.costPrice) !== Number(w.data.costPrice)) || (w.data.lastPurchasePrice !== undefined && Number(readBack.lastPurchasePrice) !== Number(w.data.lastPurchasePrice)))) {
       summary.mismatches.push({ collection: w.collection, id: w.id, reason: 'costPrice_mismatch' });
     }
     if (w.collection === 'saleFinancials') {
       if (
-        Number(readBack.costTotal) !== Number(w.data.costTotal) ||
-        Number(readBack.profit) !== Number(w.data.profit) ||
+        (w.data.costTotal !== undefined && Number(readBack.costTotal) !== Number(w.data.costTotal)) ||
+        (w.data.profit !== undefined && Number(readBack.profit) !== Number(w.data.profit)) ||
         (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts)) ||
         (w.data.lineProductIds && JSON.stringify(readBack.lineProductIds) !== JSON.stringify(w.data.lineProductIds))
       ) {
@@ -577,7 +934,7 @@ export async function runFinancialMigration(
     }
     if (w.collection === 'repairFinancials') {
       if (
-        Number(readBack.partsCost) !== Number(w.data.partsCost) ||
+        (w.data.partsCost !== undefined && Number(readBack.partsCost) !== Number(w.data.partsCost)) ||
         (w.data.lineCosts && !arraysEqualNum(readBack.lineCosts, w.data.lineCosts)) ||
         (w.data.lineProductIds && JSON.stringify(readBack.lineProductIds) !== JSON.stringify(w.data.lineProductIds))
       ) {
@@ -604,14 +961,40 @@ export async function runFinancialMigration(
   }
 
   // 4) Strip legacy inline fields ONLY after 100% read-back verification (skips already-stripped keys on resume)
-  for (const st of plan.strips) {
+  for (const st of activePlan.strips) {
     const key = `${st.collection}:${st.id}`;
     if (strippedSet.has(key)) continue;
-    await adapter.stripDoc(st.collection, st.id, st.deleteFields, st.setFields || null);
+    const sourceDoc = ({ products, sales, repairs, transactions })[st.collection]?.find((doc) => doc?.id === st.id);
+    await adapter.stripDoc(st.collection, st.id, st.deleteFields, st.setFields || null, {
+      expectedUpdateTime: sourceDoc?._updateTime || '',
+    });
     strippedSet.add(key);
     await persistState();
   }
 
+  const finalReadTime = new Date().toISOString();
+  const [finalProducts, finalSales, finalRepairs, finalTransactions] = await Promise.all([
+    adapter.listDocs('products', finalReadTime),
+    adapter.listDocs('sales', finalReadTime),
+    adapter.listDocs('repairs', finalReadTime),
+    adapter.listDocs('transactions', finalReadTime),
+  ]);
+  const finalPlan = buildFinancialMigrationPlan({
+    products: finalProducts, sales: finalSales, repairs: finalRepairs, transactions: finalTransactions, nowIso,
+  });
+  summary.finalSweep = {
+    residualWrites: finalPlan.writes.length,
+    residualStrips: finalPlan.strips.length,
+    validationErrors: finalPlan.validationErrors.length,
+  };
+  if (finalPlan.writes.length > 0 || finalPlan.strips.length > 0 || finalPlan.validationErrors.length > 0) {
+    return {
+      ok: false,
+      code: 'FINAL_SENSITIVE_SWEEP_FAILED',
+      error: 'المسح الختامي وجد حقولاً حساسة متبقية أو جديدة؛ لم يُعلن نجاح الترحيل. راجع المستندات الجديدة وابدأ ترحيلاً مستقلاً لها بعد تجميد الكتابة.',
+      ...summary,
+    };
+  }
   summary.applied = true;
   return { ok: true, ...summary };
 }
@@ -635,33 +1018,44 @@ export function createFirestoreRestMigrationAdapter({
   const docUrl = (col, id) => `${base}/${col}/${encodeURIComponent(id)}`;
 
   return {
-    async listDocs(col) {
+    async listDocs(col, readTime = '') {
       const headers = await authHeaders();
-      const resp = await fetchImpl(`${base}:runQuery`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: col }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: 'ownerId' },
-                op: 'EQUAL',
-                value: { stringValue: ownerId },
+      const pageSize = 300;
+      const docs = [];
+      for (let offset = 0; ; offset += pageSize) {
+        const resp = await fetchImpl(`${base}:runQuery`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ...(readTime ? { readTime } : {}),
+            structuredQuery: {
+              from: [{ collectionId: col }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'ownerId' },
+                  op: 'EQUAL',
+                  value: { stringValue: ownerId },
+                },
               },
+              orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+              limit: pageSize,
+              offset,
             },
-          },
-        }),
-      });
-      if (!resp.ok) throw new Error(`listDocs(${col}) HTTP ${resp.status}`);
-      const rows = await resp.json();
-      return rows.filter((r) => r.document).map((r) => decodeFirestoreDoc(r.document));
+          }),
+        });
+        if (!resp.ok) throw new Error(`listDocs(${col}) HTTP ${resp.status}`);
+        const rows = await resp.json();
+        const page = rows.filter((r) => r.document).map((r) => ({ ...decodeFirestoreDoc(r.document), _updateTime: r.document.updateTime || '', _documentName: r.document.name || '' }));
+        docs.push(...page);
+        if (page.length < pageSize) return docs;
+      }
     },
     async getDoc(col, id) {
       const resp = await fetchImpl(docUrl(col, id), { headers: await authHeaders() });
       if (resp.status === 404) return null;
       if (!resp.ok) throw new Error(`getDoc(${col}/${id}) HTTP ${resp.status}`);
-      return decodeFirestoreDoc(await resp.json());
+      const rawDoc = await resp.json();
+      return { ...decodeFirestoreDoc(rawDoc), _updateTime: rawDoc.updateTime || '', _documentName: rawDoc.name || '' };
     },
     async setDoc(col, id, data) {
       const fields = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, encodeFirestoreValue(v)]));
@@ -672,8 +1066,11 @@ export function createFirestoreRestMigrationAdapter({
       });
       if (!resp.ok) throw new Error(`setDoc(${col}/${id}) HTTP ${resp.status}`);
     },
-    async patchDoc(col, id, patch) {
-      const mask = Object.keys(patch).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+    async patchDoc(col, id, patch, options = {}) {
+      const params = Object.keys(patch).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`);
+      if (options.mustNotExist) params.push('currentDocument.exists=false');
+      if (options.expectedUpdateTime) params.push(`currentDocument.updateTime=${encodeURIComponent(options.expectedUpdateTime)}`);
+      const mask = params.join('&');
       const fields = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, encodeFirestoreValue(v)]));
       const resp = await fetchImpl(`${docUrl(col, id)}?${mask}`, {
         method: 'PATCH',
@@ -682,14 +1079,19 @@ export function createFirestoreRestMigrationAdapter({
       });
       if (!resp.ok) throw new Error(`patchDoc(${col}/${id}) HTTP ${resp.status}`);
     },
-    async deleteDoc(col, id) {
-      const resp = await fetchImpl(docUrl(col, id), { method: 'DELETE', headers: await authHeaders() });
+    async deleteDoc(col, id, options = {}) {
+      const query = options.expectedUpdateTime
+        ? `?currentDocument.updateTime=${encodeURIComponent(options.expectedUpdateTime)}`
+        : '';
+      const resp = await fetchImpl(`${docUrl(col, id)}${query}`, { method: 'DELETE', headers: await authHeaders() });
       if (!resp.ok && resp.status !== 404) throw new Error(`deleteDoc(${col}/${id}) HTTP ${resp.status}`);
     },
-    async stripDoc(col, id, deleteFields = [], setFields = null) {
+    async stripDoc(col, id, deleteFields = [], setFields = null, options = {}) {
       const maskKeys = [...deleteFields, ...(setFields ? Object.keys(setFields) : [])];
       if (maskKeys.length === 0) return;
-      const mask = maskKeys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+      const params = maskKeys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`);
+      if (options.expectedUpdateTime) params.push(`currentDocument.updateTime=${encodeURIComponent(options.expectedUpdateTime)}`);
+      const mask = params.join('&');
       const fields = setFields
         ? Object.fromEntries(Object.entries(setFields).map(([k, v]) => [k, encodeFirestoreValue(v)]))
         : {};
@@ -735,8 +1137,8 @@ function parseCliArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = parseCliArgs(process.argv.slice(2));
-  if (args.mode === 'apply' && (!args.confirmOwner || !args.backupOut)) {
-    console.error('Refusing --apply without BOTH --confirm-owner <ownerId> and --backup-out <path.json>.');
+  if (args.mode === 'apply' && (!args.confirmOwner || !args.backupOut || !args.resumeState)) {
+    console.error('Refusing --apply without --confirm-owner <ownerId>, --backup-out <path.json>, and --resume-state <path.json>.');
     process.exit(1);
   }
   if (args.mode === 'rollback' && (!args.confirmOwner || !args.rollbackFile)) {

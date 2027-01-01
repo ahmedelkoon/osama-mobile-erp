@@ -369,3 +369,166 @@ test('8. Isolated financial line identity arrays are accepted with bounded size'
     lineCosts: [40], lineProductIds: ['p1'],
   }));
 });
+
+test('9. Nested sensitive fields denied; accounting deletes are owner-reset only', async () => {
+  const nowIso = new Date().toISOString();
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const product = {
+    ownerId: OWNER_ID, sku: 'NEST-1', name: 'صنف', warehouse: 'parts', category: 'قطع', brand: '', imei: '',
+    condition: '', qty: 0, minQty: 1, retailPrice: 100, wholesalePrice: 90, showInStore: false,
+    storePrice: 100, notes: '', updatedAt: nowIso,
+  };
+  const repair = {
+    ownerId: OWNER_ID, ticketNo: 'NEST-R1', customerName: 'عميل', customerPhone: '', deviceBrand: 'X',
+    deviceModel: 'Y', imei: '', issue: 'عطل', technician: '', status: 'received', deposit: 0,
+    estimatedCost: 200, finalCost: 0, warrantyDays: 14, notes: '', createdAt: nowIso, updatedAt: nowIso,
+  };
+  const transaction = {
+    ownerId: OWNER_ID, refNo: 'NEST-T1', type: 'purchase', direction: 'out', walletName: 'خزينة المحل',
+    amount: 500, fee: 0, partyName: 'مورد', category: 'شراء', note: 'فاتورة شراء', createdAt: nowIso,
+  };
+
+  await assertFails(ownerDb.collection('sales').doc('s_nested_cost').set(makeSaleDoc(OWNER_ID, nowIso, {
+    items: [{ productId: 'p1', sku: '1', name: 'صنف', qty: 1, unitPrice: 100, costPrice: 40 }],
+  })));
+  await assertFails(ownerDb.collection('sales').doc('s_nested_custom').set(makeSaleDoc(OWNER_ID, nowIso, {
+    customFields: { costPrice: '40' },
+  })));
+  await assertFails(ownerDb.collection('products').doc('p_nested_custom').set({ ...product, customFields: { cost: '40' } }));
+  await assertFails(ownerDb.collection('repairs').doc('r_nested_cost').set({
+    ...repair, partsLog: [{ productId: 'p1', name: 'قطعة', qty: 1, cost: 25, at: nowIso }],
+  }));
+  await assertFails(ownerDb.collection('transactions').doc('t_nested_cost').set({
+    ...transaction, items: [{ productId: 'p1', sku: '1', name: 'صنف', qty: 1, unitPrice: 0, priorCostPrice: 35 }],
+  }));
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection('products').doc('p_delete').set(product);
+    await db.collection('sales').doc('s_delete').set(makeSaleDoc(OWNER_ID, nowIso));
+    await db.collection('repairs').doc('r_delete_paid').set({ ...repair, ticketNo: 'DEL-R1', deposit: 50, paidAmount: 50 });
+    await db.collection('repairs').doc('r_delete_empty').set({ ...repair, ticketNo: 'DEL-R2' });
+    await db.collection('installments').doc('i_delete').set({
+      ownerId: OWNER_ID, contractNo: 'INS-DEL', customerId: 'c1', customerName: 'عميل', customerPhone: '',
+      deviceName: 'هاتف', imei: '', devicePrice: 1000, discount: 0, downPayment: 100, months: 10,
+      annualRate: 0, adminFee: 0, lateFeePerDay: 0, monthlyAmount: 90, totalPayable: 1000,
+      paidMonths: 0, nextDueDate: '2027-02-01', status: 'active', createdAt: nowIso,
+    });
+  });
+  await assertFails(mgrDb.collection('products').doc('p_delete').delete());
+  await assertSucceeds(ownerDb.collection('products').doc('p_delete').delete());
+  await assertFails(mgrDb.collection('sales').doc('s_delete').delete());
+  await assertSucceeds(ownerDb.collection('sales').doc('s_delete').delete());
+  await assertFails(mgrDb.collection('repairs').doc('r_delete_paid').delete());
+  await assertSucceeds(mgrDb.collection('repairs').doc('r_delete_empty').delete());
+  await assertFails(mgrDb.collection('installments').doc('i_delete').delete());
+  await assertSucceeds(ownerDb.collection('installments').doc('i_delete').delete());
+});
+
+
+test('10. Stocktake documents and data archive manifests are permissioned and immutable', async () => {
+  const nowIso = new Date().toISOString();
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const stocktake = {
+    ownerId: OWNER_ID,
+    stocktakeNo: 'STK-TEST-1',
+    status: 'draft',
+    warehouse: 'parts',
+    category: 'الكل',
+    reason: 'جرد دوري',
+    blindCount: true,
+    lines: [{ productId: 'p1', sku: '1', name: 'صنف', warehouse: 'parts', category: 'قطع', systemQty: 10, countedQty: 7, diffQty: -3 }],
+    lineCount: 1,
+    varianceLineCount: 1,
+    shortageQty: 3,
+    surplusQty: 0,
+    netDiffQty: -3,
+    createdByName: 'مدير 1',
+    createdByUid: MANAGER_UID,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  await assertFails(cashierDb.collection('stocktakes').doc('stk_cashier').set(stocktake));
+  await assertSucceeds(mgrDb.collection('stocktakes').doc('stk_1').set(stocktake));
+  await assertSucceeds(mgrDb.collection('stocktakes').doc('stk_1').update({
+    status: 'approved', approvedAt: nowIso, updatedAt: nowIso,
+  }));
+  await assertFails(mgrDb.collection('stocktakes').doc('stk_1').delete());
+
+  const archive = {
+    ownerId: OWNER_ID,
+    scope: 'goods',
+    status: 'started',
+    reason: 'بدء تشغيل فعلي',
+    backupFileName: 'osama-erp-backup.json',
+    backupChecksum: 'a'.repeat(64),
+    countsBefore: { products: 2 },
+    countsAffected: {},
+    preservedCollections: ['settings', 'appUsers', 'auditLogs', 'dataArchives'],
+    actorName: 'المالك',
+    actorUid: OWNER_ID,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  await assertFails(mgrDb.collection('dataArchives').doc('arc_mgr').set(archive));
+  await assertSucceeds(ownerDb.collection('dataArchives').doc('arc_1').set(archive));
+  await assertSucceeds(ownerDb.collection('dataArchives').doc('arc_1').update({
+    status: 'completed', countsAffected: { productsZeroed: 2 }, completedAt: nowIso, updatedAt: nowIso,
+  }));
+  await assertFails(ownerDb.collection('dataArchives').doc('arc_1').delete());
+});
+
+test('11. Staff movements ledger is manager-only append-only; salary tx carries staffId/paymentMethod', async () => {
+  const nowIso = new Date().toISOString();
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const movement = {
+    ownerId: OWNER_ID,
+    staffId: 'staff-1',
+    staffName: 'موظف',
+    kind: 'advance',
+    amount: 500,
+    note: 'سلفة',
+    createdByName: 'مدير 1',
+    createdByUid: MANAGER_UID,
+    createdAt: nowIso,
+  };
+  await assertFails(cashierDb.collection('staffMovements').doc('mv_cashier').set(movement));
+  await assertSucceeds(mgrDb.collection('staffMovements').doc('mv_1').set(movement));
+  await assertFails(mgrDb.collection('staffMovements').doc('mv_1').update({ amount: 1 }));
+  await assertFails(mgrDb.collection('staffMovements').doc('mv_1').delete());
+  await assertFails(mgrDb.collection('staffMovements').doc('mv_bad').set({ ...movement, kind: 'bonus' }));
+  await assertSucceeds(ownerDb.collection('staffMovements').doc('mv_1').delete());
+
+  const salaryTx = {
+    ownerId: OWNER_ID,
+    refNo: 'SAL-TEST-1',
+    type: 'salary',
+    direction: 'out',
+    walletName: 'خزينة المحل',
+    amount: 5000,
+    fee: 0,
+    partyName: 'موظف',
+    category: 'رواتب وعمولات',
+    note: 'صرف راتب',
+    staffId: 'staff-1',
+    paymentMethod: 'نقدي',
+    createdByName: 'مدير 1',
+    createdByUid: MANAGER_UID,
+    createdAt: nowIso,
+  };
+  await assertSucceeds(mgrDb.collection('transactions').doc('sal_1').set(salaryTx));
+});

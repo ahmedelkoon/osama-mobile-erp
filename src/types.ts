@@ -26,6 +26,7 @@ export interface Product {
   qty: number;
   minQty: number;
   costPrice: number;
+  lastPurchasePrice?: number; // آخر سعر شراء (من المستند المالي المعزول، للمخولين فقط)
   minPrice?: number; // أقل سعر بيع مسموح (من برنامج سهل)
   retailPrice: number;
   wholesalePrice: number;
@@ -100,6 +101,8 @@ export interface Sale {
   itemsSummary: string;
   items?: SaleLineItem[];
   returnedItems?: Record<string, number>;
+  returnedValueTotal?: number;
+  operationId?: string;
   subtotal: number;
   discount: number;
   taxAmount: number;
@@ -122,7 +125,9 @@ export interface Sale {
   salespersonId?: string;
   salespersonName?: string;
   createdByName?: string;
+  createdByUid?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface RepairPartLog {
@@ -176,6 +181,7 @@ export interface InstallmentContract {
   totalPayable: number;
   paidMonths: number;
   nextDueDate: string;
+  firstDueDate?: string;
   status: 'active' | 'completed' | 'overdue';
   createdAt: string;
 }
@@ -240,6 +246,14 @@ export interface Transaction {
   profit?: number;
   originalRefNo?: string;
   originalSaleId?: string;
+  originalTransactionId?: string;
+  customerId?: string;
+  supplierId?: string;
+  returnedValueTotal?: number;
+  allocations?: { id: string; refNo: string; amount: number }[];
+  unallocatedAmount?: number;
+  balanceDelta?: number;
+  operationId?: string;
   voided?: boolean;
   voidedAt?: string;
   voidedBy?: string;
@@ -248,7 +262,10 @@ export interface Transaction {
   reversesRefNo?: string;
   salespersonId?: string;
   salespersonName?: string;
+  staffId?: string;
+  paymentMethod?: string;
   createdByName?: string;
+  createdByUid?: string;
   createdAt: string;
 }
 
@@ -273,6 +290,26 @@ export interface StaffMember {
   active: boolean;
   linkedUserId?: string;
   linkedUsername?: string;
+  createdAt: string;
+}
+
+export interface StaffMovement {
+  id: string;
+  ownerId: string;
+  staffId: string;
+  staffName: string;
+  kind: 'advance' | 'deduction' | 'advance_reversal' | 'deduction_reversal' | 'salary';
+  amount: number;
+  note: string;
+  period?: string;
+  transactionRefNo?: string;
+  operationId?: string;
+  voided?: boolean;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
+  createdByName?: string;
+  createdByUid?: string;
   createdAt: string;
 }
 
@@ -555,8 +592,6 @@ export interface ShopSettings {
   blockZeroStockSale?: boolean;
   requireOpenShift?: boolean;
   enforceCreditLimit?: boolean;
-  ownerPinHash?: string;
-  ownerPinSalt?: string;
   updatedAt: string;
 }
 
@@ -611,4 +646,57 @@ export interface AuditLogEntry {
   beforeSummary: string;
   afterSummary: string;
   createdAt: string;
+}
+
+export interface StocktakeLine {
+  productId: string;
+  sku: string;
+  name: string;
+  warehouse: WarehouseType;
+  category: string;
+  systemQty: number;
+  countedQty: number;
+  diffQty: number;
+}
+
+export interface StocktakeDoc {
+  id: string;
+  ownerId: string;
+  stocktakeNo: string;
+  status: 'draft' | 'approved' | 'failed' | 'cancelled';
+  warehouse: WarehouseType | 'all';
+  category: string;
+  reason: string;
+  blindCount: boolean;
+  lines: StocktakeLine[];
+  lineCount: number;
+  varianceLineCount: number;
+  shortageQty: number;
+  surplusQty: number;
+  netDiffQty: number;
+  createdByName: string;
+  createdByUid: string;
+  createdAt: string;
+  approvedAt?: string;
+  updatedAt: string;
+}
+
+export type DataResetScope = 'goods' | 'all';
+
+export interface DataArchiveManifest {
+  id: string;
+  ownerId: string;
+  scope: DataResetScope;
+  status: 'started' | 'completed' | 'partial' | 'failed';
+  reason: string;
+  backupFileName: string;
+  backupChecksum: string;
+  countsBefore: Record<string, number>;
+  countsAffected: Record<string, number>;
+  preservedCollections: string[];
+  actorName: string;
+  actorUid: string;
+  createdAt: string;
+  completedAt?: string;
+  updatedAt: string;
 }

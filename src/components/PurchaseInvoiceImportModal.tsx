@@ -278,6 +278,7 @@ export function PurchaseInvoiceImportModal({
           paidAmount,
           walletName,
           note: `استيراد مالك — فاتورة رقم: ${inv.invoiceNo}`,
+          operationId: `import-${inv.supplierName}-${inv.invoiceNo}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 120),
         });
         if (tx) created.push(tx);
         else failed.push(inv.invoiceNo);

@@ -99,6 +99,23 @@ service cloud.firestore {
         : 15;
     }
 
+    function settingsBlockZeroStockSale(workspaceOwnerId) {
+      return exists(/databases/$(database)/documents/settings/$(workspaceOwnerId))
+        ? get(/databases/$(database)/documents/settings/$(workspaceOwnerId)).data
+            .get('blockZeroStockSale', false) == true
+        : false;
+    }
+
+    // Policy: zero/negative stock sale is owner/manager only (manager needs
+    // the explicit permission); cashier/technician can never drive qty below
+    // zero, and the shop setting can block it for everyone.
+    function canDriveStockNegative(ownerId, m) {
+      return !settingsBlockZeroStockSale(ownerId)
+        && isActiveMemberData(m, ownerId)
+        && m.get('role', '') == 'manager'
+        && m.get('perms', {}).get('allowSellUnavailableQty', false) == true;
+    }
+
     function canStaffReadWithAnyTab(workspaceOwnerId, tabs) {
       let m = memberData();
       return isActiveMemberData(m, workspaceOwnerId) && m.get('allowedTabs', []).hasAny(tabs);
@@ -161,6 +178,7 @@ service cloud.firestore {
           || (data.type == 'installment' && tabs.hasAny(['installments']))
           || (data.type == 'debt_payment' && tabs.hasAny(['transfers', 'customers']))
           || (data.type in ['transfer', 'expense', 'salary'] && tabs.hasAny(['transfers']))
+          || (data.type == 'salary' && m.get('role', '') == 'manager')
           || (data.type == 'expense' && tabs.hasAny(['pos', 'sales'])
             && data.get('refNo', '').matches('^SHF-.*'))
         );
@@ -194,6 +212,212 @@ service cloud.firestore {
       return val is number && val >= 0 && val <= 1000000000;
     }
 
+
+    function hasCleanCustomFields(data) {
+      return !('customFields' in data)
+        || (data.customFields is map
+          && data.customFields.size() <= 15
+          && !data.customFields.keys().hasAny([
+            'cost', 'costPrice', 'lastPurchasePrice', 'costTotal', 'profit',
+            'internalNote', 'partsCost', 'priorCostPrice', 'lineCosts',
+            'priorCostPrices', 'purchaseUnitCosts', 'unitCost', 'supplierPrice'
+          ]));
+    }
+
+    function isCleanLineAt(items, index, allowedKeys) {
+      return items.size() <= index
+        || (items[index] is map
+          && items[index].keys().hasOnly(allowedKeys)
+          && hasCleanCustomFields(items[index]));
+    }
+
+    function areCleanLines0To4(items, allowedKeys) {
+      return isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys) && isCleanLineAt(items, 3, allowedKeys) && isCleanLineAt(items, 4, allowedKeys);
+    }
+
+    function areCleanLines5To9(items, allowedKeys) {
+      return isCleanLineAt(items, 5, allowedKeys) && isCleanLineAt(items, 6, allowedKeys) && isCleanLineAt(items, 7, allowedKeys) && isCleanLineAt(items, 8, allowedKeys) && isCleanLineAt(items, 9, allowedKeys);
+    }
+
+    function areCleanLines10To14(items, allowedKeys) {
+      return isCleanLineAt(items, 10, allowedKeys) && isCleanLineAt(items, 11, allowedKeys) && isCleanLineAt(items, 12, allowedKeys) && isCleanLineAt(items, 13, allowedKeys) && isCleanLineAt(items, 14, allowedKeys);
+    }
+
+    function areCleanLines15To19(items, allowedKeys) {
+      return isCleanLineAt(items, 15, allowedKeys) && isCleanLineAt(items, 16, allowedKeys) && isCleanLineAt(items, 17, allowedKeys) && isCleanLineAt(items, 18, allowedKeys) && isCleanLineAt(items, 19, allowedKeys);
+    }
+
+    function areCleanLines20To24(items, allowedKeys) {
+      return isCleanLineAt(items, 20, allowedKeys) && isCleanLineAt(items, 21, allowedKeys) && isCleanLineAt(items, 22, allowedKeys) && isCleanLineAt(items, 23, allowedKeys) && isCleanLineAt(items, 24, allowedKeys);
+    }
+
+    function areCleanLines25To29(items, allowedKeys) {
+      return isCleanLineAt(items, 25, allowedKeys) && isCleanLineAt(items, 26, allowedKeys) && isCleanLineAt(items, 27, allowedKeys) && isCleanLineAt(items, 28, allowedKeys) && isCleanLineAt(items, 29, allowedKeys);
+    }
+
+    function areCleanLines30To34(items, allowedKeys) {
+      return isCleanLineAt(items, 30, allowedKeys) && isCleanLineAt(items, 31, allowedKeys) && isCleanLineAt(items, 32, allowedKeys) && isCleanLineAt(items, 33, allowedKeys) && isCleanLineAt(items, 34, allowedKeys);
+    }
+
+    function areCleanLines35To39(items, allowedKeys) {
+      return isCleanLineAt(items, 35, allowedKeys) && isCleanLineAt(items, 36, allowedKeys) && isCleanLineAt(items, 37, allowedKeys) && isCleanLineAt(items, 38, allowedKeys) && isCleanLineAt(items, 39, allowedKeys);
+    }
+
+    function areCleanLines40To44(items, allowedKeys) {
+      return isCleanLineAt(items, 40, allowedKeys) && isCleanLineAt(items, 41, allowedKeys) && isCleanLineAt(items, 42, allowedKeys) && isCleanLineAt(items, 43, allowedKeys) && isCleanLineAt(items, 44, allowedKeys);
+    }
+
+    function areCleanLines45To49(items, allowedKeys) {
+      return isCleanLineAt(items, 45, allowedKeys) && isCleanLineAt(items, 46, allowedKeys) && isCleanLineAt(items, 47, allowedKeys) && isCleanLineAt(items, 48, allowedKeys) && isCleanLineAt(items, 49, allowedKeys);
+    }
+
+    function areCleanLines50To54(items, allowedKeys) {
+      return isCleanLineAt(items, 50, allowedKeys) && isCleanLineAt(items, 51, allowedKeys) && isCleanLineAt(items, 52, allowedKeys) && isCleanLineAt(items, 53, allowedKeys) && isCleanLineAt(items, 54, allowedKeys);
+    }
+
+    function areCleanLines55To59(items, allowedKeys) {
+      return isCleanLineAt(items, 55, allowedKeys) && isCleanLineAt(items, 56, allowedKeys) && isCleanLineAt(items, 57, allowedKeys) && isCleanLineAt(items, 58, allowedKeys) && isCleanLineAt(items, 59, allowedKeys);
+    }
+
+    function areCleanLines60To64(items, allowedKeys) {
+      return isCleanLineAt(items, 60, allowedKeys) && isCleanLineAt(items, 61, allowedKeys) && isCleanLineAt(items, 62, allowedKeys) && isCleanLineAt(items, 63, allowedKeys) && isCleanLineAt(items, 64, allowedKeys);
+    }
+
+    function areCleanLines65To69(items, allowedKeys) {
+      return isCleanLineAt(items, 65, allowedKeys) && isCleanLineAt(items, 66, allowedKeys) && isCleanLineAt(items, 67, allowedKeys) && isCleanLineAt(items, 68, allowedKeys) && isCleanLineAt(items, 69, allowedKeys);
+    }
+
+    function areCleanLines70To74(items, allowedKeys) {
+      return isCleanLineAt(items, 70, allowedKeys) && isCleanLineAt(items, 71, allowedKeys) && isCleanLineAt(items, 72, allowedKeys) && isCleanLineAt(items, 73, allowedKeys) && isCleanLineAt(items, 74, allowedKeys);
+    }
+
+    function areCleanLines75To79(items, allowedKeys) {
+      return isCleanLineAt(items, 75, allowedKeys) && isCleanLineAt(items, 76, allowedKeys) && isCleanLineAt(items, 77, allowedKeys) && isCleanLineAt(items, 78, allowedKeys) && isCleanLineAt(items, 79, allowedKeys);
+    }
+
+    function areCleanLines80To84(items, allowedKeys) {
+      return isCleanLineAt(items, 80, allowedKeys) && isCleanLineAt(items, 81, allowedKeys) && isCleanLineAt(items, 82, allowedKeys) && isCleanLineAt(items, 83, allowedKeys) && isCleanLineAt(items, 84, allowedKeys);
+    }
+
+    function areCleanLines85To89(items, allowedKeys) {
+      return isCleanLineAt(items, 85, allowedKeys) && isCleanLineAt(items, 86, allowedKeys) && isCleanLineAt(items, 87, allowedKeys) && isCleanLineAt(items, 88, allowedKeys) && isCleanLineAt(items, 89, allowedKeys);
+    }
+
+    function areCleanLines90To94(items, allowedKeys) {
+      return isCleanLineAt(items, 90, allowedKeys) && isCleanLineAt(items, 91, allowedKeys) && isCleanLineAt(items, 92, allowedKeys) && isCleanLineAt(items, 93, allowedKeys) && isCleanLineAt(items, 94, allowedKeys);
+    }
+
+    function areCleanLines95To99(items, allowedKeys) {
+      return isCleanLineAt(items, 95, allowedKeys) && isCleanLineAt(items, 96, allowedKeys) && isCleanLineAt(items, 97, allowedKeys) && isCleanLineAt(items, 98, allowedKeys) && isCleanLineAt(items, 99, allowedKeys);
+    }
+
+    function areCleanLines0To24(items, allowedKeys) {
+      return areCleanLines0To4(items, allowedKeys) && areCleanLines5To9(items, allowedKeys) && areCleanLines10To14(items, allowedKeys) && areCleanLines15To19(items, allowedKeys) && areCleanLines20To24(items, allowedKeys);
+    }
+
+    function areCleanLines25To49(items, allowedKeys) {
+      return areCleanLines25To29(items, allowedKeys) && areCleanLines30To34(items, allowedKeys) && areCleanLines35To39(items, allowedKeys) && areCleanLines40To44(items, allowedKeys) && areCleanLines45To49(items, allowedKeys);
+    }
+
+    function areCleanLines50To74(items, allowedKeys) {
+      return areCleanLines50To54(items, allowedKeys) && areCleanLines55To59(items, allowedKeys) && areCleanLines60To64(items, allowedKeys) && areCleanLines65To69(items, allowedKeys) && areCleanLines70To74(items, allowedKeys);
+    }
+
+    function areCleanLines75To99(items, allowedKeys) {
+      return areCleanLines75To79(items, allowedKeys) && areCleanLines80To84(items, allowedKeys) && areCleanLines85To89(items, allowedKeys) && areCleanLines90To94(items, allowedKeys) && areCleanLines95To99(items, allowedKeys);
+    }
+
+    function areCleanLines0To49(items, allowedKeys) {
+      return areCleanLines0To24(items, allowedKeys) && areCleanLines25To49(items, allowedKeys);
+    }
+
+    function areCleanLines50To99(items, allowedKeys) {
+      return areCleanLines50To74(items, allowedKeys) && areCleanLines75To99(items, allowedKeys);
+    }
+
+    function areCleanLines(items, allowedKeys) {
+      return items.size() == 0 ? true
+        : items.size() <= 1 ? isCleanLineAt(items, 0, allowedKeys)
+        : items.size() <= 2 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys))
+        : items.size() <= 3 ? (isCleanLineAt(items, 0, allowedKeys) && isCleanLineAt(items, 1, allowedKeys) && isCleanLineAt(items, 2, allowedKeys))
+        : items.size() <= 5 ? areCleanLines0To4(items, allowedKeys)
+        : items.size() <= 10 ? (areCleanLines0To4(items, allowedKeys) && areCleanLines5To9(items, allowedKeys))
+        : items.size() <= 20 ? (areCleanLines0To4(items, allowedKeys) && areCleanLines5To9(items, allowedKeys) && areCleanLines10To14(items, allowedKeys) && areCleanLines15To19(items, allowedKeys))
+        : items.size() <= 35 ? (areCleanLines0To24(items, allowedKeys) && areCleanLines25To29(items, allowedKeys) && areCleanLines30To34(items, allowedKeys))
+        : items.size() <= 50 ? areCleanLines0To49(items, allowedKeys)
+        : items.size() <= 75 ? (areCleanLines0To49(items, allowedKeys) && areCleanLines50To74(items, allowedKeys))
+        : items.size() <= 100 ? (areCleanLines0To49(items, allowedKeys) && areCleanLines50To99(items, allowedKeys))
+        : false;
+    }
+
+    function isCleanRepairPartAt(parts, index) {
+      return parts.size() <= index
+        || (parts[index] is map
+          && parts[index].keys().hasOnly(['productId', 'name', 'qty', 'cost', 'at'])
+          && (!('cost' in parts[index]) || parts[index].cost == 0));
+    }
+
+    function areCleanRepairParts0To4(parts) {
+      return isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2) && isCleanRepairPartAt(parts, 3) && isCleanRepairPartAt(parts, 4);
+    }
+
+    function areCleanRepairParts5To9(parts) {
+      return isCleanRepairPartAt(parts, 5) && isCleanRepairPartAt(parts, 6) && isCleanRepairPartAt(parts, 7) && isCleanRepairPartAt(parts, 8) && isCleanRepairPartAt(parts, 9);
+    }
+
+    function areCleanRepairParts10To14(parts) {
+      return isCleanRepairPartAt(parts, 10) && isCleanRepairPartAt(parts, 11) && isCleanRepairPartAt(parts, 12) && isCleanRepairPartAt(parts, 13) && isCleanRepairPartAt(parts, 14);
+    }
+
+    function areCleanRepairParts15To19(parts) {
+      return isCleanRepairPartAt(parts, 15) && isCleanRepairPartAt(parts, 16) && isCleanRepairPartAt(parts, 17) && isCleanRepairPartAt(parts, 18) && isCleanRepairPartAt(parts, 19);
+    }
+
+    function areCleanRepairParts20To24(parts) {
+      return isCleanRepairPartAt(parts, 20) && isCleanRepairPartAt(parts, 21) && isCleanRepairPartAt(parts, 22) && isCleanRepairPartAt(parts, 23) && isCleanRepairPartAt(parts, 24);
+    }
+
+    function areCleanRepairParts25To29(parts) {
+      return isCleanRepairPartAt(parts, 25) && isCleanRepairPartAt(parts, 26) && isCleanRepairPartAt(parts, 27) && isCleanRepairPartAt(parts, 28) && isCleanRepairPartAt(parts, 29);
+    }
+
+    function areCleanRepairParts30To34(parts) {
+      return isCleanRepairPartAt(parts, 30) && isCleanRepairPartAt(parts, 31) && isCleanRepairPartAt(parts, 32) && isCleanRepairPartAt(parts, 33) && isCleanRepairPartAt(parts, 34);
+    }
+
+    function areCleanRepairParts35To39(parts) {
+      return isCleanRepairPartAt(parts, 35) && isCleanRepairPartAt(parts, 36) && isCleanRepairPartAt(parts, 37) && isCleanRepairPartAt(parts, 38) && isCleanRepairPartAt(parts, 39);
+    }
+
+    function areCleanRepairParts40To44(parts) {
+      return isCleanRepairPartAt(parts, 40) && isCleanRepairPartAt(parts, 41) && isCleanRepairPartAt(parts, 42) && isCleanRepairPartAt(parts, 43) && isCleanRepairPartAt(parts, 44);
+    }
+
+    function areCleanRepairParts45To49(parts) {
+      return isCleanRepairPartAt(parts, 45) && isCleanRepairPartAt(parts, 46) && isCleanRepairPartAt(parts, 47) && isCleanRepairPartAt(parts, 48) && isCleanRepairPartAt(parts, 49);
+    }
+
+    function areCleanRepairParts0To24(parts) {
+      return areCleanRepairParts0To4(parts) && areCleanRepairParts5To9(parts) && areCleanRepairParts10To14(parts) && areCleanRepairParts15To19(parts) && areCleanRepairParts20To24(parts);
+    }
+
+    function areCleanRepairParts25To49(parts) {
+      return areCleanRepairParts25To29(parts) && areCleanRepairParts30To34(parts) && areCleanRepairParts35To39(parts) && areCleanRepairParts40To44(parts) && areCleanRepairParts45To49(parts);
+    }
+
+    function areCleanRepairParts(parts) {
+      return parts.size() == 0 ? true
+        : parts.size() <= 1 ? isCleanRepairPartAt(parts, 0)
+        : parts.size() <= 2 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1))
+        : parts.size() <= 3 ? (isCleanRepairPartAt(parts, 0) && isCleanRepairPartAt(parts, 1) && isCleanRepairPartAt(parts, 2))
+        : parts.size() <= 5 ? areCleanRepairParts0To4(parts)
+        : parts.size() <= 10 ? (areCleanRepairParts0To4(parts) && areCleanRepairParts5To9(parts))
+        : parts.size() <= 20 ? (areCleanRepairParts0To4(parts) && areCleanRepairParts5To9(parts) && areCleanRepairParts10To14(parts) && areCleanRepairParts15To19(parts))
+        : parts.size() <= 35 ? (areCleanRepairParts0To24(parts) && areCleanRepairParts25To29(parts) && areCleanRepairParts30To34(parts))
+        : parts.size() <= 50 ? (areCleanRepairParts0To24(parts) && areCleanRepairParts25To49(parts))
+        : false;
+    }
+
     // Flattened (no helper calls) to stay below the 1000-expression limit.
     function isValidProduct(data) {
       return data.keys().hasAll([
@@ -221,7 +445,7 @@ service cloud.firestore {
         && (!('unit' in data) || (data.unit is string && data.unit.size() <= 32))
         && (!('alternatives' in data) || (data.alternatives is string && data.alternatives.size() <= 200))
         && (!('monthlyTarget' in data) || (data.monthlyTarget is number && data.monthlyTarget >= 0 && data.monthlyTarget <= 1000000000))
-        && (data.qty is number && data.qty >= 0 && data.qty <= 1000000000)
+        && (data.qty is number && data.qty >= -1000000000 && data.qty <= 1000000000)
         && (data.minQty is number && data.minQty >= 0 && data.minQty <= 1000000000)
         && (!('minPrice' in data) || (data.minPrice is number && data.minPrice >= 0 && data.minPrice <= 1000000000))
         && (data.retailPrice is number && data.retailPrice >= 0 && data.retailPrice <= 1000000000)
@@ -234,7 +458,7 @@ service cloud.firestore {
         && data.showInStore is bool
         && (data.storePrice is number && data.storePrice >= 0 && data.storePrice <= 1000000000)
         && (data.notes is string && data.notes.size() <= 500)
-        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && hasCleanCustomFields(data)
         && (!('sourceSaleId' in data) || (data.sourceSaleId is string && data.sourceSaleId.size() <= 128))
         && (!('sourceProductId' in data) || (data.sourceProductId is string && data.sourceProductId.size() <= 128))
         && (data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64);
@@ -260,7 +484,7 @@ service cloud.firestore {
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
           'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total',
-          'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
+          'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdByUid', 'returnedValueTotal', 'operationId', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
         && data.invoiceNo is string && data.invoiceNo.size() > 0 && data.invoiceNo.size() <= 64
@@ -283,13 +507,15 @@ service cloud.firestore {
         && data.itemsSummary is string && data.itemsSummary.size() <= 1000
         && data.customerId is string && data.customerId.size() <= 128
         && isConsistentSaleTotal(data)
-        && (!('items' in data) || (data.items is list && data.items.size() <= 100));
+        && hasCleanCustomFields(data)
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100
+          && areCleanLines(data.items, ['productId', 'sku', 'name', 'qty', 'returnedQty', 'unitPrice', 'isService', 'imei', 'customFields'])));
     }
 
     function isValidSaleStatusTransition(resData, reqData, changed) {
       return resData.status in ['completed', 'partial_returned']
         && reqData.status in ['completed', 'partial_returned', 'returned']
-        && changed.hasOnly(['status', 'returnedItems', 'items', 'costTotal', 'profit', 'internalNote']);
+        && changed.hasOnly(['status', 'returnedItems', 'items', 'paidAmount', 'returnedValueTotal', 'costTotal', 'profit', 'internalNote']);
     }
 
     function isValidRepair(data) {
@@ -318,7 +544,7 @@ service cloud.firestore {
         && isNonNegativeNumber(data.deposit)
         && (!('paidAmount' in data) || isNonNegativeNumber(data.paidAmount))
         && isNonNegativeNumber(data.estimatedCost)
-        && (!('partsLog' in data) || (data.partsLog is list && data.partsLog.size() <= 50))
+        && (!('partsLog' in data) || (data.partsLog is list && data.partsLog.size() <= 50 && areCleanRepairParts(data.partsLog)))
         && isNonNegativeNumber(data.finalCost)
         && data.warrantyDays is number && data.warrantyDays >= 0 && data.warrantyDays <= 3650
         && isOptionalString(data.notes, 1000)
@@ -337,7 +563,7 @@ service cloud.firestore {
           'ownerId', 'contractNo', 'customerId', 'customerName', 'customerPhone',
           'deviceName', 'imei', 'devicePrice', 'discount', 'downPayment',
           'months', 'annualRate', 'adminFee', 'lateFeePerDay', 'monthlyAmount',
-          'totalPayable', 'paidMonths', 'nextDueDate', 'status', 'createdAt'
+          'totalPayable', 'paidMonths', 'nextDueDate', 'firstDueDate', 'status', 'createdAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.contractNo, 64)
@@ -357,6 +583,7 @@ service cloud.firestore {
         && isNonNegativeNumber(data.totalPayable)
         && data.paidMonths is number && data.paidMonths >= 0 && data.paidMonths <= data.months
         && isOptionalString(data.nextDueDate, 32)
+        && (!('firstDueDate' in data) || isOptionalString(data.firstDueDate, 32))
         && data.status in ['active', 'completed', 'overdue']
         && isNonEmptyString(data.createdAt, 64);
     }
@@ -389,7 +616,7 @@ service cloud.firestore {
         && data.blacklisted is bool
         && isOptionalString(data.blacklistReason, 300)
         && isOptionalString(data.notes, 500)
-        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && hasCleanCustomFields(data)
         && isNonEmptyString(data.createdAt, 64);
     }
 
@@ -402,9 +629,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId',
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId', 'originalTransactionId', 'customerId', 'supplierId', 'returnedValueTotal', 'allocations', 'unallocatedAmount', 'balanceDelta', 'operationId', 'createdByUid',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
-          'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
+          'salespersonId', 'salespersonName', 'staffId', 'paymentMethod', 'createdByName', 'createdAt'
         ])
         && (data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128)
         && (data.refNo is string && data.refNo.size() > 0 && data.refNo.size() <= 64)
@@ -417,7 +644,8 @@ service cloud.firestore {
         && (data.category is string && data.category.size() <= 80)
         && (data.note is string && data.note.size() <= 500)
         && (data.type != 'purchase' || !data.note.matches('.*(@|بسعر).*'))
-        && (!('items' in data) || (data.items is list && data.items.size() <= 100))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100
+          && areCleanLines(data.items, ['productId', 'sku', 'name', 'qty', 'returnedQty', 'unitPrice'])))
         && (!('returnStatus' in data) || data.returnStatus in ['none', 'partial_returned', 'returned'])
         && (!('invoiceTotal' in data) || (data.invoiceTotal is number && data.invoiceTotal >= 0 && data.invoiceTotal <= 1000000000))
         && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000))
@@ -433,8 +661,33 @@ service cloud.firestore {
         && (!('reversesRefNo' in data) || (data.reversesRefNo is string && data.reversesRefNo.size() <= 64))
         && (!('salespersonId' in data) || (data.salespersonId is string && data.salespersonId.size() <= 128))
         && (!('salespersonName' in data) || (data.salespersonName is string && data.salespersonName.size() <= 160))
+        && (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 128))
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40))
         && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120))
         && (data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64);
+    }
+
+    function isValidStaffMovement(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'staffId', 'staffName', 'kind', 'amount', 'note', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'staffId', 'staffName', 'kind', 'amount', 'note',
+          'period', 'transactionRefNo', 'operationId',
+          'createdByName', 'createdByUid', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.staffId, 128)
+        && isNonEmptyString(data.staffName, 160)
+        && data.kind in ['advance', 'deduction', 'advance_reversal', 'deduction_reversal', 'salary']
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && isOptionalString(data.note, 500)
+        && (!('period' in data) || isOptionalString(data.period, 16))
+        && (!('transactionRefNo' in data) || isOptionalString(data.transactionRefNo, 64))
+        && (!('operationId' in data) || isOptionalString(data.operationId, 128))
+        && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
+        && (!('createdByUid' in data) || isOptionalString(data.createdByUid, 128))
+        && isNonEmptyString(data.createdAt, 64);
     }
 
     function isValidStaff(data) {
@@ -621,15 +874,14 @@ service cloud.firestore {
       return (!('branches' in data) || (data.branches is list && data.branches.size() <= 50))
         && (!('wallets' in data) || (data.wallets is list && data.wallets.size() <= 50))
         && (!('userOrder' in data) || (data.userOrder is list && data.userOrder.size() <= 100))
-        && (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 15))
+        && hasCleanCustomFields(data)
         && (!('blockZeroStockSale' in data) || data.blockZeroStockSale is bool)
         && (!('requireOpenShift' in data) || data.requireOpenShift is bool)
         && (!('enforceCreditLimit' in data) || data.enforceCreditLimit is bool)
         && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
         && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
         && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
-        && (!('ownerPinHash' in data) || isOptionalString(data.ownerPinHash, 128))
-        && (!('ownerPinSalt' in data) || isOptionalString(data.ownerPinSalt, 64));
+        && !data.keys().hasAny(['ownerPinHash', 'ownerPinSalt']);
     }
 
     function isValidSettings(data) {
@@ -690,38 +942,42 @@ service cloud.firestore {
       return isActiveMemberData(m, resData.ownerId)
         && m.get('role', '') in ['manager', 'cashier', 'technician']
         && (
-          changed.hasOnly(['qty', 'showInStore', 'costPrice', 'updatedAt'])
+          changed.hasOnly(['qty', 'showInStore', 'costPrice', 'lastPurchasePrice', 'updatedAt'])
             ? (tabs.hasAny(['inventory', 'pos', 'repairs', 'installments', 'sales'])
                 || m.get('role', '') == 'manager')
-              && reqData.qty is number && reqData.qty >= 0 && reqData.qty <= 1000000000
+              && reqData.qty is number && reqData.qty <= 1000000000
+              && (reqData.qty >= 0 || canDriveStockNegative(resData.ownerId, m))
               && reqData.showInStore is bool
               && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
-            : changed.hasOnly(['showInStore', 'storePrice', 'costPrice', 'updatedAt'])
+            : changed.hasOnly(['showInStore', 'storePrice', 'costPrice', 'lastPurchasePrice', 'updatedAt'])
               ? (tabs.hasAny(['inventory', 'storefront']) || m.get('role', '') == 'manager')
                 && reqData.showInStore is bool
                 && reqData.storePrice is number && reqData.storePrice >= 0 && reqData.storePrice <= 1000000000
                 && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
               : (tabs.hasAny(['inventory']) || m.get('role', '') == 'manager')
                 && isValidProduct(reqData)
+                && (reqData.qty >= 0 || canDriveStockNegative(resData.ownerId, m))
         );
     }
 
     function canUpdateProduct(resData, reqData) {
       let changed = reqData.diff(resData).affectedKeys();
-      return reqData.keys().hasAny(['costPrice']) || changed.hasAny(['ownerId'])
+      return reqData.keys().hasAny(['costPrice', 'lastPurchasePrice']) || changed.hasAny(['ownerId'])
         ? false
         : isWorkspaceOwner(resData.ownerId)
           ? isValidProduct(reqData)
+            && (reqData.qty >= 0 || !settingsBlockZeroStockSale(resData.ownerId))
           : canStaffUpdateProduct(resData, reqData, changed);
     }
 
     match /products/{productId} {
-      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.qty <= 0;
-      allow create: if request.resource.data.keys().hasAny(['costPrice'])
+      allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'repairs', 'installments', 'inventory', 'storefront', 'sales', 'reports'], resource.data, ['costPrice', 'lastPurchasePrice']);
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
+      allow create: if request.resource.data.keys().hasAny(['costPrice', 'lastPurchasePrice'])
         ? false
         : canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'pos'])
-          && isValidProduct(request.resource.data);
+          && isValidProduct(request.resource.data)
+          && request.resource.data.qty >= 0;
       allow update: if canUpdateProduct(resource.data, request.resource.data);
     }
 
@@ -730,13 +986,17 @@ service cloud.firestore {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
       allow create: if canWriteCostFinancials(request.resource.data.ownerId)
         && request.resource.data.keys().hasAll(['ownerId', 'costPrice'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'lastPurchasePrice', 'lastPurchaseAt', 'updatedAt'])
         && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
-        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000;
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000
+        && (!('lastPurchasePrice' in request.resource.data) || (request.resource.data.lastPurchasePrice is number && request.resource.data.lastPurchasePrice >= 0 && request.resource.data.lastPurchasePrice <= 1000000000))
+        && (!('lastPurchaseAt' in request.resource.data) || (request.resource.data.lastPurchaseAt is string && request.resource.data.lastPurchaseAt.size() <= 64));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'updatedAt'])
-        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000;
+        && request.resource.data.keys().hasOnly(['ownerId', 'costPrice', 'lastPurchasePrice', 'lastPurchaseAt', 'updatedAt'])
+        && request.resource.data.costPrice is number && request.resource.data.costPrice >= 0 && request.resource.data.costPrice <= 1000000000
+        && (!('lastPurchasePrice' in request.resource.data) || (request.resource.data.lastPurchasePrice is number && request.resource.data.lastPurchasePrice >= 0 && request.resource.data.lastPurchasePrice <= 1000000000))
+        && (!('lastPurchaseAt' in request.resource.data) || (request.resource.data.lastPurchaseAt is string && request.resource.data.lastPurchaseAt.size() <= 64));
       allow delete: if isWorkspaceOwner(resource.data.ownerId);
     }
 
@@ -752,7 +1012,7 @@ service cloud.firestore {
         && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 100));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'lineCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'lineCosts', 'lineProductIds', 'updatedAt'])
         && request.resource.data.costTotal is number && request.resource.data.costTotal >= 0 && request.resource.data.costTotal <= 1000000000
         && request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000
         && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 100))
@@ -771,7 +1031,7 @@ service cloud.firestore {
         && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 50));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'partsCost', 'lineCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'partsCost', 'lineCosts', 'lineProductIds', 'updatedAt'])
         && request.resource.data.partsCost is number && request.resource.data.partsCost >= 0 && request.resource.data.partsCost <= 1000000000
         && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 50))
         && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 50));
@@ -782,19 +1042,21 @@ service cloud.firestore {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
       allow create: if canWriteCostFinancials(request.resource.data.ownerId)
         && request.resource.data.keys().hasAll(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'lineProductIds', 'updatedAt'])
         && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
         && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
         && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
         && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
-        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
+        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100))
+        && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 100));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'lineProductIds', 'updatedAt'])
         && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
         && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
         && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
-        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
+        && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100))
+        && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 100));
       allow delete: if isWorkspaceOwner(resource.data.ownerId);
     }
 
@@ -875,7 +1137,7 @@ service cloud.firestore {
               || (resData.status == 'partial_returned' && reqData.status in ['partial_returned', 'returned'])
               || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])))
           || (m.get('role', '') in ['manager', 'cashier', 'technician']
-            && m.get('allowedTabs', []).hasAny(['pos', 'sales'])
+            && m.get('allowedTabs', []).hasAny(['pos', 'sales', 'customers', 'voucher'])
             && (isValidSaleStatusTransition(resData, reqData, changed)
               || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])
               || (resData.status == 'completed' && reqData.status == 'completed'
@@ -896,8 +1158,8 @@ service cloud.firestore {
               // Narrow status/return transition (incl. deleting legacy
               // sensitive fields): the rest of the document is unchanged,
               // so the full sale validator is skipped.
-              (!('items' in reqData) || (reqData.items is list && reqData.items.size() <= 100))
-              && (!('returnedItems' in reqData) || (reqData.returnedItems is list && reqData.returnedItems.size() <= 100))
+              (!('items' in reqData) || (reqData.items is list && reqData.items.size() <= 100 && areCleanLines(reqData.items, ['productId', 'sku', 'name', 'qty', 'returnedQty', 'unitPrice', 'isService', 'imei', 'customFields'])))
+              && (!('returnedItems' in reqData) || (reqData.returnedItems is map && reqData.returnedItems.size() <= 100))
               && (isWorkspaceOwner(resData.ownerId)
                 || (isAuthenticated()
                   && request.auth.token.firebase.sign_in_provider == 'password'
@@ -918,7 +1180,10 @@ service cloud.firestore {
 
     match /sales/{saleId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'reports', 'customers'], resource.data, ['costTotal', 'profit', 'internalNote']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      // Invoices are accounting records: void/return them, never delete
+      // directly. The sole exception is the owner-only data-reset policy,
+      // which requires a downloaded backup + archive manifest in the app.
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if request.resource.data.keys().hasAny(['costTotal', 'profit', 'internalNote'])
         ? false
         : canCreateSale(request.resource.data);
@@ -927,7 +1192,12 @@ service cloud.firestore {
 
     match /repairs/{repairId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'repairs', 'reports', 'customers', 'staff'], resource.data, ['partsCost']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if isWorkspaceOwner(resource.data.ownerId)
+        || (isWorkspaceManager(resource.data.ownerId)
+        && resource.data.status != 'delivered'
+        && resource.data.get('paidAmount', resource.data.get('deposit', 0)) == 0
+        && resource.data.get('deposit', 0) == 0
+        && (!('partsLog' in resource.data) || resource.data.partsLog.size() == 0));
       allow create: if request.resource.data.keys().hasAny(['partsCost'])
         ? false
         : canWriteWithAnyTab(request.resource.data.ownerId, ['repairs'])
@@ -941,7 +1211,9 @@ service cloud.firestore {
 
     match /installments/{contractId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'installments', 'reports', 'customers']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId);
+      // Contracts are accounting records and must not disappear without
+      // reversal, except under the owner-only data-reset policy.
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['installments'])
         && isValidInstallment(request.resource.data);
       allow update: if canWriteWithAnyTab(resource.data.ownerId, ['installments'])
@@ -960,7 +1232,7 @@ service cloud.firestore {
 
     match /customers/{customerId} {
       allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'pos', 'sales', 'installments', 'customers', 'reports']);
-      allow delete: if isWorkspaceManager(resource.data.ownerId) && resource.data.balance == 0;
+      allow delete: if isWorkspaceOwner(resource.data.ownerId) || (isWorkspaceManager(resource.data.ownerId) && resource.data.balance == 0);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['customers'])
         && isValidCustomer(request.resource.data);
       allow update: if (
@@ -969,12 +1241,15 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'loyaltyPoints']))
         )
         && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && (request.resource.data.balance == resource.data.balance
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'loyaltyPoints']))
         && isValidCustomer(request.resource.data);
     }
 
     match /transactions/{transactionId} {
       allow get, list: if canReadPublicDoc(resource.data.ownerId, ['dashboard', 'transfers', 'sales', 'reports'], resource.data, ['costTotal', 'profit']);
-      allow delete: if false;
+      // Append-only for staff/managers; owner-only data reset may delete.
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if request.resource.data.keys().hasAny(['costTotal', 'profit'])
         ? false
         : canCreateTransaction(request.resource.data)
@@ -982,7 +1257,7 @@ service cloud.firestore {
       allow update: if request.resource.data.keys().hasAny(['costTotal', 'profit'])
         ? false
         : isValidTransaction(request.resource.data)
-        && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount', 'fee', 'createdAt'])
+        && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'fee', 'createdAt'])
         && (
           ((isWorkspaceManager(resource.data.ownerId)
               || (resource.data.type == 'purchase'
@@ -993,13 +1268,18 @@ service cloud.firestore {
             && resource.data.get('voided', false) == false
             && request.resource.data.voided == true
             && isNonEmptyString(request.resource.data.voidReason, 300)
+            && request.resource.data.amount == resource.data.amount
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'costTotal', 'profit']))
           || (resource.data.type == 'purchase'
             && resource.data.direction == 'out'
             && resource.data.get('voided', false) == false
             && (isWorkspaceManager(resource.data.ownerId)
               || canWriteWithAnyTab(resource.data.ownerId, ['sales', 'transfers']))
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus', 'costTotal', 'profit']))
+            && request.resource.data.amount >= 0
+            && request.resource.data.amount <= resource.data.get('invoiceTotal', resource.data.amount)
+            && request.resource.data.get('returnedValueTotal', 0) >= 0
+            && request.resource.data.get('returnedValueTotal', 0) <= resource.data.get('invoiceTotal', 0)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus', 'amount', 'returnedValueTotal', 'costTotal', 'profit']))
         );
     }
 
@@ -1015,6 +1295,16 @@ service cloud.firestore {
       allow update: if isWorkspaceManager(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
         && isValidStaff(request.resource.data);
+    }
+
+    // Append-only staff advances/deductions/salary ledger (manager-only,
+    // like staff). Corrections are reversal movements, never edits.
+    match /staffMovements/{movementId} {
+      allow get, list: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
+      allow create: if isWorkspaceManager(request.resource.data.ownerId)
+        && isValidStaffMovement(request.resource.data);
+      allow update: if false;
     }
 
     match /appUsers/{userId} {
@@ -1051,10 +1341,12 @@ service cloud.firestore {
 
     function isValidOwnerSecrets(data) {
       return hasRequiredFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'updatedAt'])
-        && hasOnlyAllowedFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'ownerPinHash', 'ownerPinSalt', 'pinVersion', 'rotatedAt', 'updatedAt'])
         && isNonEmptyString(data.ownerId, 128)
         && isOptionalString(data.ownerPinHash, 128)
         && isOptionalString(data.ownerPinSalt, 64)
+        && (!('pinVersion' in data) || (data.pinVersion is number && data.pinVersion >= 0 && data.pinVersion <= 1000000))
+        && (!('rotatedAt' in data) || isNonEmptyString(data.rotatedAt, 64))
         && isNonEmptyString(data.updatedAt, 64);
     }
 
@@ -1123,7 +1415,7 @@ service cloud.firestore {
     match /shifts/{shiftId} {
       allow get, list: if isWorkspaceOwner(resource.data.ownerId)
         || isActiveWorkspaceMember(resource.data.ownerId);
-      allow delete: if false;
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
       allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
           || (isActiveWorkspaceMember(request.resource.data.ownerId)
             && memberDoc().role in ['manager', 'cashier', 'technician']))
@@ -1159,6 +1451,86 @@ service cloud.firestore {
         && isNonEmptyString(request.resource.data.createdAt, 64);
       allow update, delete: if false;
     }
+
+    function canApproveStocktake(ownerId) {
+      return isWorkspaceOwner(ownerId)
+        || (isActiveWorkspaceMember(ownerId)
+          && (memberDoc().role == 'manager'
+            || memberDoc().get('perms', {}).get('stocktake_add', false) == true
+            || memberDoc().get('perms', {}).get('stocktake_edit', false) == true));
+    }
+
+    match /stocktakes/{stocktakeId} {
+      allow get, list: if canReadWithAnyTab(resource.data.ownerId, ['dashboard', 'inventory', 'reports', 'sales']);
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
+      allow create: if canApproveStocktake(request.resource.data.ownerId)
+        && hasOnlyAllowedFields(request.resource.data, [
+          'ownerId', 'stocktakeNo', 'status', 'warehouse', 'category', 'reason',
+          'blindCount', 'lines', 'lineCount', 'varianceLineCount', 'shortageQty',
+          'surplusQty', 'netDiffQty', 'createdByName', 'createdByUid',
+          'createdAt', 'approvedAt', 'updatedAt'
+        ])
+        && isNonEmptyString(request.resource.data.ownerId, 128)
+        && isNonEmptyString(request.resource.data.stocktakeNo, 64)
+        && request.resource.data.status == 'draft'
+        && request.resource.data.warehouse in ['all', 'devices', 'accessories', 'parts', 'assets']
+        && isNonEmptyString(request.resource.data.reason, 300)
+        && request.resource.data.blindCount is bool
+        && request.resource.data.lines is list
+        && request.resource.data.lines.size() > 0
+        && request.resource.data.lines.size() <= 1000
+        && request.resource.data.lineCount == request.resource.data.lines.size()
+        && isNonEmptyString(request.resource.data.createdAt, 64)
+        && isNonEmptyString(request.resource.data.updatedAt, 64);
+      allow update: if canApproveStocktake(resource.data.ownerId)
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'stocktakeNo', 'warehouse', 'category', 'reason',
+          'blindCount', 'lines', 'lineCount', 'varianceLineCount',
+          'shortageQty', 'surplusQty', 'netDiffQty', 'createdByName',
+          'createdByUid', 'createdAt'
+        ])
+        && resource.data.status == 'draft'
+        && request.resource.data.status in ['approved', 'failed', 'cancelled']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'approvedAt', 'updatedAt'
+        ]);
+    }
+
+    match /dataArchives/{archiveId} {
+      allow get, list: if isWorkspaceOwner(resource.data.ownerId);
+      allow delete: if false;
+      allow create: if isWorkspaceOwner(request.resource.data.ownerId)
+        && hasOnlyAllowedFields(request.resource.data, [
+          'ownerId', 'scope', 'status', 'reason', 'backupFileName',
+          'backupChecksum', 'countsBefore', 'countsAffected',
+          'preservedCollections', 'actorName', 'actorUid', 'createdAt',
+          'completedAt', 'updatedAt'
+        ])
+        && request.resource.data.scope in ['goods', 'all']
+        && request.resource.data.status == 'started'
+        && isNonEmptyString(request.resource.data.reason, 300)
+        && isNonEmptyString(request.resource.data.backupFileName, 200)
+        && request.resource.data.backupChecksum is string
+        && request.resource.data.backupChecksum.matches('^[a-f0-9]{64}$')
+        && request.resource.data.countsBefore is map
+        && request.resource.data.countsAffected is map
+        && request.resource.data.preservedCollections is list
+        && isNonEmptyString(request.resource.data.createdAt, 64)
+        && isNonEmptyString(request.resource.data.updatedAt, 64);
+      allow update: if isWorkspaceOwner(resource.data.ownerId)
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'scope', 'reason', 'backupFileName', 'backupChecksum',
+          'countsBefore', 'preservedCollections', 'actorName', 'actorUid',
+          'createdAt'
+        ])
+        && resource.data.status == 'started'
+        && request.resource.data.status in ['completed', 'partial', 'failed']
+        && request.resource.data.countsAffected is map
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'countsAffected', 'completedAt', 'updatedAt'
+        ]);
+    }
+
 
     match /{document=**} {
       allow read, write: if false;

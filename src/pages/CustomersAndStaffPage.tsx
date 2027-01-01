@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_ROLE_TABS, useStore } from '../context/StoreContext';
 import { buildWhatsAppUrl, formatDateAr, formatEGP } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
 import { SmartDataTable } from '../components/SmartDataTable';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
 import type { AppUser, AppUserRole, Customer, NavSection, StaffMember } from '../types';
@@ -53,6 +54,7 @@ export function CustomersAndStaffPage({
     sales,
     transactions,
     staff,
+    staffMovements,
     appUsers,
     currentAppUser,
     isOwner,
@@ -63,6 +65,9 @@ export function CustomersAndStaffPage({
     updateCustomer,
     deleteCustomer,
     collectCustomerPayment,
+    adjustCustomerBalance,
+    addStaffMovement,
+    payStaffSalary,
     addStaff,
     updateStaff,
     deleteStaff,
@@ -108,6 +113,7 @@ export function CustomersAndStaffPage({
   const [filter, setFilter] = useState<string>(initialBlacklistOnly ? 'blacklist' : 'all');
   const [hideZeroBalance, setHideZeroBalance] = useState(false);
   const [search, setSearch] = useState('');
+  const operationId = useOperationId();
   const [showAddCust, setShowAddCust] = useState(false);
   const [editingCust, setEditingCust] = useState<Customer | null>(null);
   const [payTarget, setPayTarget] = useState<Customer | null>(null);
@@ -115,6 +121,18 @@ export function CustomersAndStaffPage({
   const [payWallet, setPayWallet] = useState<string>(activeWallets[0] || 'خزينة المحل');
   const [statementTarget, setStatementTarget] = useState<Customer | null>(null);
   const [statementTab, setStatementTab] = useState<'financial' | 'items'>('financial');
+  const [salaryWallet, setSalaryWallet] = useState<string>(activeWallets[0] || 'خزينة المحل');
+  const [salarySaving, setSalarySaving] = useState(false);
+  const [movementTarget, setMovementTarget] = useState<StaffMember | null>(null);
+  const [movementKind, setMovementKind] = useState<'advance' | 'deduction' | 'advance_reversal' | 'deduction_reversal'>('advance');
+  const [movementAmount, setMovementAmount] = useState(0);
+  const [movementNote, setMovementNote] = useState('');
+  const [movementSaving, setMovementSaving] = useState(false);
+  const [adjustTarget, setAdjustTarget] = useState<Customer | null>(null);
+  const [adjustDelta, setAdjustDelta] = useState(0);
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustSaving, setAdjustSaving] = useState(false);
+  const canAdjustBalance = isOwner || currentAppUser?.role === 'manager';
 
   useEffect(() => {
     if (activeWallets.length > 0 && !activeWallets.includes(payWallet)) {
@@ -482,6 +500,15 @@ export function CustomersAndStaffPage({
                 >
                   <Wallet className="w-3.5 h-3.5" /> تحصيل / سداد
                 </button>
+                {canAdjustBalance && (
+                  <button
+                    onClick={() => { setAdjustTarget(c); setAdjustDelta(0); setAdjustReason(''); }}
+                    className="px-3 py-2 rounded-xl bg-amber-500/15 text-amber-600 text-xs font-bold"
+                    title="قيد تسوية رصيد موثق بسبب"
+                  >
+                    تسوية رصيد
+                  </button>
+                )}
                 <button
                   onClick={() => openCustomerStatement(c)}
                   className="px-3 py-2 rounded-xl bg-cyan-500/15 text-cyan-500 text-xs font-bold inline-flex items-center gap-1"
@@ -800,6 +827,7 @@ export function CustomersAndStaffPage({
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
                   >
                     <option value="both">مبيعات وصيانة</option>
+                    <option value="new">جديد</option>
                     <option value="vip">عميل VIP</option>
                     <option value="sales">مبيعات فقط</option>
                     <option value="repair">صيانة فقط</option>
@@ -856,6 +884,7 @@ export function CustomersAndStaffPage({
                     type="number"
                     min={0}
                     value={custForm.creditLimit}
+                    title="0 يعني بلا سقف ائتماني" 
                     onChange={(e) =>
                       setCustForm({ ...custForm, creditLimit: Math.max(0, Number(e.target.value) || 0) })
                     }
@@ -863,6 +892,7 @@ export function CustomersAndStaffPage({
                   />
                 </div>
               </div>
+              <p className="text-[10px] text-slate-400 -mt-1">حد الائتمان 0 يعني بلا سقف؛ المنع يعمل فقط عند تفعيله من الإعدادات.</p>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 mb-1">
@@ -871,9 +901,12 @@ export function CustomersAndStaffPage({
                   <input
                     type="number"
                     value={custForm.balance}
-                    onChange={(e) => setCustForm({ ...custForm, balance: Number(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    readOnly={Boolean(editingCust)}
+                    title={editingCust ? 'الرصيد لا يُعدّل من بطاقة الحساب — استخدم سند قبض/صرف أو قيد تسوية موثقاً' : undefined}
+                    onChange={(e) => { if (!editingCust) setCustForm({ ...custForm, balance: Number(e.target.value) || 0 }); }}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold read-only:opacity-60"
                   />
+                  {editingCust && <span className="text-[10px] text-slate-400">للقراءة فقط — التصحيح بسند أو قيد تسوية بسبب واضح.</span>}
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 mb-1">الرقم الضريبي (اختياري)</label>
@@ -949,7 +982,8 @@ export function CustomersAndStaffPage({
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (payAmount <= 0) return;
-                await collectCustomerPayment(payTarget, payAmount, payWallet, '');
+                await collectCustomerPayment(payTarget, payAmount, payWallet, '', undefined, operationId.current());
+                operationId.reset();
                 setPayTarget(null);
               }}
               className="w-full max-w-sm bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-3 text-xs"
@@ -1625,7 +1659,7 @@ export function CustomersAndStaffPage({
                             {Number(m.commissionRate) > 0 && (
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-slate-500 dark:text-slate-400">
-                                  حافز الصيانة ({m.commissionRate}% من إيراد الصيانة)
+                                  حافز الصيانة ({m.commissionRate}% من صافي أجرة الصيانة بعد قطع الغيار)
                                 </span>
                                 <span className="font-mono font-bold text-cyan-500">
                                   {formatEGP(earnedCommission)} ({techRepairs.length})
@@ -1709,6 +1743,14 @@ export function CustomersAndStaffPage({
                               className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition"
                             >
                               <FileText className="w-3.5 h-3.5" /> كشف الراتب
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => { setMovementTarget(m); setMovementAmount(0); setMovementNote(''); setMovementKind('advance'); }}
+                              className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition"
+                            >
+                              <Wallet className="w-3.5 h-3.5" /> سلفة / خصم
                             </button>
 
                             <button
@@ -2308,7 +2350,7 @@ export function CustomersAndStaffPage({
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
-                          حافز الصيانة (% من إيراد الصيانة)
+                          حافز الصيانة (% من صافي أجرة الصيانة بعد قطع الغيار)
                         </label>
                         <input
                           type="number"
@@ -2518,6 +2560,62 @@ export function CustomersAndStaffPage({
                 </div>
               </div>
 
+              {(() => {
+                const lastSalary = staffMovements
+                  .filter((mv) => mv.staffId === slipTarget.id && mv.kind === 'salary' && !mv.voided)
+                  .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+                return (
+                  <div className="space-y-2 bg-[#0c1a2e] rounded-2xl p-4 border border-slate-800">
+                    <div className="font-black">صرف الراتب من الخزينة</div>
+                    {lastSalary && (
+                      <p className="text-[11px] text-amber-400">
+                        آخر صرف مسجل: {formatEGP(lastSalary.amount)} بتاريخ {new Date(lastSalary.createdAt).toLocaleDateString('ar-EG')}
+                        {lastSalary.period ? ` عن فترة ${lastSalary.period}` : ''} — تأكد أنه ليس صرفاً مكرراً لنفس الفترة.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-400">
+                      الصرف يُسجل على الموظف والخزينة وسجل التدقيق. لا يُصفّر السلف/الخصومات تلقائياً حتى تُحسم سياسة الفترة.
+                    </p>
+                    <div className="flex gap-2">
+                      <select
+                        value={salaryWallet}
+                        onChange={(e) => setSalaryWallet(e.target.value)}
+                        className="flex-1 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 font-bold"
+                      >
+                        {activeWallets.map((w) => (
+                          <option key={w} value={w}>{w}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={salarySaving || net <= 0}
+                        onClick={async () => {
+                          const period = new Date().toISOString().slice(0, 7);
+                          if (!window.confirm(`صرف ${formatEGP(net)} لـ ${slipTarget.name} من ${salaryWallet} عن فترة ${period}؟`)) return;
+                          setSalarySaving(true);
+                          try {
+                            const ok = await payStaffSalary({
+                              staffId: slipTarget.id,
+                              amount: net,
+                              walletName: salaryWallet,
+                              note: `صرف راتب ${slipTarget.name} عن فترة ${period}`,
+                              period,
+                              operationId: operationId.current(),
+                            });
+                            if (ok) { operationId.reset(); setSlipTarget(null); }
+                          } finally {
+                            setSalarySaving(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-bold text-white"
+                      >
+                        {salarySaving ? 'بيتصرف...' : `صرف ${formatEGP(Math.max(0, net))}`}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -2538,6 +2636,128 @@ export function CustomersAndStaffPage({
           </div>
         );
       })()}
+
+      {movementTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (movementAmount <= 0 || movementSaving) return;
+              setMovementSaving(true);
+              try {
+                const ok = await addStaffMovement({
+                  staffId: movementTarget.id,
+                  kind: movementKind,
+                  amount: movementAmount,
+                  note: movementNote.trim(),
+                  operationId: operationId.current(),
+                });
+                if (ok) { operationId.reset(); setMovementTarget(null); }
+              } finally {
+                setMovementSaving(false);
+              }
+            }}
+            className="w-full max-w-md bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-3 text-xs max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-extrabold text-sm">سجل سلف وخصومات: {movementTarget.name}</h3>
+              <button type="button" onClick={() => setMovementTarget(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              السلف الحالية {formatEGP(Number(movementTarget.withdrawals) || 0)} • الخصومات {formatEGP(Number(movementTarget.deductions) || 0)}.
+              كل حركة تُسجل بالتاريخ واسم المُدخِل؛ التصحيح بحركة عكسية لا بتعديل الرقم.
+            </p>
+            <select
+              value={movementKind}
+              onChange={(e) => setMovementKind(e.target.value as typeof movementKind)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+            >
+              <option value="advance">سلفة / مسحوبات (+)</option>
+              <option value="deduction">خصم (+)</option>
+              <option value="advance_reversal">عكس سلفة (−)</option>
+              <option value="deduction_reversal">عكس خصم (−)</option>
+            </select>
+            <input
+              type="number" required min={1} value={movementAmount}
+              onChange={(e) => setMovementAmount(Math.max(0, Number(e.target.value) || 0))}
+              placeholder="المبلغ"
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-black text-base"
+            />
+            <input
+              type="text" value={movementNote}
+              onChange={(e) => setMovementNote(e.target.value)}
+              placeholder="السبب / البيان"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+            />
+            <button type="submit" disabled={movementSaving} className="w-full py-2.5 rounded-xl bg-emerald-600 disabled:opacity-50 text-white font-bold">
+              {movementSaving ? 'بيتحفظ...' : 'تسجيل الحركة'}
+            </button>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+              <div className="font-black">آخر الحركات</div>
+              {staffMovements
+                .filter((mv) => mv.staffId === movementTarget.id)
+                .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+                .slice(0, 20)
+                .map((mv) => (
+                  <div key={mv.id} className="flex justify-between gap-2 text-[11px]">
+                    <span>
+                      {new Date(mv.createdAt).toLocaleDateString('ar-EG')} • {
+                        mv.kind === 'advance' ? 'سلفة' : mv.kind === 'deduction' ? 'خصم' :
+                        mv.kind === 'salary' ? 'صرف راتب' : mv.kind === 'advance_reversal' ? 'عكس سلفة' : 'عكس خصم'
+                      }{mv.voided ? ' — ملغي' : ''}{mv.note ? ` — ${mv.note}` : ''}{mv.createdByName ? ` • ${mv.createdByName}` : ''}
+                    </span>
+                    <span className="font-black shrink-0">{formatEGP(mv.amount)}</span>
+                  </div>
+                ))}
+              {staffMovements.filter((mv) => mv.staffId === movementTarget.id).length === 0 && (
+                <p className="text-[11px] text-slate-400">لا حركات مسجلة بعد؛ الرقم الحالي يُعامل كرصيد افتتاحي.</p>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {adjustTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (adjustDelta === 0 || !adjustReason.trim() || adjustSaving) return;
+              setAdjustSaving(true);
+              try {
+                const ok = await adjustCustomerBalance(adjustTarget.id, adjustDelta, adjustReason.trim(), operationId.current());
+                if (ok) { operationId.reset(); setAdjustTarget(null); }
+              } finally {
+                setAdjustSaving(false);
+              }
+            }}
+            className="w-full max-w-sm bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-3 text-xs"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-extrabold text-sm">قيد تسوية رصيد: {adjustTarget.name}</h3>
+              <button type="button" onClick={() => setAdjustTarget(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              الرصيد الحالي {formatEGP(adjustTarget.balance)} (+عليه / −له). التسوية قيد موثق بسبب وسجل تدقيق، بلا أثر على الخزينة.
+            </p>
+            <input
+              type="number" required step="any" value={adjustDelta}
+              onChange={(e) => setAdjustDelta(Number(e.target.value) || 0)}
+              placeholder="قيمة التسوية (+ زيادة مديونية / − تخفيض)"
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-black text-base"
+            />
+            <input
+              type="text" required value={adjustReason}
+              onChange={(e) => setAdjustReason(e.target.value)}
+              placeholder="سبب التسوية (إلزامي)"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+            />
+            <button type="submit" disabled={adjustSaving} className="w-full py-2.5 rounded-xl bg-amber-600 disabled:opacity-50 text-white font-bold">
+              {adjustSaving ? 'بيتحفظ...' : 'تسجيل قيد التسوية'}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Full 7-Tab Sahl User Data & Permissions Screen */}
       <UserPermissionsModal

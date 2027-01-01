@@ -53,7 +53,7 @@ export function EnterpriseReportsPanel({ kind }: { kind: EnterpriseReportKind })
               (s.status === 'completed' || s.status === 'partial_returned') &&
               s.paidAmount < s.total
           )
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt)); // newest unpaid first
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt)); // FIFO: oldest unpaid first
         let rem = c.balance;
         let b0_30 = 0;
         let b31_60 = 0;

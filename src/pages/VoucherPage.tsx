@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Printer, RotateCcw, Search, Share2, Wallet, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatDateTimeAr, formatEGP, getActiveCurrencySymbol } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
+import { paymentWalletConflict, walletPaymentMethod } from '../utils/accounting';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import type { Customer, Transaction } from '../types';
 
@@ -26,6 +28,7 @@ const PAYMENT_METHODS = ['نقدي', 'فودافون كاش', 'انستاباي'
 export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
   const {
     customers,
+    sales,
     transactions,
     activeWallets,
     settings,
@@ -53,7 +56,9 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
+  const [targetInvoiceId, setTargetInvoiceId] = useState('');
 
+  const operationId = useOperationId();
   const amountInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
 
@@ -140,9 +145,45 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
   const excessOut = direction === 'out' && selectedParty && amount > supplierOwed ? amount - supplierOwed : 0;
   const insufficientWallet = direction === 'out' && amount > 0 && amount > selectedWalletBalance;
 
+  const openInvoices = useMemo(() => {
+    if (!selectedParty) return [];
+    if (direction === 'in' && selectedParty.kind === 'customer') {
+      return sales
+        .filter((sale) => sale.customerId === selectedParty.id && (sale.status === 'completed' || sale.status === 'partial_returned'))
+        .map((sale) => ({
+          id: sale.id,
+          refNo: sale.invoiceNo,
+          due: Math.max(0, (sale.total || 0) - (sale.returnedValueTotal || 0) - (sale.paidAmount || 0)),
+          createdAt: sale.createdAt,
+        }))
+        .filter((i) => i.due > 0)
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    }
+    if (direction === 'out' && selectedParty.kind === 'supplier') {
+      return transactions
+        .filter((tx) => tx.type === 'purchase' && tx.direction === 'out' && !tx.voided && (tx.supplierId === selectedParty.id || (!tx.supplierId && tx.partyName === selectedParty.name)))
+        .map((tx) => ({
+          id: tx.id,
+          refNo: tx.refNo,
+          due: Math.max(0, (tx.invoiceTotal ?? tx.amount ?? 0) - (tx.returnedValueTotal || 0) - (tx.amount || 0)),
+          createdAt: tx.createdAt,
+        }))
+        .filter((i) => i.due > 0)
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    }
+    return [];
+  }, [selectedParty, direction, sales, transactions]);
+
+  useEffect(() => {
+    if (targetInvoiceId && !openInvoices.some((i) => i.id === targetInvoiceId)) {
+      setTargetInvoiceId('');
+    }
+  }, [openInvoices, targetInvoiceId]);
+
+  const walletConflict = paymentWalletConflict(paymentMethod, walletName);
   const needsNote = !selectedParty && !note.trim();
   const needsCustomCat = isExpenseMode && expenseCategory === 'أخرى' && !customExpenseCategory.trim();
-  const canSubmit = amount > 0 && !saving && !insufficientWallet && !needsCustomCat && Boolean(walletName);
+  const canSubmit = amount > 0 && !saving && !insufficientWallet && !needsCustomCat && Boolean(walletName) && !walletConflict;
 
   const recentVouchers = useMemo(() => {
     return transactions
@@ -160,6 +201,7 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
     setNote('');
     setPartyId('');
     setPartyQuery('');
+    setTargetInvoiceId('');
     setErrorMsg('');
     window.setTimeout(() => amountInputRef.current?.focus(), 60);
   };
@@ -185,12 +227,16 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
       setErrorMsg('يرجى كتابة اسم بند المصروف.');
       return;
     }
+    if (walletConflict) {
+      setErrorMsg(`طريقة الدفع «${paymentMethod}» لا تطابق الخزنة «${walletName}» (${walletConflict}). غيّر أحدهما قبل الحفظ.`);
+      return;
+    }
 
     setSaving(true);
     try {
       const fullNote = `${note.trim() || (direction === 'in' ? 'سند قبض' : 'سند صرف')} (${paymentMethod})`;
       if (selectedParty) {
-        await collectCustomerPayment(selectedParty, amount, walletName, fullNote, direction);
+        await collectCustomerPayment(selectedParty, amount, walletName, fullNote, direction, operationId.current(), targetInvoiceId || undefined, paymentMethod);
       } else {
         await addTransaction({
           type: direction === 'out' ? 'expense' : 'debt_payment',
@@ -200,9 +246,11 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
           fee: 0,
           partyName: direction === 'out' ? effectiveExpenseCat || 'مصروف' : 'سند قبض عام',
           category: direction === 'out' ? effectiveExpenseCat || 'مصروف' : 'سند قبض بلا طرف',
+          paymentMethod,
           note: fullNote,
         });
       }
+      operationId.reset();
       resetForm();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ أثناء حفظ السند.');
@@ -362,6 +410,28 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
             {partyClearedHint && (
               <p className="text-[11px] text-amber-600 font-bold mt-1">الطرف اتشال لأن الاتجاه اتغير</p>
             )}
+            {selectedParty && openInvoices.length > 0 && (
+              <div className="mt-2">
+                <label className="block text-xs font-bold text-slate-500 mb-1.5">
+                  سداد فاتورة محددة (اختياري)
+                </label>
+                <select
+                  value={targetInvoiceId}
+                  onChange={(e) => setTargetInvoiceId(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-none focus:border-[#0f766e]"
+                >
+                  <option value="">الأقدم أولاً تلقائياً</option>
+                  {openInvoices.map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.refNo} — المستحق {formatEGP(inv.due)}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  الفاتورة المحددة تُسدد أولاً، وأي باقٍ يوزع على الأقدم فالأقدم ويظهر في السند.
+                </p>
+              </div>
+            )}
           </div>
 
           {/* 3. Expense Category (ONLY in out + no party) */}
@@ -417,7 +487,14 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
             <label className="block text-xs font-bold text-slate-500 mb-1.5">الخزينة</label>
             <select
               value={walletName}
-              onChange={(e) => setWalletName(e.target.value)}
+              onChange={(e) => {
+                setWalletName(e.target.value);
+                const implied = walletPaymentMethod(e.target.value);
+                const match = implied
+                  ? PAYMENT_METHODS.find((pm) => pm.replace(/[إأ]/g, 'ا') === implied.replace(/[إأ]/g, 'ا'))
+                  : undefined;
+                if (match) setPaymentMethod(match);
+              }}
               className="w-full h-11 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-none focus:border-[#0f766e]"
             >
               {activeWallets.map((w) => (
@@ -426,6 +503,11 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
                 </option>
               ))}
             </select>
+            {walletConflict && (
+              <p className="text-[11px] text-rose-600 font-bold mt-1">
+                تعارض: طريقة الدفع «{paymentMethod}» لا تطابق الخزنة «{walletName}» ({walletConflict}) — لن يُحفظ السند حتى يتطابقا.
+              </p>
+            )}
           </div>
 
           {/* 6. Statement (البيان) + 3 Quick Chips */}
@@ -480,6 +562,10 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
                     </div>
                     <div className="text-[10.5px] text-slate-400 truncate">
                       {t.refNo} · {formatDateTimeAr(t.createdAt)}
+                      {Array.isArray(t.allocations) && t.allocations.length > 0
+                        ? ` · فواتير: ${t.allocations.map((a) => `${a.refNo}:${formatEGP(a.amount)}`).join('، ')}`
+                        : ''}
+                      {t.unallocatedAmount ? ` · غير مخصص ${formatEGP(t.unallocatedAmount)}` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">

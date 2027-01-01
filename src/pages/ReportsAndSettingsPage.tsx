@@ -49,8 +49,11 @@ import {
   OSAMA_PROJECT_PRESET,
   toLocalDateKey,
 } from '../utils/format';
-import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
+import { hashQuickPin, isValidFourDigitPin, normalizePinDigits, verifyQuickPin } from '../utils/pinHash';
 import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
+import { DATA_RESET_CONFIRMATIONS, type DataResetScope } from '../utils/resetStocktakePolicy';
+import { expenseBreakdownByCategory } from '../utils/accounting';
+import { decryptBackupJson, encryptBackupJson, isEncryptedBackup } from '../utils/backupCrypto';
 import type {
   AppUser,
   CustomFieldsConfig,
@@ -141,15 +144,21 @@ export function ReportsAndSettingsPage({
     transactions,
     customers,
     staff,
+    staffMovements,
     appUsers,
     settings,
     ownerPinHash,
+    ownerPinSalt,
     saveOwnerPin,
     allActiveWallets,
     saveSettings,
     updateAppUser,
     deleteAppUser,
     restoreBackupJson,
+    resetBusinessData,
+    logAudit,
+    shifts,
+    stocktakes,
     pushToast,
   } = useStore();
 
@@ -166,7 +175,16 @@ export function ReportsAndSettingsPage({
   const [soundsEnabled, setSoundsEnabledState] = useState<boolean>(() => isSoundsEnabled());
   const [lastSaveError, setLastSaveError] = useState<string | null>(null);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
+  const [pendingEncryptedRestore, setPendingEncryptedRestore] = useState<{ fileName: string; envelope: unknown } | null>(null);
   const [restoringBackup, setRestoringBackup] = useState(false);
+  const [resetScope, setResetScope] = useState<DataResetScope>('goods');
+  const [resetReason, setResetReason] = useState('');
+  const [resetConfirmation, setResetConfirmation] = useState('');
+  const [resetBackupSaved, setResetBackupSaved] = useState(false);
+  const [resetBackup, setResetBackup] = useState<{ fileName: string; checksum: string; counts: Record<string, number> } | null>(null);
+  const [resettingData, setResettingData] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<{
     fileName: string;
     data: Record<string, unknown>;
@@ -211,6 +229,8 @@ export function ReportsAndSettingsPage({
 
   // Auto-Lock & Owner Quick PIN state
   const [ownerPinDraft, setOwnerPinDraft] = useState('');
+  const [ownerPinCurrent, setOwnerPinCurrent] = useState('');
+  const [ownerPinConfirm, setOwnerPinConfirm] = useState('');
   const [showOwnerPin, setShowOwnerPin] = useState(false);
   const [savingOwnerPin, setSavingOwnerPin] = useState(false);
   const [customTimeoutMode, setCustomTimeoutMode] = useState<boolean>(() => {
@@ -343,7 +363,11 @@ export function ReportsAndSettingsPage({
     const disbursementsDay = dayTx.filter((t) => t.direction === 'out' && t.type !== 'purchase');
     const disbursementsTotal = disbursementsDay.reduce((s, t) => s + t.amount + (t.fee || 0), 0);
 
-    const netCashDay = cashSales + purchaseReturnsTotal + receiptsTotal - purchaseCashOut - disbursementsTotal;
+    // Net cash = signed treasury movement only (void/reversal pairs cancel);
+    // document totals (credit returns, later collections) must not invent cash.
+    const netCashDay = Math.round(dayTxAll.reduce(
+      (sum, t) => sum + (t.direction === 'in' ? 1 : -1) * (Math.max(0, t.amount) + Math.max(0, t.fee || 0)), 0
+    ) * 100) / 100;
 
     // Sahl Treasury Reconciliation Table: Opening + Today In - Today Out = Closing per enabled wallet
     // Uses ALL transactions (including paired voided + reversal) so voided entries cancel cleanly.
@@ -425,6 +449,7 @@ export function ReportsAndSettingsPage({
     const expenses = activeTxList
       .filter((t) => (t.type === 'expense' || t.type === 'salary') && t.direction === 'out')
       .reduce((s, t) => s + t.amount, 0);
+    const expenseBreakdown = expenseBreakdownByCategory(activeTxList);
     const netProfit = Math.round((salesProfitTotal + (repairRev - repairParts) + walletFees - transferFeesOut - expenses) * 100) / 100;
 
     const allPurchases = activeTxList.filter((t) => t.type === 'purchase' && t.direction === 'out');
@@ -840,6 +865,11 @@ export function ReportsAndSettingsPage({
                 <div className="flex justify-between text-rose-500"><span>تكلفة قطع غيار الصيانة</span><span>- {formatEGP(repairParts)}</span></div>
                 <div className="flex justify-between text-cyan-500"><span>عمولات المحافظ الإلكترونية</span><span className="font-bold">+ {formatEGP(walletFees)}</span></div>
                 <div className="flex justify-between text-rose-500"><span>المصروفات والرواتب</span><span>- {formatEGP(expenses)}</span></div>
+                {expenseBreakdown.map((row) => (
+                  <div key={row.category} className="flex justify-between ps-4 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>↳ {row.category}</span><span>- {formatEGP(row.amount)}</span>
+                  </div>
+                ))}
                 <div className="flex justify-between items-center pt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
                   <span className="font-black">صافي الربح النهائي</span>
                   <span className={`text-lg font-black ${netProfit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{formatEGP(netProfit)}</span>
@@ -921,10 +951,31 @@ export function ReportsAndSettingsPage({
   }
 
   // ==================== 6-TAB COMPREHENSIVE SETTINGS (ELOS + SAHL) ====================
-  const handleDownloadBackup = () => {
+  const buildBackupPayload = () => {
+    const { ownerPinHash: _pinHash, ownerPinSalt: _pinSalt, ...safeSettings } = settings as typeof settings & {
+      ownerPinHash?: string;
+      ownerPinSalt?: string;
+    };
+    const sensitiveIncluded = isOwner || currentAppUser?.canViewCosts === true;
+    const counts = {
+      products: products.length,
+      sales: sales.length,
+      repairs: repairs.length,
+      installments: installments.length,
+      customers: customers.length,
+      transactions: transactions.length,
+      staff: staff.length,
+      staffMovements: staffMovements.length,
+      shifts: shifts.length,
+      stocktakes: stocktakes.length,
+    };
     const payload = {
+      schemaVersion: 2,
+      costsIncluded: sensitiveIncluded,
+      sensitiveIncluded,
       exportedAt: new Date().toISOString(),
       shopName: settings.shopName,
+      counts,
       products,
       sales,
       repairs,
@@ -932,23 +983,82 @@ export function ReportsAndSettingsPage({
       customers,
       transactions,
       staff,
-      settings,
+      staffMovements,
+      shifts,
+      stocktakes,
+      settings: safeSettings,
     };
+    return { payload, counts };
+  };
+
+  const downloadBackupFile = async (
+    encrypted: boolean
+  ): Promise<{ fileName: string; checksum: string; counts: Record<string, number> } | null> => {
+    const { payload, counts } = buildBackupPayload();
     setDownloadingBackup(true);
     try {
-      const jsonStr = JSON.stringify(payload, null, 2);
+      const plainJson = JSON.stringify(payload, null, 2);
+      const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(plainJson));
+      const checksum = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const filePayload = encrypted ? await encryptBackupJson(payload, backupPassword) : payload;
+      const jsonStr = JSON.stringify(filePayload, null, 2);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const sizeKb = Math.max(1, Math.round(blob.size / 1024));
-      const fileName = `osama-erp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const fileName = `osama-erp-backup${encrypted ? '-encrypted' : ''}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = fileName;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      void logAudit(
+        encrypted ? 'تصدير نسخة احتياطية مشفرة' : 'تصدير نسخة احتياطية',
+        'backup',
+        fileName,
+        '',
+        `بصمة المحتوى ${checksum.slice(0, 16)}… • ${sizeKb} KB`
+      );
       pushToast(`تم تحميل النسخة الاحتياطية (${fileName} • ${sizeKb} KB) بنجاح`, 'success');
+      return { fileName, checksum, counts };
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذّر تجهيز النسخة الاحتياطية وبصمتها — لم يبدأ أي تصفير.', 'error');
+      return null;
     } finally {
       setTimeout(() => setDownloadingBackup(false), 600);
+    }
+  };
+
+  const handleDownloadBackup = () => downloadBackupFile(false);
+
+  const handleResetBackup = async () => {
+    const backup = await handleDownloadBackup();
+    if (backup) {
+      setResetBackup(backup);
+      setResetBackupSaved(false);
+    }
+  };
+
+  const handleResetBusinessData = async () => {
+    if (!resetBackup) return;
+    setResettingData(true);
+    try {
+      const result = await resetBusinessData({
+        scope: resetScope,
+        confirmation: resetConfirmation,
+        reason: resetReason,
+        backupFileName: resetBackup.fileName,
+        backupChecksum: resetBackup.checksum,
+        backupSaved: resetBackupSaved,
+        backupCounts: resetBackup.counts,
+      });
+      if (result.ok) {
+        setResetReason('');
+        setResetConfirmation('');
+        setResetBackupSaved(false);
+        setResetBackup(null);
+      }
+    } finally {
+      setResettingData(false);
     }
   };
 
@@ -962,6 +1072,13 @@ export function ReportsAndSettingsPage({
         pushToast('ملف النسخة الاحتياطية غير صالح', 'error');
         return;
       }
+      if (isEncryptedBackup(parsed)) {
+        setPendingEncryptedRestore({ fileName: file.name, envelope: parsed });
+        setPendingRestore(null);
+        pushToast('النسخة مشفرة — أدخل كلمة مرورها لفكها ومعاينتها', 'warning');
+        return;
+      }
+      setPendingEncryptedRestore(null);
       setPendingRestore({
         fileName: file.name,
         data: parsed,
@@ -983,12 +1100,38 @@ export function ReportsAndSettingsPage({
     }
   };
 
+  const handleDecryptRestore = async () => {
+    if (!pendingEncryptedRestore) return;
+    try {
+      const parsed = await decryptBackupJson(pendingEncryptedRestore.envelope, restorePassword);
+      setPendingRestore({
+        fileName: pendingEncryptedRestore.fileName,
+        data: parsed,
+        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : undefined,
+        counts: {
+          products: Array.isArray(parsed.products) ? parsed.products.length : 0,
+          sales: Array.isArray(parsed.sales) ? parsed.sales.length : 0,
+          customers: Array.isArray(parsed.customers) ? parsed.customers.length : 0,
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions.length : 0,
+          repairs: Array.isArray(parsed.repairs) ? parsed.repairs.length : 0,
+          installments: Array.isArray(parsed.installments) ? parsed.installments.length : 0,
+          staff: Array.isArray(parsed.staff) ? parsed.staff.length : 0,
+        },
+      });
+      setPendingEncryptedRestore(null);
+      setRestorePassword('');
+      pushToast('تم فك تشفير النسخة — راجع المعاينة قبل تأكيد الاسترجاع', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذّر فك تشفير النسخة', 'error');
+    }
+  };
+
   const confirmRestoreBackup = async () => {
     if (!pendingRestore) return;
     setRestoringBackup(true);
     try {
       // Auto-download a safety backup of current data before restoring
-      handleDownloadBackup();
+      await handleDownloadBackup();
       await restoreBackupJson(pendingRestore.data);
       setPendingRestore(null);
     } finally {
@@ -2411,7 +2554,7 @@ export function ReportsAndSettingsPage({
                 />
               </div>
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
-                <span>منع البيع عندما يكون رصيد المخزون صفر</span>
+                <span>منع بيع المخزون الصفر/السالب للجميع (حتى المدير؛ بدونه المدير فقط مع تنبيه)</span>
                 <input
                   type="checkbox"
                   checked={Boolean(form.blockZeroStockSale)}
@@ -2429,7 +2572,12 @@ export function ReportsAndSettingsPage({
                 />
               </label>
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
-                <span>منع البيع الآجل عند تجاوز حد ائتمان العميل</span>
+                <span>
+                  منع البيع الآجل عند تجاوز حد ائتمان العميل
+                  <span className="block text-[11px] font-normal text-slate-500">
+                    مطفأ افتراضياً؛ عند تفعيله يُمنع الآجل المتجاوز لحد العميل، وحد ائتمان 0 يعني بلا سقف
+                  </span>
+                </span>
                 <input
                   type="checkbox"
                   checked={Boolean(form.enforceCreditLimit)}
@@ -2604,8 +2752,21 @@ export function ReportsAndSettingsPage({
                 </p>
 
                 {isOwner ? (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <div className="relative flex-1 min-w-[140px]">
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {ownerPinHash && (
+                        <input
+                          dir="ltr"
+                          inputMode="numeric"
+                          maxLength={4}
+                          type={showOwnerPin ? 'text' : 'password'}
+                          value={ownerPinCurrent}
+                          onChange={(e) => setOwnerPinCurrent(normalizePinDigits(e.target.value))}
+                          placeholder="PIN الحالي"
+                          aria-label="رمز PIN الحالي"
+                          className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                        />
+                      )}
                       <input
                         dir="ltr"
                         inputMode="numeric"
@@ -2613,59 +2774,96 @@ export function ReportsAndSettingsPage({
                         type={showOwnerPin ? 'text' : 'password'}
                         value={ownerPinDraft}
                         onChange={(e) => setOwnerPinDraft(normalizePinDigits(e.target.value))}
-                        placeholder={ownerPinHash ? 'تغيير PIN (4 أرقام)' : 'أدخل 4 أرقام مثال 1234'}
-                        className="w-full px-3 py-2 pl-9 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                        placeholder={ownerPinHash ? 'PIN الجديد' : 'أدخل 4 أرقام'}
+                        aria-label="رمز PIN الجديد"
+                        className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
+                      />
+                      <input
+                        dir="ltr"
+                        inputMode="numeric"
+                        maxLength={4}
+                        type={showOwnerPin ? 'text' : 'password'}
+                        value={ownerPinConfirm}
+                        onChange={(e) => setOwnerPinConfirm(normalizePinDigits(e.target.value))}
+                        placeholder="تأكيد الجديد"
+                        aria-label="تأكيد رمز PIN الجديد"
+                        className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 font-mono font-black tracking-[0.35em] text-center outline-none focus:border-amber-500"
                       />
                       <button
                         type="button"
                         onClick={() => setShowOwnerPin((v) => !v)}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-slate-400 hover:text-slate-600"
                         title={showOwnerPin ? 'إخفاء الرمز' : 'إظهار الرمز'}
                       >
                         {showOwnerPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinDraft)}
-                      onClick={async () => {
-                        if (!isValidFourDigitPin(ownerPinDraft)) {
-                          pushToast('أدخل 4 أرقام بالضبط لرمز الـ PIN', 'warning');
-                          return;
-                        }
-                        setSavingOwnerPin(true);
-                        try {
-                          const { pinHash, pinSalt } = await hashQuickPin(ownerPinDraft);
-                          await saveOwnerPin(pinHash, pinSalt);
-                          setOwnerPinDraft('');
-                          setShowOwnerPin(false);
-                        } finally {
-                          setSavingOwnerPin(false);
-                        }
-                      }}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-black text-xs transition"
-                    >
-                      {savingOwnerPin ? 'جاري التشفير...' : ownerPinHash ? 'تحديث PIN' : 'حفظ PIN'}
-                    </button>
-                    {ownerPinHash && (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={savingOwnerPin}
+                        disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinDraft) || ownerPinDraft !== ownerPinConfirm || (Boolean(ownerPinHash) && !isValidFourDigitPin(ownerPinCurrent))}
                         onClick={async () => {
+                          if (!isValidFourDigitPin(ownerPinDraft) || ownerPinDraft !== ownerPinConfirm) {
+                            pushToast('أدخل PIN جديداً من 4 أرقام وأكّده بنفس الرقم', 'warning');
+                            return;
+                          }
+                          if (ownerPinHash && ownerPinDraft === ownerPinCurrent) {
+                            pushToast('PIN الجديد يجب أن يختلف عن الحالي', 'warning');
+                            return;
+                          }
                           setSavingOwnerPin(true);
                           try {
-                            await saveOwnerPin('', '');
-                            setOwnerPinDraft('');
+                            if (ownerPinHash && !(await verifyQuickPin(ownerPinCurrent, ownerPinHash, ownerPinSalt))) {
+                              pushToast('PIN الحالي غير صحيح — لم يتم التدوير', 'error');
+                              return;
+                            }
+                            const { pinHash, pinSalt } = await hashQuickPin(ownerPinDraft);
+                            const ok = await saveOwnerPin(pinHash, pinSalt);
+                            if (ok) {
+                              setOwnerPinDraft('');
+                              setOwnerPinCurrent('');
+                              setOwnerPinConfirm('');
+                              setShowOwnerPin(false);
+                            }
                           } finally {
                             setSavingOwnerPin(false);
                           }
                         }}
-                        className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/25 transition"
-                        title="مسح رمز PIN"
+                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-black text-xs transition"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {savingOwnerPin ? 'جاري التدوير...' : ownerPinHash ? 'تدوير PIN وإبطال القديم' : 'حفظ PIN'}
                       </button>
-                    )}
+                      {ownerPinHash && (
+                        <button
+                          type="button"
+                          disabled={savingOwnerPin || !isValidFourDigitPin(ownerPinCurrent)}
+                          onClick={async () => {
+                            setSavingOwnerPin(true);
+                            try {
+                              if (!(await verifyQuickPin(ownerPinCurrent, ownerPinHash, ownerPinSalt))) {
+                                pushToast('PIN الحالي غير صحيح — لم يتم الإلغاء', 'error');
+                                return;
+                              }
+                              const ok = await saveOwnerPin('', '');
+                              if (ok) {
+                                setOwnerPinDraft('');
+                                setOwnerPinCurrent('');
+                                setOwnerPinConfirm('');
+                              }
+                            } finally {
+                              setSavingOwnerPin(false);
+                            }
+                          }}
+                          className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-600 border border-rose-500/25 transition"
+                          title="إلغاء رمز PIN بعد إدخال الحالي"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      أدخل الرقم بنفسك هنا فقط؛ لا ترسله في أي محادثة. بعد التدوير يبطل الرقم القديم فوراً.
+                    </p>
                   </div>
                 ) : (
                   <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
@@ -2981,7 +3179,7 @@ export function ReportsAndSettingsPage({
             <button
               type="button"
               disabled={downloadingBackup || (!isOwner && !currentAppUser?.canBackup)}
-              onClick={handleDownloadBackup}
+              onClick={() => void handleDownloadBackup()}
               className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
             >
               <Download className="w-4 h-4" />{' '}
@@ -2991,6 +3189,28 @@ export function ReportsAndSettingsPage({
                 ? 'غير مسموح بصلاحية عمل نسخة احتياطية'
                 : 'تحميل النسخة الاحتياطية الآن'}
             </button>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <p className="text-slate-500 leading-relaxed">
+                نسخة مشفرة بكلمة مرور تحددها وقت التصدير (للمالك فقط). فقدان كلمة المرور يعني عدم إمكان استعادة الملف، وكل تصدير يُسجَّل في سجل التدقيق.
+              </p>
+              <input
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder="كلمة مرور النسخة المشفرة (8 أحرف على الأقل)"
+                autoComplete="new-password"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+              />
+              <button
+                type="button"
+                disabled={downloadingBackup || !isOwner || backupPassword.length < 8}
+                onClick={() => void downloadBackupFile(true)}
+                className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white font-bold flex items-center justify-center gap-2"
+              >
+                <Lock className="w-4 h-4" />{' '}
+                {!isOwner ? 'النسخة المشفرة مقتصرة على المالك فقط' : 'تحميل نسخة احتياطية مشفرة'}
+              </button>
+            </div>
           </div>
 
           <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
@@ -3018,6 +3238,39 @@ export function ReportsAndSettingsPage({
                 ? 'استرجاع النسخة الاحتياطية مقتصر على المالك فقط'
                 : 'اختيار ملف النسخة للمعاينة'}
             </button>
+
+            {pendingEncryptedRestore && (
+              <div className="p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/30 border border-violet-300 dark:border-violet-700 space-y-2.5">
+                <div className="font-black text-violet-800 dark:text-violet-200">
+                  نسخة مشفرة: {pendingEncryptedRestore.fileName}
+                </div>
+                <input
+                  type="password"
+                  value={restorePassword}
+                  onChange={(e) => setRestorePassword(e.target.value)}
+                  placeholder="كلمة مرور النسخة المشفرة"
+                  autoComplete="current-password"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-violet-300 dark:border-violet-700 font-bold"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!restorePassword}
+                    onClick={() => void handleDecryptRestore()}
+                    className="flex-1 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-black"
+                  >
+                    فك التشفير ومعاينة النسخة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPendingEncryptedRestore(null); setRestorePassword(''); }}
+                    className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            )}
 
             {pendingRestore && (
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2.5">
@@ -3057,6 +3310,79 @@ export function ReportsAndSettingsPage({
                   </button>
                 </div>
               </div>
+            )}
+          </div>
+          <div className="md:col-span-2 p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/20 border border-rose-300 dark:border-rose-800 space-y-3">
+            <h3 className="font-extrabold text-sm flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="w-4 h-4" /> تصفير بيانات الشغل — للمالك فقط
+            </h3>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              سياسة التصفير: نسخة احتياطية إجبارية وبصمتها تُحفظ في أرشيف غير قابل للحذف، سبب واضح، عبارة تأكيد مكتوبة، وسجل تدقيق قبل وبعد.
+              «البضاعة فقط» يصفّر الكميات ويخفي الأصناف من المتجر مع بقاء بطاقات الأصناف والتكاليف والتاريخ.
+              «كل بيانات الشغل» يحذف الأصناف والعملاء والفواتير والصيانة والأقساط والخزينة والموظفين والورديات ومستندات الجرد،
+              ويُبقي الإعدادات وحسابات الدخول وPIN المالك وسجل التدقيق والأرشيف.
+            </p>
+            {!isOwner ? (
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 font-bold text-rose-600">
+                تصفير البيانات مقتصر على المالك فقط، حتى لو كان الحساب مديراً أو له صلاحية نسخ احتياطي.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <label className={`p-3 rounded-xl border cursor-pointer font-bold ${resetScope === 'goods' ? 'border-rose-500 bg-white dark:bg-slate-900' : 'border-slate-300 dark:border-slate-700'}`}>
+                    <input type="radio" name="resetScope" checked={resetScope === 'goods'} onChange={() => { setResetScope('goods'); setResetConfirmation(''); }} className="ml-2" />
+                    تصفير كميات البضاعة فقط
+                  </label>
+                  <label className={`p-3 rounded-xl border cursor-pointer font-bold ${resetScope === 'all' ? 'border-rose-500 bg-white dark:bg-slate-900' : 'border-slate-300 dark:border-slate-700'}`}>
+                    <input type="radio" name="resetScope" checked={resetScope === 'all'} onChange={() => { setResetScope('all'); setResetConfirmation(''); }} className="ml-2" />
+                    تصفير كل بيانات الشغل
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  disabled={downloadingBackup || resettingData}
+                  onClick={() => void handleResetBackup()}
+                  className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-black"
+                >
+                  1) تحميل النسخة الاحتياطية الإجبارية الآن
+                </button>
+                {resetBackup && (
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 text-[11px] font-bold space-y-1">
+                    <div>النسخة: {resetBackup.fileName}</div>
+                    <div className="font-mono break-all">SHA-256: {resetBackup.checksum}</div>
+                    <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                      <input type="checkbox" checked={resetBackupSaved} onChange={(e) => setResetBackupSaved(e.target.checked)} />
+                      حفظت ملف النسخة الاحتياطية في مكان آمن خارج النظام
+                    </label>
+                  </div>
+                )}
+                <input
+                  value={resetReason}
+                  onChange={(e) => setResetReason(e.target.value)}
+                  placeholder="2) سبب التصفير إلزامي — مثال: بدء تشغيل فعلي بعد فترة تجربة"
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 font-bold"
+                />
+                <input
+                  value={resetConfirmation}
+                  onChange={(e) => setResetConfirmation(e.target.value)}
+                  placeholder={`3) اكتب حرفياً: ${DATA_RESET_CONFIRMATIONS[resetScope]}`}
+                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 font-black"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    resettingData ||
+                    !resetBackup ||
+                    !resetBackupSaved ||
+                    resetReason.trim().length < 5 ||
+                    resetConfirmation.trim() !== DATA_RESET_CONFIRMATIONS[resetScope]
+                  }
+                  onClick={() => void handleResetBusinessData()}
+                  className="w-full py-3 rounded-xl bg-rose-700 hover:bg-rose-600 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black"
+                >
+                  {resettingData ? 'جاري التصفير والأرشفة...' : 'تنفيذ التصفير الآن'}
+                </button>
+              </>
             )}
           </div>
         </div>

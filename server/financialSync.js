@@ -92,8 +92,11 @@ function parseTimeMs(value) {
  * timestamps are additionally checked for repairs.
  */
 function entityTimestampMs(kind, entity) {
-  if (kind === 'repair' || kind === 'trade_in_product' || kind === 'transfer_product') {
-    return parseTimeMs(entity?.updatedAt) ?? parseTimeMs(entity?.createdAt);
+  if (kind === 'sale' || kind === 'repair' || kind === 'trade_in_product' || kind === 'transfer_product') {
+    const updated = parseTimeMs(entity?.updatedAt);
+    const created = parseTimeMs(entity?.createdAt);
+    if (updated !== null && created !== null) return Math.max(updated, created);
+    return updated ?? created;
   }
   return parseTimeMs(entity?.createdAt);
 }
@@ -241,7 +244,7 @@ export async function syncFinancialRecord(
 
   // --- Normal-member gate: first write only, recent entity, own entity ---
   if (!actor.privileged) {
-    if (existingFin) {
+    if (existingFin && cleanKind !== 'sale' && cleanKind !== 'repair') {
       return reject(
         403,
         'FINANCIAL_SYNC_OVERWRITE_FORBIDDEN',
@@ -310,10 +313,28 @@ export async function syncFinancialRecord(
     const financialDoc = { ownerId: cleanOwner, ...data, updatedAt: nowIso };
     if (actor.privileged) {
       await adapter.setDoc(config.financialCol, cleanId, financialDoc);
+    } else if (existingFin) {
+      if (typeof adapter.replaceDocIfUpdatedAt !== 'function') {
+        return reject(
+          503,
+          'FINANCIAL_SYNC_ATOMIC_UPDATE_UNAVAILABLE',
+          'تعذر تأمين تحديث السجل المالي ضد الطلبات المتزامنة — لم تتم الكتابة.'
+        );
+      }
+      const replaced = await adapter.replaceDocIfUpdatedAt(
+        config.financialCol,
+        cleanId,
+        financialDoc,
+        existingFin.updatedAt
+      );
+      if (!replaced) {
+        return reject(
+          409,
+          'FINANCIAL_SYNC_CONCURRENT_UPDATE',
+          'تم تحديث السجل المالي بالتزامن — أعد المحاولة لقراءة أحدث نسخة.'
+        );
+      }
     } else {
-      // The earlier read is not enough: two first-write requests can race.
-      // Require an atomic create-if-absent at the storage layer so a normal
-      // member can never overwrite a record created after the initial read.
       if (typeof adapter.createDocIfAbsent !== 'function') {
         return reject(
           503,
@@ -365,43 +386,43 @@ export async function syncFinancialRecord(
     const recordedIds = existingFin && Array.isArray(existingFin.lineProductIds)
       ? existingFin.lineProductIds.map((v) => cleanStr(v))
       : null;
-    const canReuseRecorded =
-      recordedLineCosts !== null &&
-      recordedIds !== null &&
-      recordedLineCosts.length === items.length &&
-      recordedIds.length === items.length &&
-      recordedLineCosts.every((v) => hasFiniteNumber(v)) &&
-      recordedIds.every((pid, idx) => pid === cleanStr(items[idx]?.productId));
-
-    if (existingFin && canReuseRecorded) {
-      // Privileged overwrite: preserve the historically recorded unit costs.
-      historicalCostPreserved = true;
-      items.forEach((li, idx) => {
-        const qty = Math.max(0, Number(li?.qty) || 0);
-        const unitCost = li?.isService ? 0 : Math.max(0, Number(recordedLineCosts[idx]) || 0);
+    const usedRecordedIndexes = new Set();
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const li = items[idx];
+      const qty = Math.max(0, Number(li?.qty) || 0);
+      if (li?.isService) {
+        lineCosts.push(0);
+        continue;
+      }
+      const pid = cleanStr(li?.productId);
+      let recordedIndex = -1;
+      if (recordedLineCosts && recordedIds && recordedIds[idx] === pid && hasFiniteNumber(recordedLineCosts[idx])) {
+        recordedIndex = idx;
+      } else if (recordedLineCosts && recordedIds) {
+        recordedIndex = recordedIds.findIndex(
+          (recordedPid, recordedIdx) =>
+            recordedPid === pid && !usedRecordedIndexes.has(recordedIdx) && hasFiniteNumber(recordedLineCosts[recordedIdx])
+        );
+      }
+      if (recordedIndex >= 0) {
+        usedRecordedIndexes.add(recordedIndex);
+        historicalCostPreserved = true;
+        const unitCost = Math.max(0, Number(recordedLineCosts[recordedIndex]) || 0);
         lineCosts.push(r2(unitCost));
         costTotal += unitCost * qty;
-      });
-    } else if (entityHistorical) {
-      // Old sale without reusable recorded line costs: today's product cost must
-      // not be used to create/rewrite its historical profit — even for the owner.
-      return historicalCostRejection(
-        'فاتورة قديمة بلا تكاليف بنود تاريخية مسجلة قابلة لإعادة الاستخدام — رُفض حساب ربحها بتكلفة اليوم.'
-      );
-    } else {
-      for (const li of items) {
-        const qty = Math.max(0, Number(li?.qty) || 0);
-        if (li?.isService) {
-          lineCosts.push(0);
-          continue;
-        }
-        const { cost: unitCost } = await readCurrentCostForProduct(li?.productId);
-        lineCosts.push(r2(unitCost));
-        costTotal += unitCost * qty;
+        continue;
       }
-      if (missingProductIds.length > 0) {
-        return missingCostRejection('تعذر إيجاد تكلفة بعض الأصناف — لم يُكتب أي ربح نهائي.');
+      if (entityHistorical) {
+        return historicalCostRejection(
+          'فاتورة قديمة بلا تكلفة تاريخية مسجلة لبعض بنودها — رُفض حساب ربحها بتكلفة اليوم.'
+        );
       }
+      const { cost: unitCost } = await readCurrentCostForProduct(pid);
+      lineCosts.push(r2(unitCost));
+      costTotal += unitCost * qty;
+    }
+    if (missingProductIds.length > 0) {
+      return missingCostRejection('تعذر إيجاد تكلفة بعض الأصناف — لم يُكتب أي ربح نهائي.');
     }
 
     costTotal = r2(costTotal);
@@ -437,7 +458,7 @@ export async function syncFinancialRecord(
         idx < recordedLineCosts.length &&
         hasFiniteNumber(recordedLineCosts[idx]) &&
         recordedIds !== null &&
-        recordedIds.length === partsLog.length &&
+        idx < recordedIds.length &&
         recordedIds[idx] === pid;
       if (recordedUsable) {
         historicalCostPreserved = true;
@@ -588,8 +609,27 @@ export async function syncFinancialRecord(
     }
     returnedCost = r2(returnedCost);
     const refundTotal = Math.max(0, Number(entity.invoiceTotal ?? entity.amount) || 0);
-    const returnedProfit = r2(refundTotal - returnedCost);
-    return finishWrite({ costTotal: -returnedCost, profit: -returnedProfit });
+    let afterDiscount = refundTotal;
+    if (origSaleId) {
+      const origSale = await adapter.getDoc('sales', origSaleId);
+      if (origSale && origSale.ownerId === cleanOwner) {
+        const rawItemsValue = items.reduce(
+          (sum, li) => sum + Math.max(0, Number(li?.qty) || 0) * Math.max(0, Number(li?.unitPrice) || 0),
+          0
+        );
+        const subtotal = Math.max(0, Number(origSale.subtotal) || 0);
+        const discountRatio = subtotal > 0 ? Math.min(1, Math.max(0, (Number(origSale.discount) || 0) / subtotal)) : 0;
+        afterDiscount = r2(rawItemsValue * (1 - discountRatio));
+      }
+    } else if (hasFiniteNumber(entity.discountAmount)) {
+      afterDiscount = r2(Math.max(0, refundTotal - Math.max(0, Number(entity.discountAmount) || 0)));
+    }
+    const returnedProfit = r2(afterDiscount - returnedCost);
+    return finishWrite({
+      costTotal: -returnedCost,
+      profit: -returnedProfit,
+      lineProductIds: items.map((li) => cleanStr(li?.productId)),
+    });
   }
 
   return { ok: false, status: 400, code: 'INVALID_KIND', error: `نوع غير مدعوم للمزامنة المالية (${cleanKind}).` };
@@ -667,6 +707,40 @@ export function createFirestoreFinancialSyncAdapter({
         return false;
       }
       throw new Error(`financialSync createDocIfAbsent(${col}/${id}) HTTP ${resp.status}`);
+    },
+    async replaceDocIfUpdatedAt(col, id, data, expectedUpdatedAt) {
+      const token = await getAccessToken();
+      const currentResp = await fetchImpl(`${base}/${encodeURIComponent(col)}/${encodeURIComponent(String(id))}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (currentResp.status === 404) return false;
+      if (!currentResp.ok) throw new Error(`financialSync replaceDocIfUpdatedAt get(${col}/${id}) HTTP ${currentResp.status}`);
+      const current = await currentResp.json();
+      const decoded = decodeFirestoreDoc(current);
+      if (String(decoded?.updatedAt || '') !== String(expectedUpdatedAt || '')) return false;
+      const updateTime = String(current?.updateTime || '');
+      if (!updateTime) return false;
+      const fields = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, encodeFirestoreValue(v)]));
+      const resp = await fetchImpl(
+        `${base}/${encodeURIComponent(col)}/${encodeURIComponent(String(id))}?currentDocument.updateTime=${encodeURIComponent(updateTime)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ fields }),
+        }
+      );
+      if (resp.ok) return true;
+      let errorStatus = '';
+      try {
+        const body = await resp.json();
+        errorStatus = String(body?.error?.status || '');
+      } catch {}
+      if (resp.status === 409 || errorStatus === 'FAILED_PRECONDITION' || errorStatus === 'ALREADY_EXISTS') return false;
+      throw new Error(`financialSync replaceDocIfUpdatedAt(${col}/${id}) HTTP ${resp.status}`);
     },
   };
 }

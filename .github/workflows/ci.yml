@@ -41,6 +41,9 @@ jobs:
       - name: Core accounting tests
         run: npm test
 
+      - name: Accounting blocker tests
+        run: npm run test:accounting
+
       - name: Firestore emulator rules tests
         run: npm run test:rules
 

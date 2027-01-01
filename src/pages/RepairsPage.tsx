@@ -75,7 +75,7 @@ export function RepairsPage() {
 
   const openCount = repairs.filter((r) => r.status !== 'delivered').length;
   const readyCount = repairs.filter((r) => r.status === 'ready').length;
-  const totalRevenue = repairs.reduce((s, r) => s + (r.finalCost || r.estimatedCost), 0);
+  const totalRevenue = repairs.filter((r) => r.status === 'delivered').reduce((s, r) => s + (r.finalCost || r.estimatedCost), 0);
   const totalParts = repairs.reduce((s, r) => s + r.partsCost, 0);
   const netProfit = totalRevenue - totalParts;
 
@@ -92,7 +92,7 @@ export function RepairsPage() {
       .replaceAll('{ticket_no}', r.ticketNo)
       .replaceAll('{status}', stageLabel)
       .replaceAll('{total_cost}', String(total))
-      .replaceAll('{paid}', String(r.deposit))
+      .replaceAll('{paid}', String(Number(r.paidAmount ?? r.deposit ?? 0)))
       .replaceAll('{remaining}', String(remaining))
       .replaceAll('{warranty}', String(r.warrantyDays))
       .replaceAll('{tech_name}', r.technician || 'فريق الصيانة');

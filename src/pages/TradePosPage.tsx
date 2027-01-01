@@ -20,6 +20,8 @@ import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { PurchaseInvoiceImportModal } from '../components/PurchaseInvoiceImportModal';
 import type { Product, PurchaseCartItem, Transaction } from '../types';
 import { formatEGP } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
+import { defaultExchangeSettlementMode, manualPurchaseUnitCost } from '../utils/accounting';
 
 export type TradePosMode = 'sale_return' | 'purchase' | 'purchase_return';
 
@@ -30,6 +32,7 @@ interface TradeCartRow {
   qty: number;
   unitPrice: number;
   maxQty?: number;
+  lineIndex?: number;
 }
 
 const MODE_META: Record<
@@ -81,11 +84,14 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
   const {
     products,
     customers,
+    sales,
     transactions,
     activeWallets,
     completePurchaseInvoice,
     recordSalesReturn,
+    returnSaleItems,
     recordPurchaseReturn,
+    returnPurchaseItems,
     isOwner,
     currentAppUser,
     pushToast,
@@ -111,6 +117,13 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
     currentAppUser?.role === 'manager' ||
     Boolean(currentAppUser?.canEditDateTime);
   const [customDateTime, setCustomDateTime] = useState('');
+  const [linkedPurchaseId, setLinkedPurchaseId] = useState('');
+  const [linkedSaleId, setLinkedSaleId] = useState('');
+  const [exchangeProductId, setExchangeProductId] = useState('');
+  const [exchangeQty, setExchangeQty] = useState(1);
+  const [exchangePrice, setExchangePrice] = useState(0);
+  const [exchangeSettlement, setExchangeSettlement] = useState<'auto' | 'cash' | 'credit'>('auto');
+  const operationId = useOperationId();
 
   // Reset cart when switching between modes
   useEffect(() => {
@@ -121,6 +134,11 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
     setDiscount(0);
     setNote('');
     setCustomDateTime('');
+    setLinkedPurchaseId('');
+    setLinkedSaleId('');
+    setExchangeProductId('');
+    setExchangeSettlement('auto');
+    operationId.reset();
   }, [mode]);
 
   useEffect(() => {
@@ -151,12 +169,66 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
       .slice(0, 60);
   }, [products, catFilter, search]);
 
+  const purchaseInvoices = useMemo(
+    () => transactions
+      .filter((tx) => tx.type === 'purchase' && tx.direction === 'out' && !tx.voided && tx.returnStatus !== 'returned' && Array.isArray(tx.items) && tx.items.length > 0)
+      .slice()
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .slice(0, 100),
+    [transactions]
+  );
+  const saleInvoices = useMemo(
+    () => sales
+      .filter((sale) => (sale.status === 'completed' || sale.status === 'partial_returned') && Array.isArray(sale.items) && sale.items.length > 0)
+      .slice()
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .slice(0, 100),
+    [sales]
+  );
+  const loadLinkedSale = (id: string) => {
+    setLinkedSaleId(id);
+    operationId.reset();
+    const sale = saleInvoices.find((item) => item.id === id);
+    if (!sale) { setCart([]); return; }
+    if (sale.customerId) setPartyId(sale.customerId);
+    setPayMode(defaultExchangeSettlementMode({ invoiceTotal: sale.total, netPaidAmount: sale.paidAmount }));
+    setCart((sale.items || []).map((li, lineIndex) => {
+      const already = Math.max(Number(li.returnedQty || 0), Number(sale.returnedItems?.[`${li.productId}_${lineIndex}`] || 0));
+      const remaining = Math.max(0, li.qty - already);
+      return {
+        productId: li.productId || '',
+        sku: li.sku || '',
+        name: li.name,
+        qty: remaining,
+        unitPrice: li.unitPrice,
+        maxQty: remaining,
+        lineIndex,
+      };
+    }).filter((row) => row.qty > 0));
+  };
+  const loadLinkedPurchase = (id: string) => {
+    setLinkedPurchaseId(id);
+    operationId.reset();
+    const tx = purchaseInvoices.find((item) => item.id === id);
+    if (!tx) { setCart([]); return; }
+    if (tx.supplierId) setPartyId(tx.supplierId);
+    setCart((tx.items || []).map((li, lineIndex) => ({
+      productId: li.productId || '',
+      sku: li.sku || '',
+      name: li.name,
+      qty: Math.max(0, (li.qty || 0) - (li.returnedQty || 0)),
+      unitPrice: 0,
+      maxQty: Math.max(0, (li.qty || 0) - (li.returnedQty || 0)),
+      lineIndex,
+    })).filter((row) => row.qty > 0));
+  };
+
   const addToCart = (p: Product) => {
     if (mode === 'purchase_return' && p.qty <= 0) {
       pushToast(`الصنف "${p.name}" رصيده 0 في المخزن ولا يمكن إرجاعه للمورد`, 'warning');
       return;
     }
-    const defaultPrice = mode === 'sale_return' ? p.retailPrice : p.costPrice;
+    const defaultPrice = mode === 'sale_return' ? p.retailPrice : manualPurchaseUnitCost(p);
     setCart((prev) => {
       const idx = prev.findIndex((r) => r.productId === p.id);
       if (idx >= 0) {
@@ -251,10 +323,40 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
           paidAmount: payMode === 'cash' ? netTotal : payMode === 'credit' ? 0 : paidAmount,
           walletName,
           note: note.trim(),
+          operationId: operationId.current(),
           ...(canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
         });
         if (!tx) return;
+        operationId.reset();
         setPrintTx(tx);
+      } else if (mode === 'sale_return' && linkedSaleId) {
+        const sale = saleInvoices.find((item) => item.id === linkedSaleId);
+        if (!sale) {
+          pushToast('اختر فاتورة البيع الأصلية أولاً.', 'warning');
+          return;
+        }
+        const exchangeProduct = products.find((item) => item.id === exchangeProductId);
+        const tx = await returnSaleItems({
+          sale,
+          items: cart.map((r) => ({ lineIndex: r.lineIndex, productId: r.productId, name: r.name, qty: r.qty, unitPrice: r.unitPrice })),
+          refundMode: payMode === 'credit' ? 'credit' : 'cash',
+          walletName,
+          note: note.trim(),
+          operationId: operationId.current(),
+          ...(exchangeProduct && exchangeQty > 0 && exchangePrice > 0
+            ? {
+                exchange: {
+                  items: [{ productId: exchangeProduct.id, name: exchangeProduct.name, qty: exchangeQty, unitPrice: exchangePrice, isService: exchangeProduct.isService }],
+                  ...(exchangeSettlement !== 'auto' ? { settlementMode: exchangeSettlement } : {}),
+                },
+              }
+            : {}),
+        });
+        if (!tx) return;
+        operationId.reset();
+        setPrintTx(tx);
+        setLinkedSaleId('');
+        setExchangeProductId('');
       } else if (mode === 'sale_return') {
         const refundMode: 'cash' | 'credit' = payMode === 'credit' ? 'credit' : 'cash';
         let lastTx: Transaction | null = null;
@@ -280,6 +382,25 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
           pushToast(`تم حفظ ${cart.length - failedRows.length} صنف، وتعذّر حفظ ${failedRows.length} صنف — بقيت في السلة للمراجعة.`, 'warning');
           return;
         }
+      } else if (linkedPurchaseId) {
+        const purchaseTx = purchaseInvoices.find((tx) => tx.id === linkedPurchaseId);
+        if (!purchaseTx) {
+          pushToast('اختر فاتورة الشراء الأصلية أولاً.', 'warning');
+          return;
+        }
+        const tx = await returnPurchaseItems({
+          purchaseTx,
+          items: cart.map((r) => ({ productId: r.productId, name: r.name, qty: r.qty, unitPrice: 0, lineIndex: r.lineIndex })),
+          refundMode: payMode === 'credit' ? 'credit' : 'cash',
+          supplierId: partyId || purchaseTx.supplierId,
+          walletName,
+          note: note.trim(),
+          operationId: operationId.current(),
+        });
+        if (!tx) return;
+        operationId.reset();
+        setPrintTx(tx);
+        setLinkedPurchaseId('');
       } else {
         const refundMode: 'cash' | 'credit' = payMode === 'credit' ? 'credit' : 'cash';
         let lastTx: Transaction | null = null;
@@ -437,6 +558,95 @@ export function TradePosPage({ mode }: { mode: TradePosMode }) {
 
         {/* Left (5 cols): Cart & Settlement */}
         <div className="lg:col-span-5 space-y-3 bg-white dark:bg-[#0f172a] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
+          {mode === 'purchase_return' && (
+            <div>
+              <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
+                فاتورة الشراء الأصلية (المرتجع المرتبط هو المسار الأساسي)
+              </label>
+              <select
+                value={linkedPurchaseId}
+                onChange={(e) => loadLinkedPurchase(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                <option value="">مرتجع حر يدوي — للمالك/المدير فقط وعند الضرورة</option>
+                {purchaseInvoices.map((tx) => (
+                  <option key={tx.id} value={tx.id}>
+                    {tx.refNo} — {tx.partyName} — {formatEGP(tx.invoiceTotal ?? tx.amount)}
+                  </option>
+                ))}
+              </select>
+              {linkedPurchaseId && (
+                <p className="mt-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  ستُحسب قيمة المرتجع من تكلفة الشراء التاريخية، ويُرد نقداً بحد المدفوع فعلياً ويُخصم الباقي من مديونية المورد.
+                </p>
+              )}
+            </div>
+          )}
+          {mode === 'sale_return' && (
+            <div className="space-y-2.5">
+              <div>
+                <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">
+                  فاتورة البيع الأصلية (للمرتجع المرتبط والاستبدال)
+                </label>
+                <select
+                  value={linkedSaleId}
+                  onChange={(e) => loadLinkedSale(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                >
+                  <option value="">مرتجع حر يدوي</option>
+                  {saleInvoices.map((sale) => (
+                    <option key={sale.id} value={sale.id}>
+                      {sale.invoiceNo} — {sale.customerName} — {formatEGP(sale.total)}
+                    </option>
+                  ))}
+                </select>
+                {linkedSaleId && (
+                  <p className="mt-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    رسوم التوصيل والإضافات لا تُرد في المرتجع الجزئي. فرق الاستبدال افتراضياً حسب طريقة الفاتورة الأصلية.
+                  </p>
+                )}
+              </div>
+              {linkedSaleId && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-bold text-slate-500 mb-1">صنف الاستبدال (اختياري)</label>
+                    <select
+                      value={exchangeProductId}
+                      onChange={(e) => {
+                        const prod = products.find((item) => item.id === e.target.value);
+                        setExchangeProductId(e.target.value);
+                        setExchangePrice(prod?.retailPrice || 0);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                    >
+                      <option value="">بدون استبدال</option>
+                      {products.filter((item) => !item.inactive).slice(0, 300).map((item) => (
+                        <option key={item.id} value={item.id}>{item.name} — مخزون {item.qty}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-slate-500 mb-1">كمية البديل</label>
+                      <input type="number" min={1} value={exchangeQty} onChange={(e) => setExchangeQty(Math.max(1, Number(e.target.value) || 1))} className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold" />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-500 mb-1">سعر البديل</label>
+                      <input type="number" min={0} step="any" value={exchangePrice} onChange={(e) => setExchangePrice(Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-500 mb-1">تسوية فرق الاستبدال</label>
+                    <select value={exchangeSettlement} onChange={(e) => setExchangeSettlement(e.target.value as 'auto' | 'cash' | 'credit')} className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold">
+                      <option value="auto">حسب الفاتورة الأصلية</option>
+                      <option value="cash">نقدي — يسمع في الخزينة</option>
+                      <option value="credit">آجل — يسمع في حساب العميل</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {/* Party Picker */}
           <div>
             <label className="block font-extrabold text-slate-600 dark:text-slate-300 mb-1">

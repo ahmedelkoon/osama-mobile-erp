@@ -1906,16 +1906,16 @@ export function UserPermissionsModal({
                   <span>يمكنه تعديل أسعار التكلفة واعتماد المشتريات (للمدير فقط)</span>
                 </label>
 
-                <label className="flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">
+                <label className={`flex items-center gap-2 font-extrabold ${form.role === 'manager' ? 'cursor-pointer text-slate-800 dark:text-slate-100' : 'cursor-not-allowed text-slate-400 dark:text-slate-500'}`}>
                   <Dot color="red" />
                   <input
                     type="checkbox"
-                    checked={Boolean(form.perms.allowSellUnavailableQty)}
-                    disabled={isLocked}
+                    checked={form.role === 'manager' && Boolean(form.perms.allowSellUnavailableQty)}
+                    disabled={isLocked || form.role !== 'manager'}
                     onChange={() => togglePermKey('allowSellUnavailableQty')}
                     className="w-4 h-4 accent-blue-600"
                   />
-                  <span>يمكنه بيع أو تحويل كميات غير متاحة بالمخزن</span>
+                  <span>يمكنه بيع مخزون صفر/سالب مع تنبيه (للمدير فقط، لا للكاشير)</span>
                 </label>
 
                 <label className="flex items-center gap-2 cursor-pointer font-extrabold text-slate-800 dark:text-slate-100">

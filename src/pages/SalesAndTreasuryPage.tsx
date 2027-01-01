@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatDateTimeAr, formatEGP, toLocalDateKey } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
+import { manualPurchaseUnitCost } from '../utils/accounting';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerField, ProductPickerModal } from '../components/ProductPickerModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
@@ -72,6 +74,7 @@ export function SalesAndTreasuryPage({
 
   const [printSale, setPrintSale] = useState<Sale | null>(null);
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
+  const operationId = useOperationId();
   const [saleTab, setSaleTab] = useState<SalesSubTab>(initialSubTab || 'all_hub');
 
   useEffect(() => {
@@ -129,6 +132,7 @@ export function SalesAndTreasuryPage({
   const [txFee, setTxFee] = useState(0);
   const [txParty, setTxParty] = useState('');
   const [txNote, setTxNote] = useState('');
+  const [txExpenseCategory, setTxExpenseCategory] = useState('إيجار');
 
   // Wallet-to-wallet internal transfer (from Sahl)
   const [trfFrom, setTrfFrom] = useState<string>(
@@ -249,7 +253,7 @@ export function SalesAndTreasuryPage({
           category: p.category,
           currentQty: p.qty,
           qty: 1,
-          unitCost: p.costPrice,
+          unitCost: manualPurchaseUnitCost(p),
         },
       ];
     });
@@ -304,8 +308,10 @@ export function SalesAndTreasuryPage({
       paidAmount: purEffectivePaid,
       walletName: purWallet,
       note: mergedNote,
+      operationId: operationId.current(),
     });
     if (savedPurTx) {
+      operationId.reset();
       setPurCart([]);
       setPurQuickId('');
       setPurDiscount(0);
@@ -371,8 +377,10 @@ export function SalesAndTreasuryPage({
       walletName: invRetWallet,
       note: invRetNote.trim(),
       markInvoiceReturned: isFullReturn,
+      operationId: operationId.current(),
     });
     if (retTx) {
+      operationId.reset();
       setExpandedReturnSaleId(null);
       setReturnItemQtys({});
       setInvRetNote('');
@@ -431,17 +439,9 @@ export function SalesAndTreasuryPage({
       walletName: txWallet,
       amount: txAmount,
       fee: txType === 'transfer' ? txFee : 0,
-      partyName: txParty.trim() || (txType === 'transfer' ? 'تحويل محفظة' : 'مصروف تشغيل'),
+      partyName: txParty.trim() || (txType === 'transfer' ? 'تحويل محفظة' : txExpenseCategory),
       category:
-        txType === 'transfer'
-          ? 'تحويلات محافظ إلكترونية'
-          : txType === 'expense'
-          ? 'مصروفات تشغيل'
-          : txType === 'salary'
-          ? 'رواتب وعمولات'
-          : txDir === 'in'
-          ? 'سند قبض'
-          : 'سند صرف',
+        txType === 'transfer' ? 'تحويلات محافظ إلكترونية' : txExpenseCategory,
       note: txNote.trim(),
     });
     setTxAmount(0);
@@ -548,7 +548,9 @@ export function SalesAndTreasuryPage({
             amount: trfAmount,
             fee: trfFee,
             note: trfNote,
+            operationId: operationId.current(),
           });
+          operationId.reset();
           setTrfAmount(0);
           setTrfFee(0);
           setTrfNote('');
@@ -648,9 +650,7 @@ export function SalesAndTreasuryPage({
               className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
             >
               <option value="transfer">تحويل محفظة إلكترونية</option>
-              <option value="debt_payment">سند قبض / صرف</option>
               <option value="expense">مصروف تشغيل</option>
-              <option value="salary">راتب / عمولة موظف</option>
             </select>
           </div>
           <div>
@@ -710,6 +710,31 @@ export function SalesAndTreasuryPage({
             />
           </div>
         </div>
+        {txType === 'expense' && (
+          <div>
+            <label className="block font-bold mb-1">بند المصروف</label>
+            <select
+              value={txExpenseCategory}
+              onChange={(e) => setTxExpenseCategory(e.target.value)}
+              className="w-full sm:w-64 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+            >
+              {['إيجار', 'كهرباء ومياه', 'مرتبات', 'مواصلات', 'أدوات ومستلزمات', 'صيانة', 'مصروفات تشغيل'].map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        <p className="text-[11px] text-slate-500">
+          سندات القبض/الصرف للعملاء والموردين من شاشة السندات (لربطها بالفواتير)، وصرف الرواتب من بطاقة الموظف (لربطه بالموظف).
+          {onOpenVoucher && (
+            <>
+              {' '}
+              <button type="button" className="font-bold text-cyan-600 underline" onClick={() => onOpenVoucher('in')}>سند قبض</button>
+              {' / '}
+              <button type="button" className="font-bold text-cyan-600 underline" onClick={() => onOpenVoucher('out')}>سند صرف</button>
+            </>
+          )}
+        </p>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <input
             value={txNote}

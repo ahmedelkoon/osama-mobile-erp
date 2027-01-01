@@ -31,3 +31,8 @@ firestore-debug.log
 *.log
 bun.lock
 scripts/audit-over-returns.mjs
+dist/
+node_modules/
+*.patch
+*backup*.json
+*resume-state*.json

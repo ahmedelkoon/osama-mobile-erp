@@ -411,6 +411,7 @@ export function UnifiedInvoicesHub({
     customers,
     products,
     auditLogs,
+    stocktakes,
     activeWallets,
     workspaceOwnerId,
     user,
@@ -845,13 +846,69 @@ export function UnifiedInvoicesHub({
       });
     }
 
-    // 3. Stocktake / Transfers / Adjustments from audit logs
+
+    // 3a. Real stocktake documents (invoice-like, with counted/system/diff lines)
+    for (const st of stocktakes) {
+      const lines: LineDetail[] = (st.lines || []).map((line) => ({
+        sku: line.sku || '',
+        name: `${line.name || ''} — نظام ${line.systemQty} / فعلي ${line.countedQty} / فرق ${line.diffQty > 0 ? '+' : ''}${line.diffQty}`,
+        qty: line.countedQty || 0,
+        unitPrice: 0,
+        costPrice: 0,
+        discount: 0,
+        profit: null,
+        total: 0,
+        warehouse: line.warehouse || '',
+        imei: '',
+      }));
+      rows.push({
+        id: `stocktake-${st.id}`,
+        kind: 'stocktake',
+        refNo: st.stocktakeNo,
+        originalRefNo: '',
+        dateIso: st.approvedAt || st.createdAt,
+        dateStr: formatDateOnly(st.approvedAt || st.createdAt),
+        timeStr: formatTimeArabic(st.approvedAt || st.createdAt),
+        partyName: st.createdByName || 'النظام',
+        partyKind: 'other',
+        partyPhone: '',
+        partyTax: '',
+        partyAddress: '',
+        salespersonId: '',
+        salespersonName: '',
+        category: st.category || 'جرد مخزن',
+        warehouse: st.warehouse === 'all' ? '' : st.warehouse,
+        paymentMethod: '—',
+        walletName: '—',
+        qtyTotal: st.netDiffQty || 0,
+        subtotal: 0,
+        discount: 0,
+        taxAmount: 0,
+        extraTotal: 0,
+        amount: 0,
+        paidAmount: 0,
+        creditAmount: 0,
+        costTotal: null,
+        profit: null,
+        direction: 'neutral',
+        summary: `${st.lineCount} صنف — عجز ${st.shortageQty} / زيادة ${st.surplusQty}${st.blindCount ? ' — جرد أعمى' : ''}`,
+        notes: st.reason || '',
+        internalNote: '',
+        statusKey: 'other',
+        statusLabel: st.status === 'approved' ? 'جرد معتمد' : st.status === 'failed' ? 'جرد فشل جزئياً' : st.status === 'cancelled' ? 'جرد ملغى' : 'مسودة جرد',
+        createdBy: st.createdByName || '',
+        voided: st.status === 'cancelled' || st.status === 'failed',
+        lines,
+      });
+    }
+
+    // 3. Transfers / adjustments from audit logs (real stocktakes above)
     for (const log of auditLogs) {
       const act = (log.action || '').toLowerCase();
       let kind: 'stocktake' | 'transfer' | 'adjustment' | null = null;
       if (act.includes('تحويل') || act.includes('transfer')) kind = 'transfer';
       else if (act.includes('تسوية') || act.includes('adjust')) kind = 'adjustment';
-      else if (log.entityType === 'product' || act.includes('جرد') || act.includes('stock')) kind = 'stocktake';
+      else if (log.entityType !== 'stocktake' && (log.entityType === 'product' || act.includes('جرد') || act.includes('stock'))) kind = 'stocktake';
       if (!kind) continue;
 
       rows.push({
@@ -896,7 +953,7 @@ export function UnifiedInvoicesHub({
     }
 
     return rows;
-  }, [sales, transactions, auditLogs, customerMap, productWarehouseMap, saleByInvoiceNo]);
+  }, [sales, transactions, auditLogs, stocktakes, customerMap, productWarehouseMap, saleByInvoiceNo]);
 
   // Date/time window filter
   const dateFilteredRows = useMemo(() => {

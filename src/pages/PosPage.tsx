@@ -46,6 +46,8 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useOperationId } from '../utils/operationId';
+import { canSellUnavailableStock } from '../utils/accounting';
 import {
   buildWhatsAppUrl,
   capPaidToTotal,
@@ -206,6 +208,7 @@ export function PosPage({
 
   // Auto-persist open POS cart as a local draft so auto-lock / switch user / reload never loses open invoices
   const draftKey = workspaceOwnerId ? `osama_pos_open_draft_v1_${workspaceOwnerId}` : '';
+  const operationId = useOperationId();
   const draftHydratedRef = useRef<string>('');
 
   useEffect(() => {
@@ -375,6 +378,8 @@ export function PosPage({
     phone: '',
     address: '',
     defaultPricingTier: 'retail' as PricingTier,
+    segment: 'new' as 'vip' | 'sales' | 'repair' | 'both' | 'new',
+    creditLimit: 5000,
   });
   const [quickStatementOpen, setQuickStatementOpen] = useState(false);
 
@@ -590,19 +595,22 @@ export function PosPage({
       .slice(0, 72);
   }, [activeProducts, elosWarehouse, elosCategory, elosBrand, elosCondition, elosSearch, bestSellerCounts]);
 
-  const canSellUnavailableQty =
-    !settings.blockZeroStockSale &&
-    (isOwner || Boolean(currentAppUser?.perms?.allowSellUnavailableQty));
+  const canSellUnavailableQty = canSellUnavailableStock({
+    isOwner,
+    role: currentAppUser?.role,
+    allowSellUnavailableQty: currentAppUser?.perms?.allowSellUnavailableQty,
+    blockZeroStockSale: settings.blockZeroStockSale,
+  });
 
   const addToCart = (p: Product, customQty?: number, customPrice?: number) => {
     const qtyToAdd = Math.max(1, Number(customQty) || 1);
-    const liveQty = Math.max(0, Number(p.qty) || 0);
+    const liveQty = Number(p.qty) || 0;
     if (!p.isService && liveQty <= 0) {
       if (!canSellUnavailableQty) {
         pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
         return;
       }
-      pushToast(`تنبيه: "${p.name}" كميته غير متاحة (0) — أُضيف بصلاحية البيع بكميات غير متاحة`, 'info');
+      pushToast(`تنبيه: "${p.name}" رصيده ${liveQty} — أُضيف بصلاحية المدير للبيع بمخزون صفر/سالب`, 'warning');
     }
     const remembered = customerId ? getCustomerLastPrice(customerId, p.id) : null;
     const basePrice = pricingTier === 'wholesale' ? p.wholesalePrice : p.retailPrice;
@@ -615,6 +623,9 @@ export function PosPage({
         .filter((i) => i.productId === p.id)
         .reduce((sum, i) => sum + (Number(i.qty) || 0), 0);
 
+      if (!p.isService && canSellUnavailableQty && totalInCart + qtyToAdd > liveQty && liveQty > 0) {
+        pushToast(`تنبيه: الكمية المطلوبة من "${p.name}" تتجاوز المتاح (${liveQty}) وسيصبح الرصيد سالباً — مسموح للمدير فقط`, 'warning');
+      }
       if (!p.isService && !canSellUnavailableQty && totalInCart + qtyToAdd > liveQty) {
         pushToast(`الكمية المتاحة من "${p.name}" هي ${liveQty} فقط — لا يمكن إضافة عدد أكبر!`, 'warning');
         return prev;
@@ -660,7 +671,7 @@ export function PosPage({
   };
 
   const stageOrAddProduct = (p: Product) => {
-    const liveQty = Math.max(0, Number(p.qty) || 0);
+    const liveQty = Number(p.qty) || 0;
     if (!p.isService && liveQty <= 0 && !canSellUnavailableQty) {
       pushToast(`الصنف "${p.name}" رصيده 0 في المخزن — غير متاح للبيع!`, 'error');
       return;
@@ -1274,12 +1285,14 @@ export function PosPage({
             }
           : {}),
         status,
+        operationId: operationId.current(),
         ...(!editingSale && canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
       };
       const saved = editingSale
         ? await updateSaleInvoice({ originalSale: editingSale, ...commonPayload })
         : await completeSale(commonPayload);
       if (saved) {
+        operationId.reset();
         resetInvoice();
         setCashDialogOpen(false);
         const shouldOpenPrint =
@@ -1534,7 +1547,7 @@ export function PosPage({
     const created = await addCustomer({
       name: quickCustForm.name.trim(),
       kind: 'customer',
-      segment: 'new',
+      segment: quickCustForm.segment,
       phone: quickCustForm.phone.trim(),
       address: quickCustForm.address.trim(),
       defaultPricingTier: quickCustForm.defaultPricingTier,
@@ -1542,7 +1555,7 @@ export function PosPage({
       taxNumber: '',
       inactive: false,
       balance: 0,
-      creditLimit: 0,
+      creditLimit: Math.max(0, Number(quickCustForm.creditLimit) || 0),
       loyaltyPoints: 0,
       blacklisted: false,
       blacklistReason: '',
@@ -1551,7 +1564,7 @@ export function PosPage({
     if (created) {
       handleSelectCustomer(created.id);
       setQuickCustOpen(false);
-      setQuickCustForm({ name: '', phone: '', address: '', defaultPricingTier: 'retail' });
+      setQuickCustForm({ name: '', phone: '', address: '', defaultPricingTier: 'retail', segment: 'new', creditLimit: 5000 });
     }
   };
 
@@ -3525,6 +3538,26 @@ export function PosPage({
                 <option value="retail">تسعير قطاعي</option>
                 <option value="wholesale">تسعير جملة</option>
               </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={quickCustForm.segment}
+                onChange={(e) => setQuickCustForm({ ...quickCustForm, segment: e.target.value as 'vip' | 'sales' | 'repair' | 'both' | 'new' })}
+                className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                <option value="new">جديد</option>
+                <option value="vip">عميل VIP</option>
+                <option value="both">مبيعات وصيانة</option>
+                <option value="sales">مبيعات فقط</option>
+                <option value="repair">صيانة فقط</option>
+              </select>
+              <input
+                type="number" min={0} value={quickCustForm.creditLimit}
+                onChange={(e) => setQuickCustForm({ ...quickCustForm, creditLimit: Math.max(0, Number(e.target.value) || 0) })}
+                placeholder="حد الائتمان (0 = بلا سقف)"
+                title="حد الائتمان — 0 يعني بلا سقف"
+                className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+              />
             </div>
             <button
               type="submit"
