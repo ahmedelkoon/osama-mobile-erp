@@ -10,7 +10,7 @@ export interface SaleFinancialDoc {
   ownerId: string;
   costTotal: number;
   profit: number;
-  lineCosts?: number[];
+  lineCosts?: Array<number | null>;
   updatedAt?: string;
 }
 
@@ -25,8 +25,8 @@ export interface TransactionFinancialDoc {
   ownerId: string;
   costTotal?: number;
   profit?: number;
-  priorCostPrices?: number[];
-  purchaseUnitCosts?: number[];
+  priorCostPrices?: Array<number | null>;
+  purchaseUnitCosts?: Array<number | null>;
   updatedAt?: string;
 }
 
@@ -100,9 +100,10 @@ export function mergeSaleWithFinancials(
           return { ...rest, costPrice: 0 } as SaleLineItem;
         }
         const isolatedCost = fin?.lineCosts?.[idx];
-        const costPrice =
-          isolatedCost !== undefined ? Math.max(0, Number(isolatedCost) || 0) : Math.max(0, Number(li.costPrice) || 0);
-        return { ...li, costPrice };
+        if (typeof isolatedCost === 'number' && Number.isFinite(isolatedCost)) {
+          return { ...li, costPrice: Math.max(0, isolatedCost) };
+        }
+        return li;
       })
     : undefined;
 
@@ -144,10 +145,9 @@ export function mergeRepairWithFinancials(
   const partsLog = Array.isArray(repair.partsLog)
     ? repair.partsLog.map((pl, idx) => {
         const isolated = fin?.lineCosts?.[idx];
-        return {
-          ...pl,
-          cost: isolated !== undefined ? Math.max(0, Number(isolated) || 0) : Math.max(0, Number(pl.cost) || 0),
-        };
+        return typeof isolated === 'number' && Number.isFinite(isolated)
+          ? { ...pl, cost: Math.max(0, isolated) }
+          : pl;
       })
     : repair.partsLog;
   return { ...repair, partsCost, ...(partsLog ? { partsLog } : {}) };
@@ -200,13 +200,15 @@ export function mergeTransactionWithFinancials(
   const profit = fin?.profit !== undefined ? Number(fin.profit) : tx.profit;
   const items = Array.isArray(tx.items)
     ? tx.items.map((li, idx) => {
+        const isolatedPriorCost = fin?.priorCostPrices?.[idx];
+        const isolatedPurchaseCost = fin?.purchaseUnitCosts?.[idx];
         const priorCostPrice =
-          fin?.priorCostPrices?.[idx] !== undefined
-            ? Number(fin.priorCostPrices[idx])
+          typeof isolatedPriorCost === 'number' && Number.isFinite(isolatedPriorCost)
+            ? isolatedPriorCost
             : li.priorCostPrice;
         const unitPrice =
-          isPurchaseDoc && fin?.purchaseUnitCosts?.[idx] !== undefined
-            ? Number(fin.purchaseUnitCosts[idx])
+          isPurchaseDoc && typeof isolatedPurchaseCost === 'number' && Number.isFinite(isolatedPurchaseCost)
+            ? isolatedPurchaseCost
             : li.unitPrice;
         return {
           ...li,
