@@ -58,6 +58,9 @@ function makeMockAdapter(seed) {
     async patchDoc(col, id, patch) {
       store[col][id] = { ...(store[col][id] || {}), ...structuredClone(patch) };
     },
+    async deleteDoc(col, id) {
+      if (store[col]) delete store[col][id];
+    },
     async backupExists(p) {
       return backups.has(p);
     },
@@ -244,6 +247,13 @@ test('3. Full apply isolates all 4 collections + transactions, refuses backup ov
   assert.equal(adapter.store.transactions.t1.costTotal, 5000);
   assert.equal(adapter.store.transactions.t1.items[0].unitPrice, 5000);
   assert.equal(adapter.store.transactions.t1.items[0].priorCostPrice, 4800);
+  // Rollback must remove isolated copies too, otherwise the new client keeps
+  // preferring them over restored legacy fields.
+  assert.equal(adapter.store.productFinancials.p1, undefined);
+  assert.equal(adapter.store.saleFinancials.s1, undefined);
+  assert.equal(adapter.store.salePrivateNotes.s1, undefined);
+  assert.equal(adapter.store.repairFinancials.r1, undefined);
+  assert.equal(adapter.store.transactionFinancials.t1, undefined);
 });
 
 test('4. Authoritative server syncFinancialRecord preserves exact cost/profit on unauthorized cashier writes without leaking values', async () => {
