@@ -294,9 +294,11 @@ test('6. Public docs: legacy sensitive fields unreadable to unauthorized and unw
   await assertFails(mgrDb.collection('products').doc('p_legacy').update({ qty: 4 }));
   await assertSucceeds(mgrDb.collection('products').doc('p_legacy').set({ ...product, qty: 4 }));
   await assertSucceeds(cashierDb.collection('products').doc('p_legacy').get());
-  // The workspace owner can replace a legacy sale with a clean public document.
-  // A staff rewrite is intentionally not assumed by this migration test.
-  await assertSucceeds(ownerDb.collection('sales').doc('s_legacy').set(makeSaleDoc(OWNER_ID, nowIso)));
+  // The workspace owner can clean a legacy sale while preserving immutable identity fields.
+  // Reuse the original invoiceNo/createdAt; changing either is correctly rejected by the rules.
+  const legacySaleSnap = await ownerDb.collection('sales').doc('s_legacy').get();
+  const { costTotal, profit, internalNote, ...cleanLegacySale } = legacySaleSnap.data();
+  await assertSucceeds(ownerDb.collection('sales').doc('s_legacy').set(cleanLegacySale));
 });
 
 test('7. v2.48 legacy write payloads are DENIED; stripped v2.49 payloads remain ALLOWED', async () => {
