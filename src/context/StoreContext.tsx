@@ -5112,6 +5112,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : undefined;
 
     try {
+      // Firestore's web SDK transactions support document reads, not query reads.
+      // Discover matching salary ledger refs first, then re-read each ref atomically below.
+      const salaryMovementRefs = localTarget?.type === 'salary' && localTarget.staffId
+        ? (await getDocs(query(
+            collection(db, 'staffMovements'),
+            where('ownerId', '==', u.uid),
+            where('transactionRefNo', '==', localTarget.refNo)
+          ))).docs.map((movementDoc) => movementDoc.ref)
+        : [];
       await runTransaction(db, async (transaction) => {
         const snap = await transaction.get(txRef);
         if (!snap.exists()) {
@@ -5168,13 +5177,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        let salaryMovements: Awaited<ReturnType<typeof getDocs>> | null = null;
+        const salaryMovementSnaps = [];
         if (orig.type === 'salary' && orig.staffId) {
-          salaryMovements = await transaction.get(query(
-            collection(db, 'staffMovements'),
-            where('ownerId', '==', u.uid),
-            where('transactionRefNo', '==', orig.refNo)
-          ));
+          for (const movementRef of salaryMovementRefs) {
+            const movementSnap = await transaction.get(movementRef);
+            if (
+              movementSnap.exists() &&
+              movementSnap.data().ownerId === u.uid &&
+              movementSnap.data().transactionRefNo === orig.refNo &&
+              movementSnap.data().staffId === orig.staffId
+            ) {
+              salaryMovementSnaps.push(movementSnap);
+            }
+          }
         }
 
         if (orig.type === 'debt_payment' && partyId && partyExists) {
@@ -5197,7 +5212,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         // Keep the original salary movement for audit history, but mark it
         // voided in the same Firestore transaction as the treasury reversal.
-        salaryMovements?.docs.forEach((movementDoc) => {
+        salaryMovementSnaps.forEach((movementDoc) => {
           transaction.update(movementDoc.ref, {
             voided: true,
             voidedAt: ts,
