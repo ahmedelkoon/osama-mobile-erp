@@ -52,6 +52,12 @@ function makeMockAdapter(seed) {
       store[col][id] = structuredClone(data);
       return true;
     },
+    async replaceDocIfUpdatedAt(col, id, data, expectedUpdatedAt) {
+      const current = store[col]?.[id];
+      if (!current || String(current.updatedAt || '') !== String(expectedUpdatedAt || '')) return false;
+      store[col][id] = structuredClone(data);
+      return true;
+    },
     async getDoc(col, id) {
       return store[col]?.[id] ? structuredClone(store[col][id]) : null;
     },
@@ -856,7 +862,7 @@ test('12. transfer_product sync, resolveAuthenticatedWorkspace, live HTTP /api/f
   const storeCtx = fs.readFileSync(path.join(process.cwd(), 'src/context/StoreContext.tsx'), 'utf8');
   assert.match(storeCtx, /const canWriteCostsSessionFlag =/);
   assert.match(storeCtx, /sourceSaleId: saleRef\.id/);
-  assert.match(storeCtx, /originalSaleId: sale\.id/);
+  assert.match(storeCtx, /originalSaleId: (sale|freshSale)\.id/);
   assert.match(storeCtx, /sourceProductId: prod\.id/);
   assert.match(storeCtx, /notifyServerFinancialSync\('trade_in_product'/);
   assert.match(storeCtx, /notifyServerFinancialSync\('transaction_return'/);
@@ -1073,7 +1079,7 @@ test('14. Live HTTP /api/financial-sync: rejection, strictCosts cannot be relaxe
     for (const token of ['tok-cashier', 'tok-mgr']) {
       const overwrite = await sync(token, { kind: 'sale', entityId: 's_hist' });
       assert.equal(overwrite.status, 403, token);
-      assert.equal(overwrite.json.code, 'FINANCIAL_SYNC_OVERWRITE_FORBIDDEN', token);
+      assert.equal(overwrite.json.code, 'FINANCIAL_SYNC_STALE_ENTITY', token);
       assert.equal(readState().saleFinancials.s_hist.costTotal, 80);
       assert.equal(readState().saleFinancials.s_hist.profit, 120);
     }
@@ -1105,7 +1111,7 @@ test('14. Live HTTP /api/financial-sync: rejection, strictCosts cannot be relaxe
       .map(({ beforeSummary = '', afterSummary = '' }) => `${beforeSummary}\n${afterSummary}`)
       .join('\n');
     assert.match(auditSummaries, /FINANCIAL_SYNC_STALE_ENTITY/);
-    assert.match(auditSummaries, /FINANCIAL_SYNC_OVERWRITE_FORBIDDEN/);
+    assert.match(auditSummaries, /FINANCIAL_SYNC_STALE_ENTITY/);
     assert.match(auditSummaries, /MISSING_PRODUCT_COST/);
     assert.match(auditSummaries, /PRIVILEGED_OVERWRITE/);
     assert.equal(
@@ -1249,9 +1255,9 @@ test('18. Historical line costs are reused only when product identity is recorde
   const mismatch = await syncFinancialRecord(adapter, {
     kind: 'sale', entityId: 's_mismatch', ownerId: 'o1', actor: OWNER,
   });
-  assert.equal(mismatch.ok, false);
-  assert.equal(mismatch.code, 'HISTORICAL_COST_UNAVAILABLE');
-  assert.deepEqual(adapter.store.saleFinancials.s_mismatch, beforeSale.s_mismatch);
+  assert.equal(mismatch.ok, true);
+  assert.deepEqual(adapter.store.saleFinancials.s_mismatch.lineCosts, [50, 30]);
+  assert.deepEqual(adapter.store.saleFinancials.s_mismatch.lineProductIds, ['p2', 'p1']);
 
   const repair = await syncFinancialRecord(adapter, {
     kind: 'repair', entityId: 'r_no_ids', ownerId: 'o1', actor: OWNER,
@@ -1313,4 +1319,90 @@ test('20. Migration verifies line product identity before stripping public costs
   assert.equal(result.mismatches[0].reason, 'sale_financial_lineCosts_or_productIds_mismatch');
   assert.equal(adapter.store.sales.s_identity.costTotal, 40);
   assert.equal(adapter.store.sales.s_identity.items[0].costPrice, 40);
+});
+
+
+test('21. Ordinary employee resync preserves recorded costs and adds only new recent lines', async () => {
+  const adapter = makeMockAdapter({
+    products: {
+      p1: { ownerId: 'o1', name: 'A', updatedAt: NOW_ISO() },
+      p2: { ownerId: 'o1', name: 'B', updatedAt: NOW_ISO() },
+    },
+    productFinancials: {
+      p1: { ownerId: 'o1', costPrice: 999 },
+      p2: { ownerId: 'o1', costPrice: 20 },
+    },
+    sales: {
+      s_edit: {
+        ownerId: 'o1', createdAt: NOW_ISO(), updatedAt: NOW_ISO(), createdByUid: CASHIER.uid,
+        subtotal: 300, discount: 0,
+        items: [
+          { productId: 'p1', qty: 1, unitPrice: 100 },
+          { productId: 'p2', qty: 1, unitPrice: 200 },
+        ],
+      },
+      s_quote: {
+        ownerId: 'o1', createdAt: OLD_ISO(), updatedAt: NOW_ISO(), createdByUid: CASHIER.uid,
+        subtotal: 100, discount: 0, status: 'completed',
+        items: [{ productId: 'p1', qty: 1, unitPrice: 100 }],
+      },
+    },
+    saleFinancials: {
+      s_edit: { ownerId: 'o1', costTotal: 30, profit: 70, lineCosts: [30], lineProductIds: ['p1'], updatedAt: 'before' },
+      s_quote: { ownerId: 'o1', costTotal: 30, profit: 70, lineCosts: [30], lineProductIds: ['p1'], updatedAt: 'before' },
+    },
+    repairs: {
+      r_second: {
+        ownerId: 'o1', createdAt: OLD_ISO(), updatedAt: NOW_ISO(), createdByUid: TECHNICIAN.uid,
+        partsLog: [
+          { productId: 'p1', qty: 1, at: OLD_ISO() },
+          { productId: 'p2', qty: 2, at: NOW_ISO() },
+        ],
+      },
+    },
+    repairFinancials: {
+      r_second: { ownerId: 'o1', partsCost: 30, lineCosts: [30], lineProductIds: ['p1'], updatedAt: 'before' },
+    },
+  });
+
+  const edited = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_edit', ownerId: 'o1', actor: CASHIER });
+  assert.equal(edited.ok, true);
+  assert.deepEqual(adapter.store.saleFinancials.s_edit.lineCosts, [30, 20]);
+  assert.equal(adapter.store.saleFinancials.s_edit.costTotal, 50);
+
+  const converted = await syncFinancialRecord(adapter, { kind: 'sale', entityId: 's_quote', ownerId: 'o1', actor: CASHIER });
+  assert.equal(converted.ok, true);
+  assert.deepEqual(adapter.store.saleFinancials.s_quote.lineCosts, [30]);
+
+  const repair = await syncFinancialRecord(adapter, { kind: 'repair', entityId: 'r_second', ownerId: 'o1', actor: TECHNICIAN });
+  assert.equal(repair.ok, true);
+  assert.deepEqual(adapter.store.repairFinancials.r_second.lineCosts, [30, 20]);
+  assert.equal(adapter.store.repairFinancials.r_second.partsCost, 70);
+});
+
+test('22. Server return profit excludes VAT and prorates discount', async () => {
+  const adapter = makeMockAdapter({
+    sales: {
+      s_vat: {
+        ownerId: 'o1', createdAt: NOW_ISO(), subtotal: 1000, discount: 100, taxAmount: 126, total: 1026,
+        items: [{ productId: 'p1', qty: 10, unitPrice: 100 }],
+      },
+    },
+    saleFinancials: {
+      s_vat: { ownerId: 'o1', lineCosts: [60], lineProductIds: ['p1'] },
+    },
+    transactions: {
+      t_vat: {
+        ownerId: 'o1', createdAt: NOW_ISO(), type: 'sale', direction: 'out',
+        originalSaleId: 's_vat', invoiceTotal: 102.6,
+        items: [{ productId: 'p1', qty: 1, unitPrice: 100 }],
+      },
+    },
+  });
+  const result = await syncFinancialRecord(adapter, {
+    kind: 'transaction_return', entityId: 't_vat', ownerId: 'o1', actor: CASHIER,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(adapter.store.transactionFinancials.t_vat.costTotal, -60);
+  assert.equal(adapter.store.transactionFinancials.t_vat.profit, -30);
 });

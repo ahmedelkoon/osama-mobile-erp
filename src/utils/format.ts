@@ -115,8 +115,6 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'ownerId' | 'updatedAt'> = {
   blockZeroStockSale: false,
   requireOpenShift: false,
   enforceCreditLimit: false,
-  ownerPinHash: '',
-  ownerPinSalt: '',
 };
 
 export const DEFAULT_CUSTOM_FIELDS = DEFAULT_SETTINGS.customFields!;

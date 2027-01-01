@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Printer, RotateCcw, Search, Share2, Wallet, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatDateTimeAr, formatEGP, getActiveCurrencySymbol } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import type { Customer, Transaction } from '../types';
 
@@ -54,6 +55,7 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
   const [errorMsg, setErrorMsg] = useState('');
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
 
+  const operationId = useOperationId();
   const amountInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
 
@@ -190,7 +192,7 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
     try {
       const fullNote = `${note.trim() || (direction === 'in' ? 'سند قبض' : 'سند صرف')} (${paymentMethod})`;
       if (selectedParty) {
-        await collectCustomerPayment(selectedParty, amount, walletName, fullNote, direction);
+        await collectCustomerPayment(selectedParty, amount, walletName, fullNote, direction, operationId.current());
       } else {
         await addTransaction({
           type: direction === 'out' ? 'expense' : 'debt_payment',
@@ -203,6 +205,7 @@ export function VoucherPage({ initialDirection = 'in' }: VoucherPageProps) {
           note: fullNote,
         });
       }
+      operationId.reset();
       resetForm();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ أثناء حفظ السند.');

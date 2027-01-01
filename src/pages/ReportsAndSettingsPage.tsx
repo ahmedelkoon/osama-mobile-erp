@@ -922,9 +922,23 @@ export function ReportsAndSettingsPage({
 
   // ==================== 6-TAB COMPREHENSIVE SETTINGS (ELOS + SAHL) ====================
   const handleDownloadBackup = () => {
+    const { ownerPinHash: _pinHash, ownerPinSalt: _pinSalt, ...safeSettings } = settings as typeof settings & {
+      ownerPinHash?: string;
+      ownerPinSalt?: string;
+    };
     const payload = {
+      schemaVersion: 2,
       exportedAt: new Date().toISOString(),
       shopName: settings.shopName,
+      counts: {
+        products: products.length,
+        sales: sales.length,
+        repairs: repairs.length,
+        installments: installments.length,
+        customers: customers.length,
+        transactions: transactions.length,
+        staff: staff.length,
+      },
       products,
       sales,
       repairs,
@@ -932,7 +946,7 @@ export function ReportsAndSettingsPage({
       customers,
       transactions,
       staff,
-      settings,
+      settings: safeSettings,
     };
     setDownloadingBackup(true);
     try {

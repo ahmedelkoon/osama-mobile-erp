@@ -13,7 +13,8 @@
     "test": "node --test tests/core-phase1.test.mjs",
     "test:whatsapp": "node --test tests/whatsapp-agent.test.mjs",
     "test:audit": "node --test tests/audit-fixes.test.mjs",
-    "test:privacy": "node --test tests/financial-privacy-client.test.mjs"
+    "test:privacy": "node --test tests/financial-privacy-client.test.mjs",
+    "test:accounting": "node --test tests/accounting-blockers.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",

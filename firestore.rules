@@ -260,7 +260,7 @@ service cloud.firestore {
           'ownerId', 'invoiceNo', 'customerId', 'customerName', 'pricingTier',
           'itemsCount', 'itemsSummary', 'items', 'returnedItems', 'subtotal', 'discount', 'taxAmount', 'deliveryFee',
           'deliveryFeeType', 'extraCharges', 'extraChargesTotal', 'tradeInCredit', 'tradeInDevice', 'total',
-          'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
+          'paidAmount', 'paymentMethod', 'walletName', 'status', 'note', 'customFields', 'salespersonId', 'salespersonName', 'createdByName', 'createdByUid', 'returnedValueTotal', 'operationId', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
         && data.invoiceNo is string && data.invoiceNo.size() > 0 && data.invoiceNo.size() <= 64
@@ -289,7 +289,7 @@ service cloud.firestore {
     function isValidSaleStatusTransition(resData, reqData, changed) {
       return resData.status in ['completed', 'partial_returned']
         && reqData.status in ['completed', 'partial_returned', 'returned']
-        && changed.hasOnly(['status', 'returnedItems', 'items', 'costTotal', 'profit', 'internalNote']);
+        && changed.hasOnly(['status', 'returnedItems', 'items', 'paidAmount', 'returnedValueTotal', 'costTotal', 'profit', 'internalNote']);
     }
 
     function isValidRepair(data) {
@@ -402,7 +402,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount',
           'fee', 'partyName', 'category', 'note',
-          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId',
+          'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId', 'originalTransactionId', 'customerId', 'supplierId', 'returnedValueTotal', 'allocations', 'unallocatedAmount', 'operationId', 'createdByUid',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
           'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
         ])
@@ -628,8 +628,7 @@ service cloud.firestore {
         && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
         && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
         && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
-        && (!('ownerPinHash' in data) || isOptionalString(data.ownerPinHash, 128))
-        && (!('ownerPinSalt' in data) || isOptionalString(data.ownerPinSalt, 64));
+        && !data.keys().hasAny(['ownerPinHash', 'ownerPinSalt']);
     }
 
     function isValidSettings(data) {
@@ -752,7 +751,7 @@ service cloud.firestore {
         && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 100));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'lineCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'lineCosts', 'lineProductIds', 'updatedAt'])
         && request.resource.data.costTotal is number && request.resource.data.costTotal >= 0 && request.resource.data.costTotal <= 1000000000
         && request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000
         && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 100))
@@ -771,7 +770,7 @@ service cloud.firestore {
         && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 50));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'partsCost', 'lineCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'partsCost', 'lineCosts', 'lineProductIds', 'updatedAt'])
         && request.resource.data.partsCost is number && request.resource.data.partsCost >= 0 && request.resource.data.partsCost <= 1000000000
         && (!('lineCosts' in request.resource.data) || (request.resource.data.lineCosts is list && request.resource.data.lineCosts.size() <= 50))
         && (!('lineProductIds' in request.resource.data) || (request.resource.data.lineProductIds is list && request.resource.data.lineProductIds.size() <= 50));
@@ -782,7 +781,7 @@ service cloud.firestore {
       allow get, list: if canViewCostFinancials(resource.data.ownerId);
       allow create: if canWriteCostFinancials(request.resource.data.ownerId)
         && request.resource.data.keys().hasAll(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'lineProductIds', 'updatedAt'])
         && request.resource.data.ownerId is string && request.resource.data.ownerId.size() > 0 && request.resource.data.ownerId.size() <= 128
         && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
         && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
@@ -790,7 +789,7 @@ service cloud.firestore {
         && (!('purchaseUnitCosts' in request.resource.data) || (request.resource.data.purchaseUnitCosts is list && request.resource.data.purchaseUnitCosts.size() <= 100));
       allow update: if canWriteCostFinancials(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts', 'lineProductIds', 'updatedAt'])
         && (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= -1000000000 && request.resource.data.costTotal <= 1000000000))
         && (!('profit' in request.resource.data) || (request.resource.data.profit is number && request.resource.data.profit >= -1000000000 && request.resource.data.profit <= 1000000000))
         && (!('priorCostPrices' in request.resource.data) || (request.resource.data.priorCostPrices is list && request.resource.data.priorCostPrices.size() <= 100))
@@ -875,7 +874,7 @@ service cloud.firestore {
               || (resData.status == 'partial_returned' && reqData.status in ['partial_returned', 'returned'])
               || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])))
           || (m.get('role', '') in ['manager', 'cashier', 'technician']
-            && m.get('allowedTabs', []).hasAny(['pos', 'sales'])
+            && m.get('allowedTabs', []).hasAny(['pos', 'sales', 'customers', 'voucher'])
             && (isValidSaleStatusTransition(resData, reqData, changed)
               || (resData.status in ['held', 'quote'] && reqData.status in ['held', 'quote', 'completed'])
               || (resData.status == 'completed' && reqData.status == 'completed'
@@ -969,6 +968,8 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'loyaltyPoints']))
         )
         && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && (request.resource.data.balance == resource.data.balance
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'loyaltyPoints']))
         && isValidCustomer(request.resource.data);
     }
 
@@ -982,7 +983,7 @@ service cloud.firestore {
       allow update: if request.resource.data.keys().hasAny(['costTotal', 'profit'])
         ? false
         : isValidTransaction(request.resource.data)
-        && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'amount', 'fee', 'createdAt'])
+        && areImmutableFieldsUnchanged(['ownerId', 'refNo', 'type', 'direction', 'walletName', 'fee', 'createdAt'])
         && (
           ((isWorkspaceManager(resource.data.ownerId)
               || (resource.data.type == 'purchase'
@@ -993,13 +994,18 @@ service cloud.firestore {
             && resource.data.get('voided', false) == false
             && request.resource.data.voided == true
             && isNonEmptyString(request.resource.data.voidReason, 300)
+            && request.resource.data.diff(resource.data).request.resource.data.amount == resource.data.amount
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'costTotal', 'profit']))
           || (resource.data.type == 'purchase'
             && resource.data.direction == 'out'
             && resource.data.get('voided', false) == false
             && (isWorkspaceManager(resource.data.ownerId)
               || canWriteWithAnyTab(resource.data.ownerId, ['sales', 'transfers']))
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus', 'costTotal', 'profit']))
+            && request.resource.data.diff(resource.data).request.resource.data.amount >= 0
+            && request.resource.data.amount <= resource.data.get('invoiceTotal', resource.data.amount)
+            && request.resource.data.get('returnedValueTotal', 0) >= 0
+            && request.resource.data.get('returnedValueTotal', 0) <= resource.data.get('invoiceTotal', 0)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnStatus', 'amount', 'returnedValueTotal', 'costTotal', 'profit']))
         );
     }
 

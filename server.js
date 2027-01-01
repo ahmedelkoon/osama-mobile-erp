@@ -105,6 +105,14 @@ function createTestFinancialSyncAdapter() {
       persist();
       return true;
     },
+    async replaceDocIfUpdatedAt(col, id, data, expectedUpdatedAt) {
+      const key = String(id);
+      const current = store[col]?.[key];
+      if (!current || String(current.updatedAt || '') !== String(expectedUpdatedAt || '')) return false;
+      store[col][key] = structuredClone(data);
+      persist();
+      return true;
+    },
   };
 }
 

@@ -46,6 +46,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useOperationId } from '../utils/operationId';
 import {
   buildWhatsAppUrl,
   capPaidToTotal,
@@ -206,6 +207,7 @@ export function PosPage({
 
   // Auto-persist open POS cart as a local draft so auto-lock / switch user / reload never loses open invoices
   const draftKey = workspaceOwnerId ? `osama_pos_open_draft_v1_${workspaceOwnerId}` : '';
+  const operationId = useOperationId();
   const draftHydratedRef = useRef<string>('');
 
   useEffect(() => {
@@ -1274,12 +1276,14 @@ export function PosPage({
             }
           : {}),
         status,
+        operationId: operationId.current(),
         ...(!editingSale && canEditInvoiceDate && customDateTime ? { createdAt: customDateTime } : {}),
       };
       const saved = editingSale
         ? await updateSaleInvoice({ originalSale: editingSale, ...commonPayload })
         : await completeSale(commonPayload);
       if (saved) {
+        operationId.reset();
         resetInvoice();
         setCashDialogOpen(false);
         const shouldOpenPrint =

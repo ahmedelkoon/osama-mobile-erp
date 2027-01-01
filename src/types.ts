@@ -100,6 +100,8 @@ export interface Sale {
   itemsSummary: string;
   items?: SaleLineItem[];
   returnedItems?: Record<string, number>;
+  returnedValueTotal?: number;
+  operationId?: string;
   subtotal: number;
   discount: number;
   taxAmount: number;
@@ -122,7 +124,9 @@ export interface Sale {
   salespersonId?: string;
   salespersonName?: string;
   createdByName?: string;
+  createdByUid?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface RepairPartLog {
@@ -240,6 +244,13 @@ export interface Transaction {
   profit?: number;
   originalRefNo?: string;
   originalSaleId?: string;
+  originalTransactionId?: string;
+  customerId?: string;
+  supplierId?: string;
+  returnedValueTotal?: number;
+  allocations?: { id: string; refNo: string; amount: number }[];
+  unallocatedAmount?: number;
+  operationId?: string;
   voided?: boolean;
   voidedAt?: string;
   voidedBy?: string;
@@ -249,6 +260,7 @@ export interface Transaction {
   salespersonId?: string;
   salespersonName?: string;
   createdByName?: string;
+  createdByUid?: string;
   createdAt: string;
 }
 
@@ -555,8 +567,6 @@ export interface ShopSettings {
   blockZeroStockSale?: boolean;
   requireOpenShift?: boolean;
   enforceCreditLimit?: boolean;
-  ownerPinHash?: string;
-  ownerPinSalt?: string;
   updatedAt: string;
 }
 

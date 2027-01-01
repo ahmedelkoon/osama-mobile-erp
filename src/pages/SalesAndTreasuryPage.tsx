@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatDateTimeAr, formatEGP, toLocalDateKey } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { ProductPickerField, ProductPickerModal } from '../components/ProductPickerModal';
 import { SmartDataTable, type SmartColumn } from '../components/SmartDataTable';
@@ -72,6 +73,7 @@ export function SalesAndTreasuryPage({
 
   const [printSale, setPrintSale] = useState<Sale | null>(null);
   const [printTx, setPrintTx] = useState<Transaction | null>(null);
+  const operationId = useOperationId();
   const [saleTab, setSaleTab] = useState<SalesSubTab>(initialSubTab || 'all_hub');
 
   useEffect(() => {
@@ -304,8 +306,10 @@ export function SalesAndTreasuryPage({
       paidAmount: purEffectivePaid,
       walletName: purWallet,
       note: mergedNote,
+      operationId: operationId.current(),
     });
     if (savedPurTx) {
+      operationId.reset();
       setPurCart([]);
       setPurQuickId('');
       setPurDiscount(0);
@@ -371,8 +375,10 @@ export function SalesAndTreasuryPage({
       walletName: invRetWallet,
       note: invRetNote.trim(),
       markInvoiceReturned: isFullReturn,
+      operationId: operationId.current(),
     });
     if (retTx) {
+      operationId.reset();
       setExpandedReturnSaleId(null);
       setReturnItemQtys({});
       setInvRetNote('');
@@ -548,7 +554,9 @@ export function SalesAndTreasuryPage({
             amount: trfAmount,
             fee: trfFee,
             note: trfNote,
+            operationId: operationId.current(),
           });
+          operationId.reset();
           setTrfAmount(0);
           setTrfFee(0);
           setTrfNote('');

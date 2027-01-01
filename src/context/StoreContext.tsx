@@ -82,6 +82,22 @@ function legacySensitiveDeletePatch(collectionName: string): Record<string, Retu
   return patch;
 }
 
+/** Deterministic document reference for an idempotent client operation. */
+function operationDocRef(collectionName: string, prefix: string, operationId?: string) {
+  const id = isValidOperationId(operationId)
+    ? deterministicOperationId(prefix, operationId)
+    : '';
+  return id ? doc(db, collectionName, id) : doc(collection(db, collectionName));
+}
+
+function operationCode(prefix: string, operationId?: string): string {
+  if (isValidOperationId(operationId)) {
+    const compact = operationId.replace(/[^A-Za-z0-9]/g, '').slice(-10).toUpperCase();
+    if (compact) return `${prefix}${compact}`;
+  }
+  return generateCode(prefix);
+}
+
 /**
  * Triggers authoritative server-side financial-record sync via POST /api/financial-sync
  * when an unauthorized user (e.g. cashier/tech without canViewCosts) commits a write.
@@ -239,6 +255,15 @@ async function flushFinancialSyncOutbox(): Promise<void> {
   }
 }
 
+import {
+  allocateInvoiceReturn,
+  allocatePaymentToInvoices,
+  deterministicOperationId,
+  isValidOperationId,
+  returnedSaleProfit,
+  roundMoney,
+  saleReturnValue,
+} from '../utils/accounting';
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits } from '../utils/pinHash';
 import { playToastSound } from '../utils/sounds';
 import type {
@@ -371,6 +396,7 @@ interface StoreContextValue {
     salespersonName?: string;
     status?: 'completed' | 'held' | 'quote';
     createdAt?: string;
+    operationId?: string;
   }) => Promise<Sale | null>;
   updateSaleInvoice: (payload: {
     originalSale: Sale;
@@ -396,6 +422,7 @@ interface StoreContextValue {
     salespersonName?: string;
     status?: 'completed' | 'held' | 'quote';
     createdAt?: string;
+    operationId?: string;
   }) => Promise<Sale | null>;
   convertQuoteToSale: (quote: Sale, walletName: string, paymentMethod?: string) => Promise<boolean>;
   returnSale: (sale: Sale) => Promise<Transaction | null>;
@@ -407,6 +434,7 @@ interface StoreContextValue {
     walletName: string;
     note: string;
     markInvoiceReturned?: boolean;
+    operationId?: string;
   }) => Promise<Transaction | null>;
 
   createRepair: (
@@ -442,8 +470,10 @@ interface StoreContextValue {
     amount: number,
     walletName: string,
     note: string,
-    direction?: 'in' | 'out'
+    direction?: 'in' | 'out',
+    operationId?: string
   ) => Promise<void>;
+  adjustCustomerBalance: (id: string, delta: number, reason: string, operationId?: string) => Promise<boolean>;
   getCustomerLastPrice: (customerId: string, productId: string) => number | null;
 
   addTransaction: (payload: Omit<Transaction, 'id' | 'ownerId' | 'refNo' | 'createdAt'>) => Promise<void>;
@@ -453,6 +483,7 @@ interface StoreContextValue {
     amount: number;
     fee: number;
     note: string;
+    operationId?: string;
   }) => Promise<boolean>;
   recordPurchase: (payload: {
     productId: string;
@@ -477,6 +508,7 @@ interface StoreContextValue {
     walletName: string;
     note: string;
     createdAt?: string;
+    operationId?: string;
   }) => Promise<Transaction | null>;
   recordPurchaseReturn: (payload: {
     productId: string;
@@ -514,6 +546,7 @@ interface StoreContextValue {
     supplierId?: string;
     walletName: string;
     note: string;
+    operationId?: string;
   }) => Promise<Transaction | null>;
   voidPurchaseInvoice: (purchaseTxId: string, reason: string) => Promise<boolean>;
   voidTransaction: (id: string, reason: string) => Promise<boolean>;
@@ -1713,7 +1746,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : status === 'quote'
         ? settings.quotePrefix || 'QT-'
         : settings.invoicePrefix || 'INV-';
-    const invoiceNo = generateCode(prefix);
+    const invoiceNo = operationCode(prefix, payload.operationId);
     const ts = resolveInvoiceTimestamp(payload.createdAt);
     const actorName = getActorDisplayName();
     const structuredItems: SaleLineItem[] = payload.cart.slice(0, 100).map((i) => {
@@ -1772,6 +1805,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ...(payload.salespersonId ? { salespersonId: String(payload.salespersonId).slice(0, 128) } : {}),
       ...(payload.salespersonName ? { salespersonName: String(payload.salespersonName).trim().slice(0, 160) } : {}),
       createdByName: actorName,
+      createdByUid: u.uid,
+      returnedValueTotal: 0,
+      ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
       createdAt: ts,
     };
     const saleData: Omit<Sale, 'id'> = {
@@ -1783,8 +1819,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
 
     try {
+      const saleRef = operationDocRef('sales', 'sale', payload.operationId);
+      if (isValidOperationId(payload.operationId)) {
+        const existingSale = await getDoc(saleRef);
+        if (existingSale.exists()) {
+          const existingData = existingSale.data() as Omit<Sale, 'id'>;
+          if (existingData.ownerId === u.uid && existingData.operationId === payload.operationId) {
+            return { id: saleRef.id, ...existingData, items: structuredItems, costTotal: canViewCostsSessionFlag ? costTotal : 0, profit: canViewCostsSessionFlag ? profit : 0 };
+          }
+          throw new Error('مفتاح العملية مستخدم لفاتورة أخرى — أعد فتح المسودة وحاول من جديد.');
+        }
+      }
       const batch = writeBatch(db);
-      const saleRef = doc(collection(db, 'sales'));
       batch.set(saleRef, publicSaleData);
       if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'saleFinancials', saleRef.id), {
@@ -1792,6 +1838,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           costTotal,
           profit,
           lineCosts: saleLineCosts,
+          lineProductIds: structuredItems.map((li) => li.productId),
           updatedAt: ts,
         });
       }
@@ -1846,7 +1893,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
 
         if (tradeInCredit > 0 && tradeInDevice) {
-          const tradeRef = doc(collection(db, 'products'));
+          const tradeRef = operationDocRef('products', 'tradein', payload.operationId);
           createdTradeInId = tradeRef.id;
           batch.set(tradeRef, {
             ownerId: u.uid,
@@ -1880,10 +1927,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (cleanPaid > 0) {
-          const txRef = doc(collection(db, 'transactions'));
+          const txRef = operationDocRef('transactions', 'salepay', payload.operationId);
           batch.set(txRef, {
             ownerId: u.uid,
-            refNo: generateCode('TRX-'),
+            refNo: operationCode('TRX-', payload.operationId),
             type: 'sale',
             direction: 'in',
             walletName: saleData.walletName,
@@ -1892,7 +1939,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             partyName: saleData.customerName,
             category: 'مبيعات نقطة البيع',
             note: `تحصيل فاتورة ${invoiceNo}`,
+            originalRefNo: invoiceNo,
+            originalSaleId: saleRef.id,
+            ...(payload.customerId ? { customerId: payload.customerId } : {}),
+            ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
             createdByName: actorName,
+            createdByUid: u.uid,
             createdAt: ts,
           });
         }
@@ -1960,7 +2012,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const updateSaleInvoice: StoreContextValue['updateSaleInvoice'] = async (payload) => {
     const u = await ensureUser();
     if (!u) return null;
-    const { originalSale } = payload;
+    const originalSaleSnap = await getDoc(doc(db, 'sales', payload.originalSale.id));
+    if (!originalSaleSnap.exists()) {
+      pushToast('الفاتورة غير موجودة — حدّث الصفحة وحاول من جديد.', 'error');
+      return null;
+    }
+    const originalSale = { id: originalSaleSnap.id, ...(originalSaleSnap.data() as Omit<Sale, 'id'>) } as Sale;
+    if (
+      originalSale.status !== payload.originalSale.status ||
+      Math.abs((originalSale.total || 0) - (payload.originalSale.total || 0)) > 0.01 ||
+      Math.abs((originalSale.paidAmount || 0) - (payload.originalSale.paidAmount || 0)) > 0.01 ||
+      (originalSale.customerId || '') !== (payload.originalSale.customerId || '')
+    ) {
+      pushToast('تم تعديل الفاتورة من جهاز آخر — حدّث الصفحة وراجعها قبل الحفظ.', 'error');
+      return null;
+    }
     const ts = resolveInvoiceTimestamp(payload.createdAt);
     const actorName = getActorDisplayName();
     const subtotal = payload.cart.reduce((s, i) => s + Math.max(0, Number(i.unitPrice) || 0) * Math.max(0, Number(i.qty) || 0), 0);
@@ -2045,6 +2111,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       paymentMethod: String(payload.paymentMethod || 'كاش').slice(0, 38),
       walletName: String(payload.walletName || activeWallets[0] || 'خزينة المحل').slice(0, 78),
       status: nextStatus,
+      updatedAt: ts,
       note: String(payload.note || '').trim().slice(0, 490),
       customFields: cleanCustomFields,
       // Remove any legacy costTotal/profit/internalNote still on the public doc.
@@ -2057,7 +2124,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     let createdTradeInId = '';
 
     try {
-      const batch = writeBatch(db);
+      await runTransaction(db, async (transaction) => {
+      const freshSnap = await transaction.get(doc(db, 'sales', originalSale.id));
+      if (!freshSnap.exists()) throw new Error('الفاتورة غير موجودة.');
+      const freshSale = freshSnap.data() as Sale;
+      if (
+        freshSale.status !== originalSale.status ||
+        Math.abs((freshSale.total || 0) - (originalSale.total || 0)) > 0.01 ||
+        Math.abs((freshSale.paidAmount || 0) - (originalSale.paidAmount || 0)) > 0.01 ||
+        (freshSale.returnedValueTotal || 0) !== (originalSale.returnedValueTotal || 0)
+      ) {
+        throw new Error('تم تعديل الفاتورة من جهاز آخر — حدّث الصفحة وراجعها قبل الحفظ.');
+      }
+      const freshProducts = new Map<string, Product>();
+      const productIdsToRead = new Set<string>([
+        ...((originalSale.items || []).map((li) => li.productId).filter(Boolean)),
+        ...payload.cart.map((li) => li.productId).filter(Boolean),
+      ]);
+      for (const pid of productIdsToRead) {
+        const snap = await transaction.get(doc(db, 'products', pid));
+        if (snap.exists()) freshProducts.set(pid, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) } as Product);
+      }
+      const freshCustomers = new Map<string, Customer>();
+      for (const cid of new Set([originalSale.customerId, payload.customerId].filter(Boolean))) {
+        const snap = await transaction.get(doc(db, 'customers', cid));
+        if (snap.exists()) freshCustomers.set(cid, { id: snap.id, ...(snap.data() as Omit<Customer, 'id'>) } as Customer);
+      }
+      const batch = transaction as unknown as ReturnType<typeof writeBatch>;
       batch.update(doc(db, 'sales', originalSale.id), patch);
       if (canWriteCostsSessionFlag) {
         batch.set(doc(db, 'saleFinancials', originalSale.id), {
@@ -2065,6 +2158,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           costTotal,
           profit,
           lineCosts: updLineCosts,
+          lineProductIds: structuredItems.map((li) => li.productId),
           updatedAt: ts,
         }, { merge: true });
       }
@@ -2101,11 +2195,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       touchedProdIds.forEach((pid) => {
         const delta = (oldQtyByProd.get(pid) || 0) - (newQtyByProd.get(pid) || 0);
         if (delta === 0) return;
-        const existing = products.find((p) => p.id === pid);
+        const existing = freshProducts.get(pid) || products.find((p) => p.id === pid);
         if (existing && !existing.isService) {
-          const nextQty = Math.max(0, existing.qty + delta);
+          const nextQty = existing.qty + delta;
+          if (nextQty < 0) throw new Error(`المخزون الحالي من "${existing.name}" لا يكفي لتعديل الفاتورة.`);
           batch.update(doc(db, 'products', existing.id), {
-            qty: nextQty,
+            qty: increment(delta),
             showInStore: nextQty > 0 ? existing.showInStore : false,
             updatedAt: ts,
           });
@@ -2117,11 +2212,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       // Add trade-in device when completing a previously held/quote invoice with trade-in
       if (!wasCompleted && isNowCompleted && tradeInCredit > 0 && tradeInDevice) {
-        const tradeRef = doc(collection(db, 'products'));
+        const tradeRef = operationDocRef('products', 'tradein', payload.operationId);
         createdTradeInId = tradeRef.id;
         batch.set(tradeRef, {
           ownerId: u.uid,
-          sku: generateCode('TRD-'),
+          sku: operationCode('TRD-', payload.operationId),
           name: tradeInDevice,
           warehouse: 'devices',
           branch: activeBranches[0] || 'المخزن الرئيسي',
@@ -2158,9 +2253,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (oldWallet === newWallet) {
         const paidDiff = nextPaid - oldPaid;
         if (paidDiff > 0) {
-          batch.set(doc(collection(db, 'transactions')), {
+          batch.set(operationDocRef('transactions', 'saleadjin', payload.operationId), {
             ownerId: u.uid,
-            refNo: generateCode('ADJ-'),
+            refNo: operationCode('ADJ-', payload.operationId),
             type: 'sale',
             direction: 'in',
             walletName: newWallet,
@@ -2170,13 +2265,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             category: 'تسوية تعديل فاتورة بيع',
             note: `زيادة مدفوع عند تعديل الفاتورة ${originalSale.invoiceNo}`.slice(0, 490),
             originalRefNo: originalSale.invoiceNo,
+            originalSaleId: originalSale.id,
+            ...(payload.customerId ? { customerId: payload.customerId } : {}),
+            ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
             createdByName: actorName,
+            createdByUid: u.uid,
             createdAt: ts,
           });
         } else if (paidDiff < 0) {
-          batch.set(doc(collection(db, 'transactions')), {
+          batch.set(operationDocRef('transactions', 'saleadjout', payload.operationId), {
             ownerId: u.uid,
-            refNo: generateCode('ADJ-'),
+            refNo: operationCode('ADJ-', payload.operationId),
             type: 'sale',
             direction: 'out',
             walletName: oldWallet,
@@ -2186,15 +2285,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             category: 'تسوية تعديل فاتورة بيع',
             note: `رد فرق مدفوع عند تعديل الفاتورة ${originalSale.invoiceNo}`.slice(0, 490),
             originalRefNo: originalSale.invoiceNo,
+            originalSaleId: originalSale.id,
+            ...(payload.customerId ? { customerId: payload.customerId } : {}),
+            ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
             createdByName: actorName,
+            createdByUid: u.uid,
             createdAt: ts,
           });
         }
       } else {
         if (oldPaid > 0) {
-          batch.set(doc(collection(db, 'transactions')), {
+          batch.set(operationDocRef('transactions', 'saleadjout', payload.operationId), {
             ownerId: u.uid,
-            refNo: generateCode('ADJ-'),
+            refNo: operationCode('ADJ-', payload.operationId),
             type: 'sale',
             direction: 'out',
             walletName: oldWallet,
@@ -2204,14 +2307,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             category: 'تسوية خزينة تعديل فاتورة',
             note: `نقل مدفوع الفاتورة ${originalSale.invoiceNo} إلى ${newWallet}`.slice(0, 490),
             originalRefNo: originalSale.invoiceNo,
+            originalSaleId: originalSale.id,
+            ...(payload.customerId ? { customerId: payload.customerId } : {}),
+            ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
             createdByName: actorName,
+            createdByUid: u.uid,
             createdAt: ts,
           });
         }
         if (nextPaid > 0) {
-          batch.set(doc(collection(db, 'transactions')), {
+          batch.set(operationDocRef('transactions', 'saleadjin', payload.operationId), {
             ownerId: u.uid,
-            refNo: generateCode('ADJ-'),
+            refNo: operationCode('ADJ-', payload.operationId),
             type: 'sale',
             direction: 'in',
             walletName: newWallet,
@@ -2221,7 +2328,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             category: 'تسوية خزينة تعديل فاتورة',
             note: `تحصيل الفاتورة المعدلة ${originalSale.invoiceNo}`.slice(0, 490),
             originalRefNo: originalSale.invoiceNo,
+            originalSaleId: originalSale.id,
+            ...(payload.customerId ? { customerId: payload.customerId } : {}),
+            ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
             createdByName: actorName,
+            createdByUid: u.uid,
             createdAt: ts,
           });
         }
@@ -2238,35 +2349,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (oldCid && oldCid === newCid) {
         const debtDiff = newRem - oldRem;
         const ptsDiff = newPts - oldPts;
-        const cust = customers.find((c) => c.id === newCid);
+        const cust = freshCustomers.get(newCid) || customers.find((c) => c.id === newCid);
         if (cust && (debtDiff !== 0 || ptsDiff !== 0)) {
           batch.update(doc(db, 'customers', cust.id), {
-            balance: cust.balance + debtDiff,
+            balance: increment(debtDiff),
             loyaltyPoints: Math.max(0, cust.loyaltyPoints + ptsDiff),
           });
         }
       } else {
         if (oldCid && (oldRem > 0 || oldPts > 0)) {
-          const oldCust = customers.find((c) => c.id === oldCid);
+          const oldCust = freshCustomers.get(oldCid) || customers.find((c) => c.id === oldCid);
           if (oldCust) {
             batch.update(doc(db, 'customers', oldCust.id), {
-              balance: oldCust.balance - oldRem,
+              balance: increment(-oldRem),
               loyaltyPoints: Math.max(0, oldCust.loyaltyPoints - oldPts),
             });
           }
         }
         if (newCid && (newRem > 0 || newPts > 0)) {
-          const newCust = customers.find((c) => c.id === newCid);
+          const newCust = freshCustomers.get(newCid) || customers.find((c) => c.id === newCid);
           if (newCust) {
             batch.update(doc(db, 'customers', newCust.id), {
-              balance: newCust.balance + newRem,
-              loyaltyPoints: newCust.loyaltyPoints + newPts,
+              balance: increment(newRem),
+              loyaltyPoints: increment(newPts),
             });
           }
         }
       }
 
-      await batch.commit();
+      });
       if (!canWriteCostsSessionFlag) {
         warnIfFinancialSyncQueued(await notifyServerFinancialSync('sale', originalSale.id));
         if (createdTradeInId) {
@@ -2324,14 +2435,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    const depletedStoreIds: string[] = [];
+    let createdTradeInId = '';
     try {
-      const batch = writeBatch(db);
-      const depletedStoreIds: string[] = [];
-      let createdTradeInId = '';
-
+      await runTransaction(db, async (transaction) => {
+      const freshSnap = await transaction.get(doc(db, 'sales', quote.id));
+      if (!freshSnap.exists()) throw new Error('عرض السعر غير موجود.');
+      const freshQuote = freshSnap.data() as Sale;
+      if (freshQuote.status !== 'quote' && freshQuote.status !== 'held') {
+        throw new Error('هذه الفاتورة مكتملة أو مرتجعة بالفعل.');
+      }
+      const freshProducts = new Map<string, Product>();
+      for (const pid of qtyByProduct.keys()) {
+        const snap = await transaction.get(doc(db, 'products', pid));
+        if (snap.exists()) freshProducts.set(pid, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) } as Product);
+      }
+      const batch = transaction as unknown as ReturnType<typeof writeBatch>;
       batch.update(doc(db, 'sales', quote.id), {
         status: 'completed',
         paidAmount,
+        updatedAt: ts,
         paymentMethod: effectivePayMethod,
         walletName: cleanWallet,
         ...(Array.isArray(quote.items)
@@ -2342,11 +2465,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       // Deduct stock for all non-service items
       qtyByProduct.forEach((deductQty, pid) => {
-        const prod = products.find((p) => p.id === pid);
+        const prod = freshProducts.get(pid) || products.find((p) => p.id === pid);
         if (prod && !prod.isService) {
-          const nextQty = Math.max(0, prod.qty - deductQty);
+          const nextQty = prod.qty - deductQty;
+          if (nextQty < 0 && !allowOutOfStock) throw new Error(`الكمية المتاحة من "${prod.name}" أقل من المطلوب.`);
           batch.update(doc(db, 'products', prod.id), {
-            qty: nextQty,
+            qty: increment(-deductQty),
             showInStore: nextQty > 0 ? prod.showInStore : false,
             updatedAt: ts,
           });
@@ -2358,11 +2482,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       // Add trade-in device if present
       if (quote.tradeInCredit > 0 && quote.tradeInDevice?.trim()) {
-        const tradeRef = doc(collection(db, 'products'));
+        const tradeRef = doc(db, 'products', deterministicOperationId('tradein', quote.id));
         createdTradeInId = tradeRef.id;
         batch.set(tradeRef, {
           ownerId: u.uid,
-          sku: generateCode('TRD-'),
+          sku: operationCode('TRD-', quote.id),
           name: quote.tradeInDevice.trim().slice(0, 195),
           warehouse: 'devices',
           branch: activeBranches[0] || 'المخزن الرئيسي',
@@ -2392,10 +2516,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (paidAmount > 0) {
-        const txRef = doc(collection(db, 'transactions'));
+        const txRef = doc(db, 'transactions', deterministicOperationId('salepay', quote.id));
         batch.set(txRef, {
           ownerId: u.uid,
-          refNo: generateCode('TRX-'),
+          refNo: operationCode('TRX-', quote.id),
           type: 'sale',
           direction: 'in',
           walletName: cleanWallet,
@@ -2405,7 +2529,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           category: 'تحويل عرض سعر لفاتورة',
           note: `تحصيل فاتورة ${quote.invoiceNo}`,
           originalRefNo: quote.invoiceNo,
+          originalSaleId: quote.id,
+          ...(quote.customerId ? { customerId: quote.customerId } : {}),
           createdByName: actorName,
+          createdByUid: u.uid,
           createdAt: ts,
         });
       }
@@ -2417,14 +2544,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const earnedPoints = Math.floor(paidAmount / 100);
           if (remaining > 0 || earnedPoints > 0) {
             batch.update(doc(db, 'customers', cust.id), {
-              balance: cust.balance + remaining,
-              loyaltyPoints: cust.loyaltyPoints + earnedPoints,
+              balance: increment(remaining),
+              loyaltyPoints: increment(earnedPoints),
             });
           }
         }
       }
 
-      await batch.commit();
+      });
       if (!canWriteCostsSessionFlag) {
         warnIfFinancialSyncQueued(await notifyServerFinancialSync('sale', quote.id));
         if (createdTradeInId) {
@@ -2445,121 +2572,169 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const returnSale: StoreContextValue['returnSale'] = async (sale) => {
     const u = await ensureUser();
     if (!u) return null;
-    if (sale.status !== 'completed') {
-      pushToast('لا يمكن عمل مرتجع إلا لفاتورة بيع مكتملة.', 'warning');
+    if (sale.status !== 'completed' && sale.status !== 'partial_returned') {
+      pushToast('لا يمكن عمل مرتجع إلا لفاتورة بيع مكتملة أو مرتجعة جزئياً.', 'warning');
       return null;
     }
     const ts = nowIso();
     const actorName = getActorDisplayName();
+    const txRef = doc(db, 'transactions', deterministicOperationId('saleretfull', sale.id));
     try {
-      const batch = writeBatch(db);
-      const prevReturned = sale.returnedItems || {};
-      const nextReturned: Record<string, number> = { ...prevReturned };
+      const result = await runTransaction(db, async (transaction) => {
+        const saleSnap = await transaction.get(doc(db, 'sales', sale.id));
+        if (!saleSnap.exists()) throw new Error('الفاتورة غير موجودة.');
+        const freshSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) } as Sale;
+        if (freshSale.status !== 'completed' && freshSale.status !== 'partial_returned') {
+          throw new Error('هذه الفاتورة مرتجعة بالكامل أو غير مكتملة.');
+        }
+        const finSnap = canViewCostsSessionFlag
+          ? await transaction.get(doc(db, 'saleFinancials', sale.id))
+          : null;
+        const saleFin = finSnap?.exists() ? (finSnap.data() as SaleFinancialDoc) : null;
 
-      // Automatically restore remaining unreturned quantities of structured non-service line items back to inventory
-      const restockByProduct = new Map<string, number>();
-      const returnedLineItems: NonNullable<Transaction['items']> = [];
-      if (Array.isArray(sale.items)) {
-        sale.items.forEach((li, idx) => {
+        const prevReturned = freshSale.returnedItems || {};
+        const nextReturned: Record<string, number> = { ...prevReturned };
+        const restockByProduct = new Map<string, number>();
+        const returnedLineItems: NonNullable<Transaction['items']> = [];
+        let returnedCostTotal = 0;
+        let missingHistoricalCost = false;
+        const items = Array.isArray(freshSale.items) ? freshSale.items : [];
+        items.forEach((li, idx) => {
           const itemKey = `${li.productId || 'item'}_${idx}`;
-          const alreadyRet = Number(prevReturned[itemKey] || prevReturned[li.productId] || 0);
+          const alreadyRet = Math.max(Number(li.returnedQty || 0), Number(prevReturned[itemKey] || prevReturned[li.productId] || 0));
           const remainingQty = Math.max(0, li.qty - alreadyRet);
-          if (remainingQty > 0) {
-            nextReturned[itemKey] = li.qty;
-            returnedLineItems.push({
-              productId: li.productId,
-              sku: li.sku || '',
-              name: li.name,
-              qty: remainingQty,
-              unitPrice: li.unitPrice,
-            });
-            if (!li.isService && li.productId) {
-              restockByProduct.set(li.productId, (restockByProduct.get(li.productId) || 0) + remainingQty);
+          if (remainingQty <= 0) return;
+          nextReturned[itemKey] = li.qty;
+          returnedLineItems.push({
+            productId: li.productId,
+            sku: li.sku || '',
+            name: li.name,
+            qty: remainingQty,
+            unitPrice: li.unitPrice,
+          });
+          if (!li.isService && li.productId) {
+            restockByProduct.set(li.productId, (restockByProduct.get(li.productId) || 0) + remainingQty);
+            const isolatedCost = saleFin?.lineCosts?.[idx];
+            const legacyCost = Number((li as SaleLineItem).costPrice);
+            if (typeof isolatedCost === 'number' && Number.isFinite(isolatedCost)) {
+              returnedCostTotal += Math.max(0, isolatedCost) * remainingQty;
+            } else if (Number.isFinite(legacyCost) && legacyCost > 0) {
+              returnedCostTotal += legacyCost * remainingQty;
+            } else {
+              missingHistoricalCost = true;
             }
           }
         });
-      }
+        if (canWriteCostsSessionFlag && missingHistoricalCost) {
+          throw new Error('لا توجد تكلفة تاريخية مسجلة لبعض بنود الفاتورة — لن يُكتب ربح مرتجع بصفر.');
+        }
 
-      batch.update(doc(db, 'sales', sale.id), {
-        status: 'returned',
-        returnedItems: nextReturned,
-        // Never rewrite legacy line costs; top-level legacy fields are
-        // deleteField()ed where rules allow (manager/owner). Cashier returns
-        // are affectedKeys-restricted to status/returnedItems/items.
-        ...(Array.isArray(sale.items)
-          ? { items: publicSaleLineItems(sale.items as unknown as Record<string, unknown>[]) }
-          : {}),
-        ...legacySensitiveDeletePatch('sales'),
-      });
+        const productSnaps = new Map<string, Product>();
+        for (const pid of restockByProduct.keys()) {
+          const snap = await transaction.get(doc(db, 'products', pid));
+          if (snap.exists()) productSnaps.set(pid, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) } as Product);
+        }
+        let freshCustomer: Customer | null = null;
+        if (freshSale.customerId) {
+          const snap = await transaction.get(doc(db, 'customers', freshSale.customerId));
+          if (snap.exists()) freshCustomer = { id: snap.id, ...(snap.data() as Omit<Customer, 'id'>) } as Customer;
+        }
 
-      let restockedCount = 0;
-      restockByProduct.forEach((addQty, pid) => {
-        const prod = products.find((p) => p.id === pid);
-        if (prod && !prod.isService) {
-          batch.update(doc(db, 'products', prod.id), {
-            qty: prod.qty + addQty,
+        const alreadyReturnedValue = Math.max(0, Number(freshSale.returnedValueTotal) || 0);
+        const remainingValue = Math.max(0, roundMoney((freshSale.total || 0) - alreadyReturnedValue));
+        const allocation = allocateInvoiceReturn({
+          invoiceTotal: freshSale.total || 0,
+          netPaidAmount: freshSale.paidAmount || 0,
+          returnedValueTotal: alreadyReturnedValue,
+          refundValue: remainingValue,
+          refundMode: 'cash',
+        });
+        if (allocation.customerCredit > 0 && !freshSale.customerId) {
+          throw new Error('يوجد جزء آجل من المرتجع ولا يوجد عميل مسجل لخصمه من حسابه.');
+        }
+        const rawRemaining = returnedLineItems.reduce((sum, li) => sum + li.qty * li.unitPrice, 0);
+        const valueParts = saleReturnValue({ sale: freshSale, rawItemsValue: rawRemaining });
+        const returnedProfit = returnedSaleProfit({
+          afterDiscount: valueParts.afterDiscount,
+          returnedCostTotal,
+        });
+        const pointsToReverse = Math.floor(allocation.cashRefund / 100);
+
+        transaction.update(doc(db, 'sales', sale.id), {
+          status: 'returned',
+          returnedItems: nextReturned,
+          items: publicSaleLineItems(items.map((li, idx) => ({ ...li, returnedQty: li.qty })) as unknown as Record<string, unknown>[]),
+          paidAmount: allocation.nextNetPaid,
+          returnedValueTotal: allocation.nextReturnedValueTotal,
+          ...legacySensitiveDeletePatch('sales'),
+        });
+
+        let restockedCount = 0;
+        restockByProduct.forEach((addQty, pid) => {
+          const prod = productSnaps.get(pid);
+          if (prod && !prod.isService) {
+            transaction.update(doc(db, 'products', pid), { qty: increment(addQty), updatedAt: ts });
+            restockedCount += addQty;
+          }
+        });
+
+        if (freshCustomer && (allocation.balanceReduction > 0 || pointsToReverse > 0)) {
+          transaction.update(doc(db, 'customers', freshCustomer.id), {
+            balance: increment(-allocation.balanceReduction),
+            loyaltyPoints: Math.max(0, (freshCustomer.loyaltyPoints || 0) - pointsToReverse),
+          });
+        }
+
+        const txPayload: Omit<Transaction, 'id'> = {
+          ownerId: u.uid,
+          refNo: operationCode('SRET-', sale.id),
+          type: 'sale',
+          direction: 'out',
+          walletName: freshSale.walletName || activeWallets[0] || 'خزينة المحل',
+          amount: allocation.cashRefund,
+          fee: 0,
+          partyName: freshSale.customerName || 'عميل نقدي',
+          category: allocation.creditDeduction > 0 && allocation.cashRefund === 0
+            ? 'مرتجع مبيعات كامل (آجل)'
+            : 'مرتجع مبيعات كامل',
+          note: `فاتورة مرتجع كاملة للفاتورة ${freshSale.invoiceNo}${restockedCount > 0 ? ` (أُعيد للمخزن ${restockedCount} قطعة)` : ''}${allocation.creditDeduction > 0 ? ` | تم إلغاء مديونية ${allocation.creditDeduction.toLocaleString('en-US')} ${getActiveCurrencySymbol()}` : ''}`.slice(0, 480),
+          items: returnedLineItems.slice(0, 100),
+          invoiceTotal: allocation.refundValue,
+          discountAmount: valueParts.discountAmount,
+          ...(freshSale.salespersonId ? { salespersonId: freshSale.salespersonId } : {}),
+          ...(freshSale.salespersonName ? { salespersonName: freshSale.salespersonName } : {}),
+          originalRefNo: freshSale.invoiceNo,
+          originalSaleId: freshSale.id,
+          ...(freshSale.customerId ? { customerId: freshSale.customerId } : {}),
+          createdByName: actorName,
+          createdByUid: u.uid,
+          createdAt: ts,
+        };
+        transaction.set(txRef, txPayload);
+        if (canWriteCostsSessionFlag) {
+          transaction.set(doc(db, 'transactionFinancials', txRef.id), {
+            ownerId: u.uid,
+            costTotal: -roundMoney(returnedCostTotal),
+            profit: -returnedProfit,
+            lineProductIds: returnedLineItems.map((li) => li.productId || ''),
             updatedAt: ts,
           });
-          restockedCount += addQty;
         }
+        return { txPayload, restockedCount };
       });
-
-      // Reverse unpaid customer debt & earned loyalty points!
-      const unpaidDebt = Math.max(0, sale.total - (sale.paidAmount || 0));
-      const earnedPoints = Math.floor((sale.paidAmount || 0) / 100);
-      if (sale.customerId && (unpaidDebt > 0 || earnedPoints > 0)) {
-        const cust = customers.find((c) => c.id === sale.customerId);
-        if (cust) {
-          batch.update(doc(db, 'customers', cust.id), {
-            balance: cust.balance - unpaidDebt,
-            loyaltyPoints: Math.max(0, cust.loyaltyPoints - earnedPoints),
-          });
-        }
-      }
-
-      const txRef = doc(collection(db, 'transactions'));
-      const txPayload: Omit<Transaction, 'id'> = {
-        ownerId: u.uid,
-        refNo: generateCode('SRET-'),
-        type: 'sale',
-        direction: 'out',
-        walletName: sale.walletName || activeWallets[0] || 'خزينة المحل',
-        amount: sale.paidAmount || 0,
-        fee: 0,
-        partyName: sale.customerName || 'عميل نقدي',
-        category: unpaidDebt > 0 && (sale.paidAmount || 0) === 0 ? 'مرتجع مبيعات كامل (آجل)' : 'مرتجع مبيعات كامل',
-        note: `فاتورة مرتجع كاملة للفاتورة ${sale.invoiceNo}${restockedCount > 0 ? ` (أُعيد للمخزن ${restockedCount} قطعة)` : ''}${unpaidDebt > 0 ? ` | تم إلغاء مديونية ${unpaidDebt.toLocaleString('en-US')} ${getActiveCurrencySymbol()}` : ''}`.slice(0, 480),
-        items: returnedLineItems.slice(0, 100),
-        invoiceTotal: sale.total,
-        discountAmount: sale.discount || 0,
-        ...(sale.salespersonId ? { salespersonId: sale.salespersonId } : {}),
-        ...(sale.salespersonName ? { salespersonName: sale.salespersonName } : {}),
-        originalRefNo: sale.invoiceNo,
-        originalSaleId: sale.id,
-        createdByName: actorName,
-        createdAt: ts,
-      };
-      batch.set(txRef, txPayload);
-      if (canWriteCostsSessionFlag) {
-        batch.set(doc(db, 'transactionFinancials', txRef.id), {
-          ownerId: u.uid,
-          costTotal: -Math.abs(Number(sale.costTotal) || 0),
-          profit: -(Number(sale.profit) || 0),
-          updatedAt: ts,
-        });
-      }
-      await batch.commit();
       if (!canWriteCostsSessionFlag) {
         warnIfFinancialSyncQueued(await notifyServerFinancialSync('transaction_return', txRef.id));
       }
       pushToast(
-        restockedCount > 0
-          ? `تم إصدار فاتورة مرتجع ${txPayload.refNo} وإعادة ${restockedCount} قطعة للمخزن`
-          : `تم إصدار فاتورة مرتجع ${txPayload.refNo} للفاتورة ${sale.invoiceNo}`,
+        result.restockedCount > 0
+          ? `تم إصدار فاتورة مرتجع ${result.txPayload.refNo} وإعادة ${result.restockedCount} قطعة للمخزن`
+          : `تم إصدار فاتورة مرتجع ${result.txPayload.refNo} للفاتورة ${sale.invoiceNo}`,
         'warning'
       );
-      return { id: txRef.id, ...txPayload };
+      return { id: txRef.id, ...result.txPayload };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) pushToast(msg, 'error');
       handleFirestoreError(err, OperationType.UPDATE, `sales/${sale.id}`);
       return null;
     }
@@ -2573,6 +2748,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     walletName,
     note,
     markInvoiceReturned = false,
+    operationId,
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
@@ -2589,7 +2765,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const actorName = getActorDisplayName();
     const cur = getActiveCurrencySymbol();
     const saleRef = doc(db, 'sales', sale.id);
-    const txRef = doc(collection(db, 'transactions'));
+    const txRef = operationDocRef('transactions', 'saleret', operationId);
 
     try {
       const createdTx = await runTransaction(db, async (transaction) => {
@@ -2598,6 +2774,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           throw new Error('لم يتم العثور على الفاتورة في قاعدة البيانات.');
         }
         const freshSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
+        const finSnap = canViewCostsSessionFlag
+          ? await transaction.get(doc(db, 'saleFinancials', sale.id))
+          : null;
+        const saleFin = finSnap?.exists() ? (finSnap.data() as SaleFinancialDoc) : null;
         if (freshSale.status !== 'completed' && freshSale.status !== 'partial_returned') {
           throw new Error('هذه الفاتورة غير مكتملة أو تم إرجاعها بالكامل مسبقاً.');
         }
@@ -2615,6 +2795,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           qty: number;
           unitPrice: number;
           isService?: boolean;
+          lineIndex: number;
         }[] = [];
 
         for (const reqItem of validReqs) {
@@ -2652,6 +2833,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             qty: reqQty,
             unitPrice: line.unitPrice,
             isService: line.isService,
+            lineIndex: matchIdx,
           });
         }
 
@@ -2659,41 +2841,43 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           throw new Error('لم يتم تحديد أي كمية صالحة للمرتجع.');
         }
 
-        // Compute prorated refund value & cost/profit
-        const rawItemsValue = resolvedItems.reduce((s, i) => s + i.qty * i.unitPrice, 0);
-        const returnedCostTotal = Math.round(
-          resolvedItems.reduce((s, i) => {
-            const matchedLine = saleItemsList.find((sl) => sl.productId === i.productId);
-            const unitCost = Number(matchedLine?.costPrice) || 0;
-            return s + i.qty * unitCost;
-          }, 0) * 100
-        ) / 100;
-        const discountRatio =
-          freshSale.subtotal > 0
-            ? Math.min(1, Math.max(0, (freshSale.discount || 0) / freshSale.subtotal))
-            : 0;
-        const afterDisc = rawItemsValue * (1 - discountRatio);
-        const taxableSaleBase = Math.max(0, freshSale.subtotal - (freshSale.discount || 0));
-        const vatRatio =
-          taxableSaleBase > 0 && (freshSale.taxAmount || 0) > 0
-            ? (freshSale.taxAmount || 0) / taxableSaleBase
-            : 0;
-        const rawTotalRefund = Math.round(afterDisc * (1 + vatRatio) * 100) / 100;
-        // Never refund trade-in credit as cash (trade-in was acquired as an asset, not cash tender)
-        const saleTotalCap = Math.max(0, Number(freshSale.total) || 0);
-        const totalRefund = saleTotalCap > 0 && (freshSale.tradeInCredit || 0) > 0
-          ? Math.min(rawTotalRefund, Math.round(saleTotalCap * (freshSale.subtotal > 0 ? rawItemsValue / freshSale.subtotal : 1) * 100) / 100)
-          : rawTotalRefund;
-        const returnedProfit = Math.round((afterDisc - returnedCostTotal) * 100) / 100;
-
-        // Cap credit deduction to remaining unpaid invoice debt unless user explicitly chose customer_credit
-        const unpaidOnInvoice = Math.max(0, (freshSale.total || 0) - (freshSale.paidAmount || 0));
-        const creditDeduction = isCredit
-          ? excessCreditMode === 'customer_credit'
-            ? totalRefund
-            : Math.min(totalRefund, unpaidOnInvoice)
-          : 0;
-        const cashRefund = Math.max(0, Math.round((totalRefund - creditDeduction) * 100) / 100);
+        const rawItemsValue = resolvedItems.reduce((sum, i) => sum + i.qty * i.unitPrice, 0);
+        let returnedCostTotal = 0;
+        let missingHistoricalCost = false;
+        for (const item of resolvedItems) {
+          if (item.isService) continue;
+          const isolatedCost = saleFin?.lineCosts?.[item.lineIndex];
+          const legacyCost = Number(saleItemsList[item.lineIndex]?.costPrice);
+          if (typeof isolatedCost === 'number' && Number.isFinite(isolatedCost)) {
+            returnedCostTotal += Math.max(0, isolatedCost) * item.qty;
+          } else if (Number.isFinite(legacyCost) && legacyCost > 0) {
+            returnedCostTotal += legacyCost * item.qty;
+          } else {
+            missingHistoricalCost = true;
+          }
+        }
+        if (canWriteCostsSessionFlag && missingHistoricalCost) {
+          throw new Error('لا توجد تكلفة تاريخية مسجلة لبعض بنود الفاتورة — لن يُكتب ربح مرتجع بصفر.');
+        }
+        returnedCostTotal = roundMoney(returnedCostTotal);
+        const valueParts = saleReturnValue({ sale: freshSale, rawItemsValue });
+        const afterDisc = valueParts.afterDiscount;
+        const totalRefund = valueParts.refundValue;
+        const returnedProfit = returnedSaleProfit({ afterDiscount: afterDisc, returnedCostTotal });
+        const allocation = allocateInvoiceReturn({
+          invoiceTotal: freshSale.total || 0,
+          netPaidAmount: freshSale.paidAmount || 0,
+          returnedValueTotal: freshSale.returnedValueTotal || 0,
+          refundValue: totalRefund,
+          refundMode,
+          excessCreditMode,
+        });
+        if (allocation.customerCredit > 0 && !freshSale.customerId) {
+          throw new Error('يوجد جزء آجل من المرتجع ولا يوجد عميل مسجل لخصمه من حسابه.');
+        }
+        const creditDeduction = allocation.balanceReduction;
+        const cashRefund = allocation.cashRefund;
+        const unpaidOnInvoice = allocation.unpaidBefore;
 
         // Read all products to restock & customer doc BEFORE any writes
         const restockMap = new Map<string, number>();
@@ -2747,12 +2931,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           items: publicSaleLineItems(saleItemsList as unknown as Record<string, unknown>[]),
           returnedItems: nextReturned,
           status: nextStatus,
+          paidAmount: allocation.nextNetPaid,
+          returnedValueTotal: allocation.nextReturnedValueTotal,
           ...legacySensitiveDeletePatch('sales'),
         });
 
         for (const ps of prodSnaps) {
           transaction.update(ps.ref, {
-            qty: ps.currentQty + ps.addQty,
+            qty: increment(ps.addQty),
             updatedAt: ts,
           });
         }
@@ -2760,7 +2946,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (custRef && (creditDeduction > 0 || ptsToReverse > 0)) {
           const custPatch: Record<string, unknown> = {};
           if (creditDeduction > 0) {
-            custPatch.balance = Math.round((freshCustBalance - creditDeduction) * 100) / 100;
+            custPatch.balance = increment(-creditDeduction);
           }
           if (ptsToReverse > 0) {
             custPatch.loyaltyPoints = Math.max(0, freshCustPoints - ptsToReverse);
@@ -2778,7 +2964,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         const txPayload: Omit<Transaction, 'id'> = {
           ownerId: u.uid,
-          refNo: generateCode('SRET-'),
+          refNo: operationCode('SRET-', operationId),
           type: 'sale',
           direction: 'out',
           walletName,
@@ -2800,12 +2986,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             unitPrice: li.unitPrice,
           })),
           invoiceTotal: totalRefund,
-          discountAmount: Math.round((rawItemsValue - afterDisc) * 100) / 100,
+          discountAmount: valueParts.discountAmount,
           ...(freshSale.salespersonId ? { salespersonId: freshSale.salespersonId } : {}),
           ...(freshSale.salespersonName ? { salespersonName: freshSale.salespersonName } : {}),
           originalRefNo: freshSale.invoiceNo,
           originalSaleId: freshSale.id,
+          ...(freshSale.customerId ? { customerId: freshSale.customerId } : {}),
+          ...(isValidOperationId(operationId) ? { operationId } : {}),
           createdByName: actorName,
+          createdByUid: u.uid,
           createdAt: ts,
         };
         transaction.set(txRef, txPayload);
@@ -2814,6 +3003,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ownerId: u.uid,
             costTotal: -returnedCostTotal,
             profit: -returnedProfit,
+            lineProductIds: resolvedItems.map((li) => li.productId),
             updatedAt: ts,
           });
         }
@@ -3242,12 +3432,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return null;
     try {
       const ts = nowIso();
+      const openingBalance = roundMoney(Number(payload.balance) || 0);
       const docData = {
         ...stripSensitivePublicFields(payload as unknown as Record<string, unknown>),
+        balance: openingBalance,
+        loyaltyPoints: Math.max(0, Number(payload.loyaltyPoints) || 0),
         ownerId: u.uid,
         createdAt: ts,
       };
-      const ref = await addDoc(collection(db, 'customers'), docData);
+      const ref = doc(collection(db, 'customers'));
+      const batch = writeBatch(db);
+      batch.set(ref, docData);
+      if (openingBalance !== 0) {
+        const txRef = doc(collection(db, 'transactions'));
+        batch.set(txRef, {
+          ownerId: u.uid,
+          refNo: generateCode('OPEN-'),
+          type: 'debt_payment',
+          direction: openingBalance > 0 ? 'in' : 'out',
+          walletName: 'تسويات',
+          amount: 0,
+          fee: 0,
+          partyName: String(payload.name || '').slice(0, 160),
+          category: 'رصيد افتتاحي',
+          note: `رصيد أول مدة ${openingBalance} — قيد دفتري بلا أثر خزينة`.slice(0, 490),
+          ...(payload.kind === 'supplier' ? { supplierId: ref.id } : { customerId: ref.id }),
+          createdByName: getActorDisplayName(),
+          createdByUid: u.uid,
+          createdAt: ts,
+        });
+      }
+      await batch.commit();
       pushToast(`تم تسجيل "${payload.name}" بنجاح`, 'success');
       return { id: ref.id, ...docData } as unknown as Customer;
     } catch (err) {
@@ -3284,7 +3499,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const u = await ensureUser();
     if (!u) return;
     try {
-      const { id: _id, ownerId: _o, ...rest } = patch;
+      const { id: _id, ownerId: _o, balance: _balance, loyaltyPoints: _points, ...rest } = patch;
       await updateDoc(doc(db, 'customers', id), stripSensitivePublicFields(rest as Record<string, unknown>));
       pushToast('تم تحديث بيانات الحساب', 'success');
     } catch (err) {
@@ -3340,39 +3555,93 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     amount,
     walletName,
     note,
-    direction
+    direction,
+    operationId
   ) => {
     const u = await ensureUser();
     if (!u) return;
-    const cleanAmount = Math.max(0, Number(amount) || 0);
+    const cleanAmount = roundMoney(Number(amount) || 0);
     if (cleanAmount <= 0) return;
     const ts = nowIso();
     const isSupplier = customer.kind === 'supplier';
     const dir: 'in' | 'out' =
       direction || (customer.balance < 0 ? 'out' : isSupplier ? 'out' : 'in');
     const cur = getActiveCurrencySymbol();
+    const txRef = operationDocRef('transactions', 'pay', operationId);
     try {
-      const batch = writeBatch(db);
-      const balanceDelta = dir === 'in' ? -cleanAmount : cleanAmount;
-      batch.update(doc(db, 'customers', customer.id), { balance: increment(balanceDelta) });
-      const txRef = doc(collection(db, 'transactions'));
-      batch.set(txRef, {
-        ownerId: u.uid,
-        refNo: generateCode('PAY-'),
-        type: 'debt_payment',
-        direction: dir,
-        walletName,
-        amount: cleanAmount,
-        fee: 0,
-        partyName: customer.name,
-        category: dir === 'out'
-          ? (isSupplier ? 'سداد لمورد' : 'سند صرف لعميل')
-          : (isSupplier ? 'استرداد من مورد' : 'تحصيل مديونية عميل'),
-        note: String(note || (dir === 'out' ? 'سند صرف' : 'سند قبض')).slice(0, 490),
-        createdByName: getActorDisplayName(),
-        createdAt: ts,
+      if (isValidOperationId(operationId)) {
+        const existing = await getDoc(txRef);
+        if (existing.exists()) return;
+      }
+      const candidateSales = !isSupplier && dir === 'in'
+        ? sales
+            .filter((sale) => sale.customerId === customer.id && (sale.status === 'completed' || sale.status === 'partial_returned'))
+            .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+        : [];
+      const candidatePurchases = isSupplier && dir === 'out'
+        ? transactions
+            .filter((tx) => tx.type === 'purchase' && tx.direction === 'out' && !tx.voided && (tx.supplierId === customer.id || (!tx.supplierId && tx.partyName === customer.name)))
+            .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+        : [];
+
+      await runTransaction(db, async (transaction) => {
+        const custSnap = await transaction.get(doc(db, 'customers', customer.id));
+        if (!custSnap.exists()) throw new Error('الحساب غير موجود.');
+        const freshCustomer = custSnap.data() as Customer;
+
+        const openInvoices: { id: string; refNo: string; dueAmount: number }[] = [];
+        for (const sale of candidateSales) {
+          const snap = await transaction.get(doc(db, 'sales', sale.id));
+          if (!snap.exists()) continue;
+          const fresh = snap.data() as Sale;
+          const due = roundMoney((fresh.total || 0) - (fresh.returnedValueTotal || 0) - (fresh.paidAmount || 0));
+          if (due > 0) openInvoices.push({ id: sale.id, refNo: fresh.invoiceNo, dueAmount: due });
+        }
+        for (const purchase of candidatePurchases) {
+          const snap = await transaction.get(doc(db, 'transactions', purchase.id));
+          if (!snap.exists()) continue;
+          const fresh = snap.data() as Transaction;
+          const due = roundMoney((fresh.invoiceTotal ?? fresh.amount ?? 0) - (fresh.returnedValueTotal || 0) - (fresh.amount || 0));
+          if (due > 0) openInvoices.push({ id: purchase.id, refNo: fresh.refNo, dueAmount: due });
+        }
+        const allocation = allocatePaymentToInvoices(cleanAmount, openInvoices);
+        for (const item of allocation.allocations) {
+          if (!isSupplier && dir === 'in') {
+            transaction.update(doc(db, 'sales', item.id), { paidAmount: increment(item.amount) });
+          } else if (isSupplier && dir === 'out') {
+            transaction.update(doc(db, 'transactions', item.id), { amount: increment(item.amount) });
+          }
+        }
+
+        const balanceDelta = dir === 'in' ? -cleanAmount : cleanAmount;
+        transaction.update(doc(db, 'customers', customer.id), { balance: increment(balanceDelta) });
+        transaction.set(txRef, {
+          ownerId: u.uid,
+          refNo: operationCode('PAY-', operationId),
+          type: 'debt_payment',
+          direction: dir,
+          walletName,
+          amount: cleanAmount,
+          fee: 0,
+          partyName: freshCustomer.name || customer.name,
+          category: dir === 'out'
+            ? (isSupplier ? 'سداد لمورد' : 'سند صرف لعميل')
+            : (isSupplier ? 'استرداد من مورد' : 'تحصيل مديونية عميل'),
+          note: String(note || (dir === 'out' ? 'سند صرف' : 'سند قبض')).slice(0, 490),
+          ...(isSupplier ? { supplierId: customer.id } : { customerId: customer.id }),
+          ...(allocation.allocations.length === 1 && !isSupplier
+            ? { originalSaleId: allocation.allocations[0].id, originalRefNo: allocation.allocations[0].refNo }
+            : allocation.allocations.length === 1 && isSupplier
+              ? { originalTransactionId: allocation.allocations[0].id, originalRefNo: allocation.allocations[0].refNo }
+              : {}),
+          ...(allocation.allocations.length > 0 ? { allocations: allocation.allocations } : {}),
+          ...(allocation.unallocatedAmount > 0 ? { unallocatedAmount: allocation.unallocatedAmount } : {}),
+          ...(isValidOperationId(operationId) ? { operationId } : {}),
+          createdByName: getActorDisplayName(),
+          createdByUid: u.uid,
+          createdAt: ts,
+        });
       });
-      await batch.commit();
       pushToast(
         dir === 'out'
           ? `تم صرف ${cleanAmount} ${cur} لـ ${customer.name}`
@@ -3380,7 +3649,61 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         'success'
       );
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) pushToast(msg, 'error');
       handleFirestoreError(err, OperationType.UPDATE, `customers/${customer.id}`);
+    }
+  };
+
+  const adjustCustomerBalance: StoreContextValue['adjustCustomerBalance'] = async (id, delta, reason, operationId) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    if (!isOwner && currentAppUser?.role !== 'manager') {
+      pushToast('تسوية رصيد الحساب مقصورة على المالك أو المدير.', 'error');
+      return false;
+    }
+    const cleanDelta = roundMoney(Number(delta) || 0);
+    const cleanReason = String(reason || '').trim().slice(0, 300);
+    if (cleanDelta === 0 || !cleanReason) {
+      pushToast('أدخل قيمة تسوية غير صفرية وسبباً واضحاً.', 'warning');
+      return false;
+    }
+    const txRef = operationDocRef('transactions', 'baladj', operationId);
+    try {
+      if (isValidOperationId(operationId)) {
+        const existing = await getDoc(txRef);
+        if (existing.exists()) return true;
+      }
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(doc(db, 'customers', id));
+        if (!snap.exists()) throw new Error('الحساب غير موجود.');
+        const cust = snap.data() as Customer;
+        transaction.update(doc(db, 'customers', id), { balance: increment(cleanDelta) });
+        transaction.set(txRef, {
+          ownerId: u.uid,
+          refNo: operationCode('ADJ-', operationId),
+          type: 'debt_payment',
+          direction: cleanDelta > 0 ? 'in' : 'out',
+          walletName: 'تسويات',
+          amount: 0,
+          fee: 0,
+          partyName: cust.name,
+          category: 'تسوية رصيد حساب',
+          note: `تسوية رصيد ${cleanDelta > 0 ? '+' : ''}${cleanDelta} — السبب: ${cleanReason}`.slice(0, 490),
+          ...(cust.kind === 'supplier' ? { supplierId: id } : { customerId: id }),
+          ...(isValidOperationId(operationId) ? { operationId } : {}),
+          createdByName: getActorDisplayName(),
+          createdByUid: u.uid,
+          createdAt: nowIso(),
+        });
+      });
+      pushToast('تم تسجيل قيد تسوية الرصيد', 'success');
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) pushToast(msg, 'error');
+      handleFirestoreError(err, OperationType.UPDATE, `customers/${id}`);
+      return false;
     }
   };
 
@@ -3450,7 +3773,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'products', prod.id), {
-        qty: prod.qty + qty,
+        qty: increment(qty),
         ...legacySensitiveDeletePatch('products'),
         updatedAt: ts,
       });
@@ -3463,7 +3786,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       if (isCredit && supplier) {
         batch.update(doc(db, 'customers', supplier.id), {
-          balance: supplier.balance - totalCost,
+          balance: increment(-totalCost),
         });
       }
       const txRef = doc(collection(db, 'transactions'));
@@ -3482,7 +3805,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? sanitizeTransactionNote(note, true) || ''
             : `شراء ${isCredit ? '(آجل) ' : ''}${prod.name} (×${qty})`
         ).slice(0, 480),
+        items: [{ productId: prod.id, sku: prod.sku || '', name: prod.name, qty, unitPrice: 0 }],
+        invoiceTotal: totalCost,
+        returnedValueTotal: 0,
+        ...(supplier ? { supplierId: supplier.id } : {}),
         createdByName: getActorDisplayName(),
+        createdByUid: u.uid,
         createdAt: ts,
       });
       if (canWriteCostsSessionFlag) {
@@ -3491,6 +3819,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           costTotal: totalCost,
           purchaseUnitCosts: [unitCost],
           priorCostPrices: [Math.max(0, Number(prod.costPrice) || 0)],
+          lineProductIds: [prod.id],
           updatedAt: ts,
         });
       }
@@ -3583,7 +3912,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
         ],
         invoiceTotal: totalRefund,
+        ...(supplier ? { supplierId: supplier.id } : {}),
         createdByName: getActorDisplayName(),
+        createdByUid: u.uid,
         createdAt: ts,
       };
       batch.set(txRef, txPayload);
@@ -3704,6 +4035,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     walletName,
     note,
     createdAt,
+    operationId,
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
@@ -3714,7 +4046,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const valid = items.filter((i) => i.qty > 0).slice(0, 100);
     if (valid.length === 0) return null;
     const ts = resolveInvoiceTimestamp(createdAt);
-    const refNo = generateCode('PUR-');
+    const refNo = operationCode('PUR-', operationId);
     const subtotal = valid.reduce((s, i) => s + i.qty * i.unitCost, 0);
     const cleanDiscount = Math.min(subtotal, Math.max(0, Number(discount) || 0));
     const cleanExtraList = Array.isArray(extraCharges)
@@ -3736,8 +4068,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     const cur = getActiveCurrencySymbol();
 
+    const txRef = operationDocRef('transactions', 'purchase', operationId);
     try {
-      const batch = writeBatch(db);
+      if (isValidOperationId(operationId)) {
+        const existing = await getDoc(txRef);
+        if (existing.exists()) {
+          const data = existing.data() as Omit<Transaction, 'id'>;
+          if (data.ownerId === u.uid && data.operationId === operationId) return { id: txRef.id, ...data };
+          throw new Error('مفتاح العملية مستخدم لفاتورة أخرى — أعد فتح المسودة وحاول من جديد.');
+        }
+      }
+      const created = await runTransaction(db, async (transaction) => {
+      const freshProducts = new Map<string, Product>();
+      const freshCosts = new Map<string, number>();
+      for (const pid of new Set(valid.map((i) => i.productId))) {
+        const snap = await transaction.get(doc(db, 'products', pid));
+        if (snap.exists()) freshProducts.set(pid, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) } as Product);
+        const finSnap = await transaction.get(doc(db, 'productFinancials', pid));
+        if (finSnap.exists()) freshCosts.set(pid, Math.max(0, Number((finSnap.data() as { costPrice?: number }).costPrice) || 0));
+      }
+      if (supplier) {
+        const supplierSnap = await transaction.get(doc(db, 'customers', supplier.id));
+        if (!supplierSnap.exists()) throw new Error('المورد غير موجود.');
+      }
+      const batch = transaction as unknown as ReturnType<typeof writeBatch>;
       const netFactor = subtotal > 0 ? netTotal / subtotal : 1;
       const agg = new Map<string, { addQty: number; rawTotal: number }>();
       valid.forEach((it) => {
@@ -3748,10 +4102,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       });
       agg.forEach(({ addQty, rawTotal }, pid) => {
-        const prod = products.find((p) => p.id === pid);
+        const prod = freshProducts.get(pid) || products.find((p) => p.id === pid);
         if (prod) {
           const oldQty = Math.max(0, Number(prod.qty) || 0);
-          const oldCost = Math.max(0, Number(prod.costPrice) || 0);
+          const oldCost = freshCosts.has(pid) ? freshCosts.get(pid)! : Math.max(0, Number(prod.costPrice) || 0);
           const incomingNetTotal = Math.max(0, rawTotal * netFactor);
           const totalQty = oldQty + addQty;
           const nextAvgCost =
@@ -3800,6 +4154,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           unitPrice: 0,
         })),
         invoiceTotal: netTotal,
+        returnedValueTotal: 0,
+        ...(supplier ? { supplierId: supplier.id } : {}),
+        ...(isValidOperationId(operationId) ? { operationId } : {}),
         discountAmount: cleanDiscount,
         extraChargesTotal: cleanExtra,
         ...(cleanExtraList.length > 0 ? { extraCharges: cleanExtraList } : {}),
@@ -3814,17 +4171,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ownerId: u.uid,
           costTotal: netTotal,
           purchaseUnitCosts: valid.map((i) => Math.round(i.unitCost * netFactor * 100) / 100),
-          priorCostPrices: valid.map((i) => {
-            const prod = products.find((p) => p.id === i.productId);
-            return prod ? Math.max(0, Number(prod.costPrice) || 0) : 0;
-          }),
+          priorCostPrices: valid.map((i) => freshCosts.has(i.productId) ? freshCosts.get(i.productId)! : Math.max(0, Number(products.find((p) => p.id === i.productId)?.costPrice) || 0)),
+          lineProductIds: valid.map((i) => i.productId),
           updatedAt: ts,
         });
       }
 
-      await batch.commit();
-      pushToast(`تم اعتماد فاتورة الشراء ${refNo} (${valid.length} صنف) وحساب متوسط التكلفة المرجح بنجاح!`, 'success');
       return { id: txRef.id, ...txPayload };
+      });
+      pushToast(`تم اعتماد فاتورة الشراء ${refNo} (${valid.length} صنف) وحساب متوسط التكلفة المرجح بنجاح!`, 'success');
+      return created;
     } catch (err) {
       pushToast('تعذّر حفظ فاتورة الشراء — راجع البيانات أو الصلاحيات وأعد المحاولة', 'error');
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
@@ -3940,6 +4296,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     supplierId,
     walletName,
     note,
+    operationId,
   }) => {
     const u = await ensureUser();
     if (!u || items.length === 0) return null;
@@ -3953,17 +4310,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const isCredit = refundMode === 'credit';
     const matchedSupplier =
       (supplierId ? customers.find((c) => c.id === supplierId) : undefined) ||
+      (purchaseTx.supplierId ? customers.find((c) => c.id === purchaseTx.supplierId) : undefined) ||
       customers.find((c) => c.kind === 'supplier' && c.name === purchaseTx.partyName);
-    if (isCredit && !matchedSupplier) {
-      pushToast('يجب اختيار مورد مسجل لخصم مرتجع الشراء من حسابه.', 'warning');
-      return null;
-    }
 
     const ts = nowIso();
     const actorName = getActorDisplayName();
     const cur = getActiveCurrencySymbol();
     const purRef = doc(db, 'transactions', purchaseTx.id);
-    const retTxRef = doc(collection(db, 'transactions'));
+    const retTxRef = operationDocRef('transactions', 'purchret', operationId);
 
     try {
       const createdTx = await runTransaction(db, async (transaction) => {
@@ -3972,6 +4326,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           throw new Error('لم يتم العثور على فاتورة الشراء.');
         }
         const freshPur = { id: purSnap.id, ...(purSnap.data() as Omit<Transaction, 'id'>) };
+        const finSnap = await transaction.get(doc(db, 'transactionFinancials', purchaseTx.id));
+        const purchaseFin = finSnap.exists() ? (finSnap.data() as TransactionFinancialDoc) : null;
         if (freshPur.voided) {
           throw new Error('هذه الفاتورة ملغاة ولا يمكن عمل مرتجع عليها.');
         }
@@ -3999,12 +4355,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             throw new Error(`الكمية المطلوبة أكبر من المتاح للمرتجع (المتاح: ${available})`);
           }
           purItems[matchIdx] = { ...line, returnedQty: alreadyRet + reqQty };
+          const isolatedUnitCost = purchaseFin?.purchaseUnitCosts?.[matchIdx];
+          const legacyUnitCost = Number(line.unitPrice);
+          if (!(typeof isolatedUnitCost === 'number' && Number.isFinite(isolatedUnitCost)) && !(Number.isFinite(legacyUnitCost) && legacyUnitCost > 0)) {
+            throw new Error(`لا توجد تكلفة شراء تاريخية مسجلة للصنف "${line.name}" — لن يُحسب المرتجع بصفر.`);
+          }
           resolvedItems.push({
             productId: line.productId,
             sku: line.sku || '',
             name: line.name,
             qty: reqQty,
-            unitPrice: line.unitPrice,
+            unitPrice: typeof isolatedUnitCost === 'number' && Number.isFinite(isolatedUnitCost)
+              ? Math.max(0, isolatedUnitCost)
+              : legacyUnitCost,
           });
         }
 
@@ -4012,7 +4375,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           throw new Error('لم يتم تحديد أي كمية صالحة لمرتجع الشراء.');
         }
 
-        const totalRefund = Math.round(resolvedItems.reduce((s, i) => s + i.qty * i.unitPrice, 0) * 100) / 100;
+        const totalRefund = roundMoney(resolvedItems.reduce((sum, i) => sum + i.qty * i.unitPrice, 0));
+        const allocation = allocateInvoiceReturn({
+          invoiceTotal: freshPur.invoiceTotal ?? totalRefund,
+          netPaidAmount: freshPur.amount || 0,
+          returnedValueTotal: freshPur.returnedValueTotal || 0,
+          refundValue: totalRefund,
+          refundMode,
+        });
+        const effectiveSupplierId = freshPur.supplierId || matchedSupplier?.id;
+        if (allocation.balanceReduction > 0 && !effectiveSupplierId) {
+          throw new Error('يوجد جزء آجل من مرتجع الشراء ولا يوجد مورد مسجل لخصمه من حسابه.');
+        }
 
         // Read products & supplier before writes
         const deductMap = new Map<string, number>();
@@ -4038,8 +4412,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         let supRef: ReturnType<typeof doc> | null = null;
         let freshSupBalance = 0;
-        if (isCredit && matchedSupplier) {
-          supRef = doc(db, 'customers', matchedSupplier.id);
+        if (allocation.balanceReduction > 0 && effectiveSupplierId) {
+          supRef = doc(db, 'customers', effectiveSupplierId);
           const sSnap = await transaction.get(supRef);
           if (!sSnap.exists()) {
             throw new Error('لم يتم العثور على حساب المورد.');
@@ -4057,12 +4431,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           // refund math and the isolated transactionFinancials doc.
           items: publicTransactionLineItems(purItems as unknown as Record<string, unknown>[], true),
           returnStatus: nextReturnStatus,
+          amount: allocation.nextNetPaid,
+          returnedValueTotal: allocation.nextReturnedValueTotal,
           ...legacySensitiveDeletePatch('transactions'),
         });
 
         for (const ps of prodSnaps) {
           const nextQty = Math.max(0, Number(ps.data.qty || 0) - ps.subQty);
-          const patch: Record<string, unknown> = { qty: nextQty, ...legacySensitiveDeletePatch('products'), updatedAt: ts };
+          const patch: Record<string, unknown> = { qty: increment(-ps.subQty), ...legacySensitiveDeletePatch('products'), updatedAt: ts };
           if (nextQty <= 0 && ps.data.showInStore) {
             patch.showInStore = false;
             transaction.delete(doc(db, 'publicStoreItems', ps.ref.id));
@@ -4070,28 +4446,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           transaction.update(ps.ref, patch);
         }
 
-        if (supRef && isCredit && totalRefund > 0) {
+        if (supRef && allocation.balanceReduction > 0) {
           transaction.update(supRef, {
-            balance: Math.round((freshSupBalance + totalRefund) * 100) / 100,
+            balance: increment(allocation.balanceReduction),
           });
         }
 
         const summaryText = resolvedItems.map((i) => `${i.name} (×${i.qty})`).join('، ');
         const txPayload: Omit<Transaction, 'id'> = {
           ownerId: u.uid,
-          refNo: generateCode('PRET-'),
+          refNo: operationCode('PRET-', operationId),
           type: 'purchase',
           direction: 'in',
           walletName,
-          amount: isCredit ? 0 : totalRefund,
+          amount: allocation.cashRefund,
           fee: 0,
           partyName: matchedSupplier?.name || freshPur.partyName || 'مورد',
-          category: isCredit ? 'مرتجع شراء (خصم من حساب المورد)' : 'مرتجع شراء نقدي',
+          category: allocation.creditDeduction > 0 && allocation.cashRefund > 0
+            ? 'مرتجع شراء (خصم مديونية + نقدي)'
+            : allocation.creditDeduction > 0
+              ? 'مرتجع شراء (خصم من حساب المورد)'
+              : 'مرتجع شراء نقدي',
           note: `${note ? `${sanitizeTransactionNote(note, true) || ''} — ` : ''}مرتجع شراء من ${freshPur.refNo}: ${summaryText} = ${totalRefund.toLocaleString('en-US')} ${cur}`.slice(0, 480),
           items: resolvedItems.slice(0, 100).map((li) => ({ ...li, unitPrice: 0 })),
           invoiceTotal: totalRefund,
           originalRefNo: freshPur.refNo,
+          originalTransactionId: freshPur.id,
+          ...(effectiveSupplierId ? { supplierId: effectiveSupplierId } : {}),
+          ...(isValidOperationId(operationId) ? { operationId } : {}),
           createdByName: actorName,
+          createdByUid: u.uid,
           createdAt: ts,
         };
         transaction.set(retTxRef, txPayload);
@@ -4100,6 +4484,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ownerId: u.uid,
             costTotal: -totalRefund,
             purchaseUnitCosts: resolvedItems.slice(0, 100).map((li) => li.unitPrice),
+            lineProductIds: resolvedItems.slice(0, 100).map((li) => li.productId || ''),
             updatedAt: ts,
           });
         }
@@ -4286,23 +4671,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           throw new Error('تم عمل مرتجع جزئي أو كلي على هذه الفاتورة — استخدم مرتجع شراء بدلاً من الإلغاء الكامل.');
         }
 
+        const finSnap = await trx.get(doc(db, 'transactionFinancials', purchaseTxId));
+        const purchaseFin = finSnap.exists() ? (finSnap.data() as TransactionFinancialDoc) : null;
         const purchaseItems = purchaseData.items || [];
         const qtyByProd = new Map<string, number>();
         const priorCostByProd = new Map<string, number>();
-        for (const it of purchaseItems) {
-          if (!it.productId || (it as { isService?: boolean }).isService) continue;
+        const purchaseValueByProd = new Map<string, number>();
+        purchaseItems.forEach((it, idx) => {
+          if (!it.productId || (it as { isService?: boolean }).isService) return;
           const q = Math.max(0, Number(it.qty) || 0);
           if (q > 0) qtyByProd.set(it.productId, (qtyByProd.get(it.productId) || 0) + q);
-          if (it.priorCostPrice === undefined) {
+          const prior = purchaseFin?.priorCostPrices?.[idx] ?? it.priorCostPrice;
+          const unit = purchaseFin?.purchaseUnitCosts?.[idx] ?? (Number(it.unitPrice) > 0 ? Number(it.unitPrice) : undefined);
+          if (prior === undefined || unit === undefined) {
             missingSnapshotWarning = true;
-          } else if (!priorCostByProd.has(it.productId)) {
-            priorCostByProd.set(it.productId, Math.max(0, Number(it.priorCostPrice) || 0));
+          } else {
+            if (!priorCostByProd.has(it.productId)) priorCostByProd.set(it.productId, Math.max(0, Number(prior) || 0));
+            purchaseValueByProd.set(it.productId, (purchaseValueByProd.get(it.productId) || 0) + q * Math.max(0, Number(unit) || 0));
           }
+        });
+        if (missingSnapshotWarning) {
+          throw new Error('لا توجد تكلفة شراء/تكلفة سابقة تاريخية كاملة لهذه الفاتورة — لن يُلغى الشراء مع ترك متوسط تكلفة خاطئ.');
         }
 
-        const prodSnaps = new Map<string, { exists: boolean; qty: number; name: string; isService: boolean }>();
+        const prodSnaps = new Map<string, { exists: boolean; qty: number; name: string; isService: boolean; costPrice: number }>();
         for (const pid of qtyByProd.keys()) {
           const pSnap = await trx.get(doc(db, 'products', pid));
+          const finProductSnap = await trx.get(doc(db, 'productFinancials', pid));
+          const currentCost = finProductSnap.exists()
+            ? Math.max(0, Number((finProductSnap.data() as { costPrice?: number }).costPrice) || 0)
+            : 0;
           if (pSnap.exists()) {
             const pData = pSnap.data() as Product;
             prodSnaps.set(pid, {
@@ -4310,9 +4708,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               qty: Math.max(0, Number(pData.qty) || 0),
               name: pData.name || pid,
               isService: Boolean(pData.isService),
+              costPrice: currentCost,
             });
           } else {
-            prodSnaps.set(pid, { exists: false, qty: 0, name: pid, isService: false });
+            prodSnaps.set(pid, { exists: false, qty: 0, name: pid, isService: false, costPrice: currentCost });
           }
         }
 
@@ -4331,16 +4730,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         const invTotal = Math.max(0, Number(purchaseData.invoiceTotal ?? purchaseData.amount) || 0);
         const paidAmt = Math.max(0, Number(purchaseData.amount) || 0);
-        const remainingDebt = Math.max(0, invTotal - paidAmt);
+        const remainingDebt = Math.max(0, roundMoney(invTotal - (purchaseData.returnedValueTotal || 0) - paidAmt));
 
-        const matchedSupplier =
-          remainingDebt > 0 && purchaseData.partyName
-            ? customers.find(
-                (c) =>
-                  c.kind === 'supplier' &&
-                  c.name.trim().toLowerCase() === purchaseData.partyName.trim().toLowerCase()
-              )
-            : undefined;
+        const matchedSupplier = remainingDebt > 0
+          ? (purchaseData.supplierId
+              ? customers.find((c) => c.id === purchaseData.supplierId)
+              : customers.find(
+                  (c) =>
+                    c.kind === 'supplier' &&
+                    c.name.trim().toLowerCase() === String(purchaseData.partyName || '').trim().toLowerCase()
+                ))
+          : undefined;
+        if (remainingDebt > 0 && !matchedSupplier) {
+          throw new Error('يوجد دين متبقٍ على فاتورة الشراء ولا يمكن تحديد المورد بثقة — اربط الفاتورة بمورد قبل الإلغاء.');
+        }
         let supplierExists = false;
         if (matchedSupplier) {
           const sSnap = await trx.get(doc(db, 'customers', matchedSupplier.id));
@@ -4363,10 +4766,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             depletedStoreIds.push(pid);
           }
           trx.update(doc(db, 'products', pid), prodUpdate);
-          if (!missingSnapshotWarning && priorCostByProd.has(pid) && canWriteCostsSessionFlag) {
+          if (priorCostByProd.has(pid) && canWriteCostsSessionFlag) {
+            const currentQty = info?.qty || 0;
+            const currentCost = info?.costPrice || 0;
+            const removedValue = purchaseValueByProd.get(pid) || 0;
+            const nextCost = currentQty > subQty
+              ? Math.max(0, roundMoney((currentQty * currentCost - removedValue) / (currentQty - subQty)))
+              : Math.max(0, Number(priorCostByProd.get(pid)) || 0);
             trx.set(doc(db, 'productFinancials', pid), {
               ownerId: u.uid,
-              costPrice: Math.max(0, Number(priorCostByProd.get(pid)) || 0),
+              costPrice: nextCost,
               updatedAt: ts,
             }, { merge: true });
           }
@@ -4400,8 +4809,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           note: `قيد عكسي لإلغاء فاتورة الشراء ${purchaseData.refNo} — السبب: ${cleanReason}`.slice(0, 490),
           invoiceTotal: invTotal,
           originalRefNo: purchaseData.refNo,
+          originalTransactionId: purchaseTxId,
+          ...(purchaseData.supplierId ? { supplierId: purchaseData.supplierId } : matchedSupplier ? { supplierId: matchedSupplier.id } : {}),
           reversesRefNo: purchaseData.refNo,
           createdByName: actorName,
+          createdByUid: u.uid,
           createdAt: ts,
         };
         trx.set(revRef, revPayload);
@@ -4409,6 +4821,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           trx.set(doc(db, 'transactionFinancials', revRef.id), {
             ownerId: u.uid,
             costTotal: -invTotal,
+            lineProductIds: purchaseItems.map((it) => it.productId || ''),
             updatedAt: ts,
           });
         }
@@ -4429,11 +4842,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       });
 
-      if (missingSnapshotWarning) {
-        pushToast(
-          `تم إلغاء فاتورة الشراء ${voidRefNo} بنجاح (عُكس المخزون ورصيد المورد والخزينة). ملاحظة: لم يتم استرجاع متوسط التكلفة القديم لعدم وجود لقطة سابقة على الفاتورة.`,
-          'warning'
-        );
+      if (false) {
+        pushToast('', 'warning');
       } else {
         pushToast(`تم إلغاء فاتورة الشراء بقيد عكسي ${voidRefNo} وعكس المخزون ورصيد المورد والخزينة!`, 'success');
       }
@@ -4510,12 +4920,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast('اختر خزينتين مختلفتين وأدخل مبلغاً صحيحاً', 'warning');
       return false;
     }
+    const sourceBalance = transactions
+      .filter((tx) => tx.walletName === payload.fromWallet && !tx.voided)
+      .reduce((sum, tx) => sum + (tx.direction === 'in' ? tx.amount : -(tx.amount + (tx.fee || 0))), 0);
+    if (sourceBalance + 0.01 < amount + fee) {
+      pushToast(`رصيد خزينة "${payload.fromWallet}" الحالي لا يكفي للتحويل والرسوم.`, 'error');
+      return false;
+    }
     const ts = nowIso();
-    const refBase = generateCode('TRF-');
+    const refBase = operationCode('TRF-', payload.operationId);
     const cur = getActiveCurrencySymbol();
     try {
+      const outRef = operationDocRef('transactions', 'trfout', payload.operationId);
+      const inRef = operationDocRef('transactions', 'trfin', payload.operationId);
+      if (isValidOperationId(payload.operationId)) {
+        const existing = await getDoc(outRef);
+        if (existing.exists()) return true;
+      }
       const batch = writeBatch(db);
-      batch.set(doc(collection(db, 'transactions')), {
+      batch.set(outRef, {
         ownerId: u.uid,
         refNo: `${refBase}-OUT`,
         type: 'transfer',
@@ -4526,10 +4949,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: effectiveTo,
         category: 'تحويل بين الخزائن',
         note: payload.note || `تحويل صادر إلى ${effectiveTo}`,
+        ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
         createdByName: getActorDisplayName(),
+        createdByUid: u.uid,
         createdAt: ts,
       });
-      batch.set(doc(collection(db, 'transactions')), {
+      batch.set(inRef, {
         ownerId: u.uid,
         refNo: `${refBase}-IN`,
         type: 'transfer',
@@ -4540,7 +4965,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         partyName: payload.fromWallet,
         category: 'تحويل بين الخزائن',
         note: payload.note || `تحويل وارد من ${payload.fromWallet}`,
+        ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
         createdByName: getActorDisplayName(),
+        createdByUid: u.uid,
         createdAt: ts,
       });
       await batch.commit();
@@ -4751,7 +5178,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const u = await ensureUser();
     if (!u) return false;
     try {
-      const { ownerPinHash: _h, ownerPinSalt: _s, ...safePatch } = patch;
+      const { ownerPinHash: _h, ownerPinSalt: _s, ...safePatch } = patch as Partial<ShopSettings> & { ownerPinHash?: string; ownerPinSalt?: string };
       const nextWallets = safePatch.wallets ?? settings.wallets;
       const derivedCsv = (
         Array.isArray(nextWallets) && nextWallets.length > 0
@@ -4783,7 +5210,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (typeof cleanMerged.fontScale === 'number' && typeof document !== 'undefined') {
         document.documentElement.style.fontSize = `${cleanMerged.fontScale}%`;
       }
-      await setDoc(doc(db, 'settings', u.uid), cleanMerged, { merge: true });
+      await setDoc(doc(db, 'settings', u.uid), { ...cleanMerged, ownerPinHash: deleteField(), ownerPinSalt: deleteField() }, { merge: true });
       await syncPublicStoreInfoDoc(u.uid, cleanMerged);
       pushToast('تم حفظ الإعدادات وتطبيقها على كامل السيستم بنجاح', 'success');
       return true;
@@ -4810,6 +5237,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         },
         { merge: true }
       );
+      await setDoc(doc(db, 'settings', ownerId), { ownerPinHash: deleteField(), ownerPinSalt: deleteField() }, { merge: true }).catch(() => {});
       pushToast(pinHash ? 'تم حفظ رمز قفل المالك بنجاح' : 'تم إلغاء رمز قفل المالك', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `ownerSecrets/${ownerId}`);
@@ -4875,6 +5303,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // isolated financial/private docs absent from the backup are deleted
       // explicitly instead of leaving stale values behind.
       const ops: { col: string; id?: string; data?: Record<string, unknown>; delete?: boolean }[] = [];
+      const collectionsToCheck: [string, unknown][] = [
+        ['products', backup.products], ['customers', backup.customers], ['repairs', backup.repairs],
+        ['staff', backup.staff], ['sales', backup.sales], ['installments', backup.installments],
+        ['transactions', backup.transactions],
+      ];
+      for (const [name, rows] of collectionsToCheck) {
+        if (!Array.isArray(rows)) continue;
+        const seen = new Set<string>();
+        for (const row of rows as { id?: unknown }[]) {
+          if (!isValidDocId(row?.id)) {
+            throw new Error(`النسخة تحتوي سجلاً بلا معرّف صالح في ${name} — أُوقفت الاستعادة قبل أي كتابة.`);
+          }
+          if (seen.has(row.id)) {
+            throw new Error(`النسخة تحتوي معرّفاً مكرراً في ${name} — أُوقفت الاستعادة قبل أي كتابة.`);
+          }
+          seen.add(row.id);
+        }
+      }
+      const existingTxById = new Map(transactions.map((tx) => [tx.id, tx]));
+      for (const tx of Array.isArray(backup.transactions) ? backup.transactions : []) {
+        const existing = existingTxById.get(tx.id);
+        if (existing && (existing.refNo !== tx.refNo || existing.type !== tx.type || existing.createdAt !== tx.createdAt)) {
+          throw new Error('تتعارض النسخة مع حركات مالية قائمة بمعرّفاتها نفسها — استعد في قاعدة معزولة أو استخدم النسخ المُدار.');
+        }
+      }
+      const existingSaleById = new Map(sales.map((sale) => [sale.id, sale]));
+      for (const sale of Array.isArray(backup.sales) ? backup.sales : []) {
+        const existing = existingSaleById.get(sale.id);
+        if (existing && (existing.invoiceNo !== sale.invoiceNo || existing.createdAt !== sale.createdAt)) {
+          throw new Error('تتعارض النسخة مع فواتير قائمة بمعرّفاتها نفسها — استعد في قاعدة معزولة أو استخدم النسخ المُدار.');
+        }
+      }
 
       if (Array.isArray(backup.products)) {
         const validWarehouses = new Set(['devices', 'accessories', 'parts', 'assets']);
@@ -4914,11 +5374,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               updatedAt: ts,
             },
           });
-          if (isValidDocId(p.id)) {
+          if (isValidDocId(p.id) && typeof p.costPrice === 'number' && Number.isFinite(p.costPrice)) {
             ops.push({
               col: 'productFinancials',
               id: p.id,
-              data: { ownerId: u.uid, costPrice: clampNum(p.costPrice ?? 0), updatedAt: ts },
+              data: { ownerId: u.uid, costPrice: clampNum(p.costPrice), updatedAt: ts },
             });
           }
         });
@@ -4993,16 +5453,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               updatedAt: ts,
             },
           });
-          if (isValidDocId(r.id)) {
+          if (isValidDocId(r.id) && (typeof r.partsCost === 'number' || (Array.isArray(r.partsLog) && r.partsLog.some((pl) => typeof pl.cost === 'number')))) {
             ops.push({
               col: 'repairFinancials',
               id: r.id,
               data: {
                 ownerId: u.uid,
-                partsCost: clampNum(r.partsCost ?? 0),
+                ...(typeof r.partsCost === 'number' ? { partsCost: clampNum(r.partsCost) } : {}),
                 ...(Array.isArray(r.partsLog)
-                  ? { lineCosts: r.partsLog.slice(0, 50).map((pl) => clampNum(pl.cost ?? 0)) }
-                  : { lineCosts: deleteField() }),
+                  ? {
+                      lineCosts: r.partsLog.slice(0, 50).map((pl) => clampNum(pl.cost ?? 0)),
+                      lineProductIds: r.partsLog.slice(0, 50).map((pl) => String((pl as { productId?: string }).productId || '')),
+                    }
+                  : {}),
                 updatedAt: ts,
               },
             });
@@ -5057,28 +5520,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             },
           });
           if (isValidDocId(sid)) {
-            ops.push({
-              col: 'saleFinancials',
-              id: sid,
-              data: {
-                ownerId: u.uid,
-                costTotal: clampNum(sCost ?? 0),
-                profit: clampNum(sProfit ?? 0, -1000000000, 1000000000),
-                ...(Array.isArray(sItems)
-                  ? { lineCosts: sItems.slice(0, 100).map((li) => clampNum(li.costPrice ?? 0)) }
-                  : { lineCosts: deleteField() }),
-                updatedAt: ts,
-              },
-            });
-            if (typeof sNote === 'string' && sNote.trim()) {
+            const hasSaleCosts = typeof sCost === 'number' || typeof sProfit === 'number' ||
+              (Array.isArray(sItems) && sItems.some((li) => typeof li.costPrice === 'number'));
+            if (hasSaleCosts) {
+              ops.push({
+                col: 'saleFinancials',
+                id: sid,
+                data: {
+                  ownerId: u.uid,
+                  ...(typeof sCost === 'number' ? { costTotal: clampNum(sCost) } : {}),
+                  ...(typeof sProfit === 'number' ? { profit: clampNum(sProfit, -1000000000, 1000000000) } : {}),
+                  ...(Array.isArray(sItems)
+                    ? {
+                        lineCosts: sItems.slice(0, 100).map((li) => clampNum(li.costPrice ?? 0)),
+                        lineProductIds: sItems.slice(0, 100).map((li) => String(li.productId || '')),
+                      }
+                    : {}),
+                  updatedAt: ts,
+                },
+              });
+            }
+            if (typeof sNote === 'string') {
               ops.push({
                 col: 'salePrivateNotes',
                 id: sid,
                 data: { ownerId: u.uid, internalNote: sNote.trim().slice(0, 500), updatedAt: ts },
               });
-            } else {
-              // No note in backup: delete any stale private note explicitly.
-              ops.push({ col: 'salePrivateNotes', id: sid, delete: true });
             }
           }
         });
@@ -5144,14 +5611,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 hasFin = true;
               }
             }
+            if (Array.isArray(t.items) && t.items.length > 0) {
+              finData.lineProductIds = t.items.map((li) => String(li?.productId || ''));
+            }
             if (hasFin && canWriteCostsSessionFlag) {
-              // Clear any stale isolated fields the backup does not carry.
-              for (const field of ['costTotal', 'profit', 'priorCostPrices', 'purchaseUnitCosts']) {
-                if (!(field in finData)) finData[field] = deleteField();
-              }
               ops.push({ col: 'transactionFinancials', id: safeId, data: finData });
-            } else if (!hasFin) {
-              ops.push({ col: 'transactionFinancials', id: safeId, delete: true });
             }
           }
         });
@@ -5173,7 +5637,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (backup.settings && typeof backup.settings === 'object') {
-        const { ownerPinHash: _h, ownerPinSalt: _s, ...safeSettings } = backup.settings;
+        const { ownerPinHash: _h, ownerPinSalt: _s, ...safeSettings } = backup.settings as ShopSettings & { ownerPinHash?: string; ownerPinSalt?: string };
         const mergedSettings: ShopSettings = {
           ...DEFAULT_SETTINGS,
           ...settings,
@@ -5185,7 +5649,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const cleanSettings = Object.fromEntries(
           Object.entries(mergedSettings).filter(([k, v]) => v !== undefined && k !== 'ownerPinHash' && k !== 'ownerPinSalt')
         ) as ShopSettings;
-        await setDoc(doc(db, 'settings', u.uid), cleanSettings, { merge: true });
+        await setDoc(doc(db, 'settings', u.uid), { ...cleanSettings, ownerPinHash: deleteField(), ownerPinSalt: deleteField() }, { merge: true });
         await syncPublicStoreInfoDoc(u.uid, cleanSettings);
         totalRestored += 1;
       }
@@ -5193,8 +5657,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pushToast(`تم استرجاع النسخة الاحتياطية بنجاح (${totalRestored} سجل)`, 'success');
       return totalRestored;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (totalRestored > 0) {
+        pushToast(`فشلت الاستعادة جزئياً بعد التزام ${totalRestored} سجل — لا تعتبرها مكتملة، وراجع البيانات قبل أي إعادة.`, 'error');
+      } else if (msg) {
+        pushToast(msg, 'error');
+      }
       handleFirestoreError(err, OperationType.WRITE, 'backup_restore');
-      return 0;
+      return totalRestored;
     }
   };
 
@@ -5258,8 +5728,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return unique;
   }, [settings.branches, isOwner, currentAppUser?.allowedWarehouses]);
 
-  const ownerPinHash = ownerSecretsPin.pinHash || settings.ownerPinHash || '';
-  const ownerPinSalt = ownerSecretsPin.pinSalt || settings.ownerPinSalt || '';
+  const ownerPinHash = ownerSecretsPin.pinHash || '';
+  const ownerPinSalt = ownerSecretsPin.pinSalt || '';
 
   const logAudit: StoreContextValue['logAudit'] = async (
     action,
@@ -5453,6 +5923,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateCustomer,
       deleteCustomer,
       collectCustomerPayment,
+      adjustCustomerBalance,
       getCustomerLastPrice,
       addTransaction,
       transferBetweenWallets,

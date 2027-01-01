@@ -152,8 +152,8 @@ test('StoreContext wires strict, awaited, queued sync and deleteField cleanup', 
   assert.match(storeCtx, /legacySensitiveDeletePatch\('repairs'\)/);
   assert.match(storeCtx, /legacySensitiveDeletePatch\('products'\)/);
   assert.match(storeCtx, /legacySensitiveDeletePatch\('transactions'\)/);
-  assert.match(storeCtx, /ops\.push\(\{ col: 'salePrivateNotes', id: sid, delete: true \}\)/);
-  assert.match(storeCtx, /ops\.push\(\{ col: 'transactionFinancials', id: safeId, delete: true \}\)/);
+  assert.doesNotMatch(storeCtx, /ops\.push\(\{ col: 'salePrivateNotes', id: sid, delete: true \}\)/);
+  assert.doesNotMatch(storeCtx, /ops\.push\(\{ col: 'transactionFinancials', id: safeId, delete: true \}\)/);
 
   // Restore stays owner-only.
   assert.match(

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_ROLE_TABS, useStore } from '../context/StoreContext';
 import { buildWhatsAppUrl, formatDateAr, formatEGP } from '../utils/format';
+import { useOperationId } from '../utils/operationId';
 import { SmartDataTable } from '../components/SmartDataTable';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
 import type { AppUser, AppUserRole, Customer, NavSection, StaffMember } from '../types';
@@ -108,6 +109,7 @@ export function CustomersAndStaffPage({
   const [filter, setFilter] = useState<string>(initialBlacklistOnly ? 'blacklist' : 'all');
   const [hideZeroBalance, setHideZeroBalance] = useState(false);
   const [search, setSearch] = useState('');
+  const operationId = useOperationId();
   const [showAddCust, setShowAddCust] = useState(false);
   const [editingCust, setEditingCust] = useState<Customer | null>(null);
   const [payTarget, setPayTarget] = useState<Customer | null>(null);
@@ -871,9 +873,12 @@ export function CustomersAndStaffPage({
                   <input
                     type="number"
                     value={custForm.balance}
-                    onChange={(e) => setCustForm({ ...custForm, balance: Number(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    readOnly={Boolean(editingCust)}
+                    title={editingCust ? 'الرصيد لا يُعدّل من بطاقة الحساب — استخدم سند قبض/صرف أو قيد تسوية موثقاً' : undefined}
+                    onChange={(e) => { if (!editingCust) setCustForm({ ...custForm, balance: Number(e.target.value) || 0 }); }}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold read-only:opacity-60"
                   />
+                  {editingCust && <span className="text-[10px] text-slate-400">للقراءة فقط — التصحيح بسند أو قيد تسوية بسبب واضح.</span>}
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 mb-1">الرقم الضريبي (اختياري)</label>
@@ -949,7 +954,8 @@ export function CustomersAndStaffPage({
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (payAmount <= 0) return;
-                await collectCustomerPayment(payTarget, payAmount, payWallet, '');
+                await collectCustomerPayment(payTarget, payAmount, payWallet, '', undefined, operationId.current());
+                operationId.reset();
                 setPayTarget(null);
               }}
               className="w-full max-w-sm bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-3 text-xs"
