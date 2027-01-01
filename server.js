@@ -97,6 +97,14 @@ function createTestFinancialSyncAdapter() {
       store[col][String(id)] = structuredClone(data);
       persist();
     },
+    async createDocIfAbsent(col, id, data) {
+      if (!store[col] || typeof store[col] !== 'object') store[col] = {};
+      const key = String(id);
+      if (Object.prototype.hasOwnProperty.call(store[col], key)) return false;
+      store[col][key] = structuredClone(data);
+      persist();
+      return true;
+    },
   };
 }
 
