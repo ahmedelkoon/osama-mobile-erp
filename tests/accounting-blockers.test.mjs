@@ -336,3 +336,17 @@ test('voucher audit, staff ledger, salary pay and settlement UI are wired', () =
   assert.match(staffPage, /قيد تسوية رصيد/);
   assert.match(rules, /match \/staffMovements\/\{movementId\}/);
 });
+
+
+test('voiding a receipt caps invoice allocation reversal and voids linked salary movement', () => {
+  const store = readFileSync(new URL('../src/context/StoreContext.tsx', import.meta.url), 'utf8');
+  const types = readFileSync(new URL('../src/types.ts', import.meta.url), 'utf8');
+  const staffPage = readFileSync(new URL('../src/pages/CustomersAndStaffPage.tsx', import.meta.url), 'utf8');
+  assert.match(store, /amountToReverse: roundMoney\(Math\.min\(/);
+  assert.match(store, /Number\(isSale \? allocationData\.paidAmount : allocationData\.amount\)/);
+  assert.match(store, /salaryMovements\?\.docs\.forEach/);
+  assert.match(store, /voided: true,\s*voidedAt: ts,\s*voidedBy: actorName,\s*voidReason: cleanReason/);
+  assert.match(types, /interface StaffMovement[\s\S]*?voided\?: boolean/);
+  assert.match(staffPage, /mv\.kind === 'salary' && !mv\.voided/);
+  assert.match(staffPage, /mv\.voided \? ' — ملغي' : ''/);
+});
