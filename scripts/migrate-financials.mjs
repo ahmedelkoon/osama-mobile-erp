@@ -261,6 +261,32 @@ export async function runFinancialMigration(
       }
     }
 
+    // Preflight every isolated record before restoring any public document.
+    // This prevents a late owner mismatch from leaving a partially rolled-back workspace.
+    const isolatedTargets = [
+      ...Object.keys(bk.products || {}).map((id) => ['productFinancials', id]),
+      ...Object.entries(bk.sales || {}).flatMap(([id, data]) => [
+        ...(('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.costPrice !== undefined))) ? [['saleFinancials', id]] : []),
+        ...(('internalNote' in data) ? [['salePrivateNotes', id]] : []),
+      ]),
+      ...Object.entries(bk.repairs || {}).flatMap(([id, data]) =>
+        ('partsCost' in data || (Array.isArray(data.partsLog) && data.partsLog.some((pl) => pl?.cost !== undefined)))
+          ? [['repairFinancials', id]] : []),
+      ...Object.entries(bk.transactions || {}).flatMap(([id, data]) =>
+        ('costTotal' in data || 'profit' in data || (Array.isArray(data.items) && data.items.some((li) => li?.priorCostPrice !== undefined || li?.unitPrice !== undefined)))
+          ? [['transactionFinancials', id]] : []),
+    ];
+    for (const [collection, id] of isolatedTargets) {
+      const existing = await adapter.getDoc(collection, id);
+      if (existing && String(existing.ownerId || '') !== String(confirmOwner).trim()) {
+        return {
+          ok: false,
+          code: 'ROLLBACK_ISOLATED_OWNER_MISMATCH',
+          error: `المستند المعزول ${collection}/${id} تابع لمالك مختلف؛ تم إيقاف الرجوع قبل تعديل أي مستند عام.`,
+        };
+      }
+    }
+
     let restored = 0;
     const removeIsolated = async (collection, id) => {
       if (typeof adapter.deleteDoc !== 'function') {
