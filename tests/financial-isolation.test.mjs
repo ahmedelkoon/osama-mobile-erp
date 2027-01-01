@@ -1290,3 +1290,27 @@ test('19. Returns do not trust original sale line costs without matching product
   assert.equal(result.code, 'HISTORICAL_COST_UNAVAILABLE');
   assert.equal(adapter.store.transactionFinancials.tr_old_return, undefined);
 });
+
+
+test('20. Migration verifies line product identity before stripping public costs', async () => {
+  const adapter = makeMockAdapter({
+    sales: {
+      s_identity: {
+        ownerId: 'o1', costTotal: 40, profit: 60,
+        items: [{ productId: 'p1', qty: 1, costPrice: 40 }],
+      },
+    },
+  });
+  adapter.setCorruptField((collection, _id, next) => {
+    if (collection === 'saleFinancials') next.lineProductIds = ['p_wrong'];
+  });
+  const result = await runFinancialMigration(adapter, {
+    mode: 'apply', confirmOwner: 'o1', backupPath: '/bk/identity.json',
+    resumeStatePath: '/bk/identity-state.json',
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'VERIFICATION_MISMATCH_ABORTED_BEFORE_STRIP');
+  assert.equal(result.mismatches[0].reason, 'sale_financial_lineCosts_or_productIds_mismatch');
+  assert.equal(adapter.store.sales.s_identity.costTotal, 40);
+  assert.equal(adapter.store.sales.s_identity.items[0].costPrice, 40);
+});
