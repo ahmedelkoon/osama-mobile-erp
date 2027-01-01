@@ -52,6 +52,7 @@ import {
 import { hashQuickPin, isValidFourDigitPin, normalizePinDigits, verifyQuickPin } from '../utils/pinHash';
 import { isSoundsEnabled, playSuccessSound, playWarningSound, setSoundsEnabled } from '../utils/sounds';
 import { DATA_RESET_CONFIRMATIONS, type DataResetScope } from '../utils/resetStocktakePolicy';
+import { expenseBreakdownByCategory } from '../utils/accounting';
 import type {
   AppUser,
   CustomFieldsConfig,
@@ -142,6 +143,7 @@ export function ReportsAndSettingsPage({
     transactions,
     customers,
     staff,
+    staffMovements,
     appUsers,
     settings,
     ownerPinHash,
@@ -442,6 +444,7 @@ export function ReportsAndSettingsPage({
     const expenses = activeTxList
       .filter((t) => (t.type === 'expense' || t.type === 'salary') && t.direction === 'out')
       .reduce((s, t) => s + t.amount, 0);
+    const expenseBreakdown = expenseBreakdownByCategory(activeTxList);
     const netProfit = Math.round((salesProfitTotal + (repairRev - repairParts) + walletFees - transferFeesOut - expenses) * 100) / 100;
 
     const allPurchases = activeTxList.filter((t) => t.type === 'purchase' && t.direction === 'out');
@@ -857,6 +860,11 @@ export function ReportsAndSettingsPage({
                 <div className="flex justify-between text-rose-500"><span>تكلفة قطع غيار الصيانة</span><span>- {formatEGP(repairParts)}</span></div>
                 <div className="flex justify-between text-cyan-500"><span>عمولات المحافظ الإلكترونية</span><span className="font-bold">+ {formatEGP(walletFees)}</span></div>
                 <div className="flex justify-between text-rose-500"><span>المصروفات والرواتب</span><span>- {formatEGP(expenses)}</span></div>
+                {expenseBreakdown.map((row) => (
+                  <div key={row.category} className="flex justify-between ps-4 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>↳ {row.category}</span><span>- {formatEGP(row.amount)}</span>
+                  </div>
+                ))}
                 <div className="flex justify-between items-center pt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
                   <span className="font-black">صافي الربح النهائي</span>
                   <span className={`text-lg font-black ${netProfit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{formatEGP(netProfit)}</span>
@@ -952,6 +960,7 @@ export function ReportsAndSettingsPage({
       customers: customers.length,
       transactions: transactions.length,
       staff: staff.length,
+      staffMovements: staffMovements.length,
       shifts: shifts.length,
       stocktakes: stocktakes.length,
     };
@@ -969,6 +978,7 @@ export function ReportsAndSettingsPage({
       customers,
       transactions,
       staff,
+      staffMovements,
       shifts,
       stocktakes,
       settings: safeSettings,
@@ -2506,7 +2516,12 @@ export function ReportsAndSettingsPage({
                 />
               </label>
               <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer font-bold">
-                <span>منع البيع الآجل عند تجاوز حد ائتمان العميل</span>
+                <span>
+                  منع البيع الآجل عند تجاوز حد ائتمان العميل
+                  <span className="block text-[11px] font-normal text-slate-500">
+                    مطفأ افتراضياً؛ عند تفعيله يُمنع الآجل المتجاوز لحد العميل، وحد ائتمان 0 يعني بلا سقف
+                  </span>
+                </span>
                 <input
                   type="checkbox"
                   checked={Boolean(form.enforceCreditLimit)}

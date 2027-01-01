@@ -9,6 +9,11 @@ import {
   defaultExchangeSettlementMode,
   manualPurchaseUnitCost,
   allocatePaymentToInvoices,
+  creditLimitExceeded,
+  expenseBreakdownByCategory,
+  orderInvoicesForPayment,
+  paymentWalletConflict,
+  walletPaymentMethod,
   deterministicOperationId,
   returnedSaleProfit,
   saleReturnValue,
@@ -261,4 +266,73 @@ test('reset and stocktake are wired as owner/archive and invoice-like documents'
   assert.match(rules, /match \/stocktakes\/\{stocktakeId\}/);
   assert.match(rules, /match \/dataArchives\/\{archiveId\}/);
   assert.match(rules, /allow delete: if isWorkspaceOwner\(resource\.data\.ownerId\);/);
+});
+
+test('expense breakdown by category sums to the P&L expenses total', () => {
+  const txs = [
+    { type: 'expense', direction: 'out', amount: 1000, category: 'إيجار' },
+    { type: 'expense', direction: 'out', amount: 300, category: 'كهرباء ومياه' },
+    { type: 'salary', direction: 'out', amount: 5000, category: 'رواتب وعمولات' },
+    { type: 'expense', direction: 'out', amount: 200, category: 'إيجار' },
+    { type: 'expense', direction: 'out', amount: 999, category: 'إيجار', voided: true },
+    { type: 'debt_payment', direction: 'in', amount: 777, category: 'تحصيل' },
+  ];
+  const rows = expenseBreakdownByCategory(txs);
+  assert.deepEqual(rows, [
+    { category: 'رواتب وعمولات', amount: 5000 },
+    { category: 'إيجار', amount: 1200 },
+    { category: 'كهرباء ومياه', amount: 300 },
+  ]);
+  assert.equal(rows.reduce((sum, r) => sum + r.amount, 0), 6500);
+});
+
+test('payment method / wallet conflict only blocks definite mismatches', () => {
+  assert.equal(walletPaymentMethod('فودافون كاش'), 'فودافون كاش');
+  assert.equal(walletPaymentMethod('خزينة المحل'), 'نقدي');
+  assert.equal(walletPaymentMethod('عهدة أحمد'), null);
+  assert.equal(paymentWalletConflict('نقدي', 'فودافون كاش'), 'فودافون كاش');
+  assert.equal(paymentWalletConflict('تحويل بنكي', 'خزينة المحل'), 'نقدي');
+  assert.equal(paymentWalletConflict('انستاباي', 'إنستاباي'), null);
+  assert.equal(paymentWalletConflict('نقدي', 'عهدة أحمد'), null);
+});
+
+test('target invoice is allocated first, remainder stays FIFO with unallocated excess', () => {
+  const invoices = [
+    { id: 'a', refNo: 'INV-1', dueAmount: 100 },
+    { id: 'b', refNo: 'INV-2', dueAmount: 100 },
+    { id: 'c', refNo: 'INV-3', dueAmount: 100 },
+  ];
+  const ordered = orderInvoicesForPayment(invoices, 'c');
+  assert.deepEqual(ordered.map((i) => i.id), ['c', 'a', 'b']);
+  const result = allocatePaymentToInvoices(250, ordered);
+  assert.deepEqual(result.allocations, [
+    { id: 'c', refNo: 'INV-3', amount: 100 },
+    { id: 'a', refNo: 'INV-1', amount: 100 },
+    { id: 'b', refNo: 'INV-2', amount: 50 },
+  ]);
+  assert.equal(allocatePaymentToInvoices(400, ordered).unallocatedAmount, 100);
+});
+
+test('credit limit guard preserves opt-in semantics and 0 = no cap', () => {
+  assert.equal(creditLimitExceeded({ enforceCreditLimit: false, creditLimit: 100, balance: 90, newUnpaid: 50 }), false);
+  assert.equal(creditLimitExceeded({ enforceCreditLimit: true, creditLimit: 0, balance: 99999, newUnpaid: 50 }), false);
+  assert.equal(creditLimitExceeded({ enforceCreditLimit: true, creditLimit: 100, balance: 90, newUnpaid: 50 }), true);
+  assert.equal(creditLimitExceeded({ enforceCreditLimit: true, creditLimit: 100, balance: 90, priorUnpaid: 40, newUnpaid: 50 }), false);
+});
+
+test('voucher audit, staff ledger, salary pay and settlement UI are wired', () => {
+  const store = readFileSync(new URL('../src/context/StoreContext.tsx', import.meta.url), 'utf8');
+  const voucher = readFileSync(new URL('../src/pages/VoucherPage.tsx', import.meta.url), 'utf8');
+  const staffPage = readFileSync(new URL('../src/pages/CustomersAndStaffPage.tsx', import.meta.url), 'utf8');
+  const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
+  assert.match(store, /إنشاء سند قبض/);
+  assert.match(store, /إلغاء سند صرف\/قبض/);
+  assert.match(store, /collection\(db, 'staffMovements'\)|operationDocRef\('staffMovements'/);
+  assert.match(store, /payStaffSalary/);
+  assert.match(voucher, /سداد فاتورة محددة/);
+  assert.match(voucher, /paymentWalletConflict/);
+  assert.match(staffPage, /صرف الراتب من الخزينة/);
+  assert.match(staffPage, /سجل سلف وخصومات/);
+  assert.match(staffPage, /قيد تسوية رصيد/);
+  assert.match(rules, /match \/staffMovements\/\{movementId\}/);
 });

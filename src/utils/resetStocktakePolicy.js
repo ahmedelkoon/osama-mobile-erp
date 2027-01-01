@@ -30,6 +30,7 @@ export const DATA_RESET_DELETE_COLLECTIONS = {
     'transactions',
     'customers',
     'staff',
+    'staffMovements',
     'shifts',
     'stocktakes',
     'products',

@@ -378,6 +378,8 @@ export function PosPage({
     phone: '',
     address: '',
     defaultPricingTier: 'retail' as PricingTier,
+    segment: 'new' as 'vip' | 'sales' | 'repair' | 'both' | 'new',
+    creditLimit: 5000,
   });
   const [quickStatementOpen, setQuickStatementOpen] = useState(false);
 
@@ -1545,7 +1547,7 @@ export function PosPage({
     const created = await addCustomer({
       name: quickCustForm.name.trim(),
       kind: 'customer',
-      segment: 'new',
+      segment: quickCustForm.segment,
       phone: quickCustForm.phone.trim(),
       address: quickCustForm.address.trim(),
       defaultPricingTier: quickCustForm.defaultPricingTier,
@@ -1553,7 +1555,7 @@ export function PosPage({
       taxNumber: '',
       inactive: false,
       balance: 0,
-      creditLimit: 0,
+      creditLimit: Math.max(0, Number(quickCustForm.creditLimit) || 0),
       loyaltyPoints: 0,
       blacklisted: false,
       blacklistReason: '',
@@ -1562,7 +1564,7 @@ export function PosPage({
     if (created) {
       handleSelectCustomer(created.id);
       setQuickCustOpen(false);
-      setQuickCustForm({ name: '', phone: '', address: '', defaultPricingTier: 'retail' });
+      setQuickCustForm({ name: '', phone: '', address: '', defaultPricingTier: 'retail', segment: 'new', creditLimit: 5000 });
     }
   };
 
@@ -3536,6 +3538,26 @@ export function PosPage({
                 <option value="retail">تسعير قطاعي</option>
                 <option value="wholesale">تسعير جملة</option>
               </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={quickCustForm.segment}
+                onChange={(e) => setQuickCustForm({ ...quickCustForm, segment: e.target.value as 'vip' | 'sales' | 'repair' | 'both' | 'new' })}
+                className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+              >
+                <option value="new">جديد</option>
+                <option value="vip">عميل VIP</option>
+                <option value="both">مبيعات وصيانة</option>
+                <option value="sales">مبيعات فقط</option>
+                <option value="repair">صيانة فقط</option>
+              </select>
+              <input
+                type="number" min={0} value={quickCustForm.creditLimit}
+                onChange={(e) => setQuickCustForm({ ...quickCustForm, creditLimit: Math.max(0, Number(e.target.value) || 0) })}
+                placeholder="حد الائتمان (0 = بلا سقف)"
+                title="حد الائتمان — 0 يعني بلا سقف"
+                className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+              />
             </div>
             <button
               type="submit"

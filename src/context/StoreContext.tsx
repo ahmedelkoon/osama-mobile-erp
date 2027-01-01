@@ -99,6 +99,29 @@ function operationDocRef(collectionName: string, prefix: string, operationId?: s
   return id ? doc(db, collectionName, id) : doc(collection(db, collectionName));
 }
 
+/** Audit-log document written atomically inside the same transaction/batch. */
+function auditDoc(
+  ownerId: string,
+  actorName: string,
+  action: string,
+  entityType: string,
+  entityRef: string,
+  beforeSummary: string,
+  afterSummary: string,
+  createdAt: string
+) {
+  return {
+    ownerId,
+    actorName: String(actorName || '').slice(0, 120),
+    action: String(action).slice(0, 120),
+    entityType: String(entityType).slice(0, 60),
+    entityRef: String(entityRef).slice(0, 80),
+    beforeSummary: String(beforeSummary || '').slice(0, 300),
+    afterSummary: String(afterSummary || '').slice(0, 300),
+    createdAt,
+  };
+}
+
 function operationCode(prefix: string, operationId?: string): string {
   if (isValidOperationId(operationId)) {
     const compact = operationId.replace(/[^A-Za-z0-9]/g, '').slice(-10).toUpperCase();
@@ -271,7 +294,9 @@ import {
   defaultExchangeSettlementMode,
   manualPurchaseUnitCost,
   allocatePaymentToInvoices,
+  creditLimitExceeded,
   deterministicOperationId,
+  orderInvoicesForPayment,
   isValidOperationId,
   returnedSaleProfit,
   roundMoney,
@@ -296,6 +321,7 @@ import type {
   ShiftSession,
   ShopSettings,
   StaffMember,
+  StaffMovement,
   StocktakeDoc,
   Transaction,
   UserPermissionsMap,
@@ -361,6 +387,7 @@ interface StoreContextValue {
   customers: Customer[];
   transactions: Transaction[];
   staff: StaffMember[];
+  staffMovements: StaffMovement[];
   appUsers: AppUser[];
   settings: ShopSettings;
   allActiveWallets: string[];
@@ -498,7 +525,9 @@ interface StoreContextValue {
     walletName: string,
     note: string,
     direction?: 'in' | 'out',
-    operationId?: string
+    operationId?: string,
+    targetInvoiceId?: string,
+    paymentMethod?: string
   ) => Promise<void>;
   adjustCustomerBalance: (id: string, delta: number, reason: string, operationId?: string) => Promise<boolean>;
   getCustomerLastPrice: (customerId: string, productId: string) => number | null;
@@ -579,6 +608,21 @@ interface StoreContextValue {
   voidTransaction: (id: string, reason: string) => Promise<boolean>;
   deleteTransaction: (id: string) => Promise<void>;
 
+  addStaffMovement: (payload: {
+    staffId: string;
+    kind: StaffMovement['kind'];
+    amount: number;
+    note: string;
+    operationId?: string;
+  }) => Promise<boolean>;
+  payStaffSalary: (payload: {
+    staffId: string;
+    amount: number;
+    walletName: string;
+    note: string;
+    period?: string;
+    operationId?: string;
+  }) => Promise<boolean>;
   addStaff: (payload: Omit<StaffMember, 'id' | 'ownerId' | 'createdAt'>) => Promise<void>;
   updateStaff: (id: string, patch: Partial<StaffMember>) => Promise<void>;
   deleteStaff: (id: string) => Promise<void>;
@@ -667,6 +711,7 @@ interface StoreContextValue {
     customers?: Customer[];
     repairs?: RepairTicket[];
     staff?: StaffMember[];
+    staffMovements?: StaffMovement[];
     sales?: Sale[];
     installments?: InstallmentContract[];
     transactions?: Transaction[];
@@ -709,6 +754,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [rawTransactions, setRawTransactions] = useState<Transaction[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [staffMovements, setStaffMovements] = useState<StaffMovement[]>([]);
   const [shifts, setShifts] = useState<ShiftSession[]>([]);
   const [stocktakes, setStocktakes] = useState<StocktakeDoc[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -1154,9 +1200,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       if (isManagerSession) {
         subscribeCol<StaffMember>('staff', setStaff);
+        subscribeCol<StaffMovement>('staffMovements', setStaffMovements);
         subscribeCol<AuditLogEntry>('auditLogs', setAuditLogs);
       } else {
         setStaff([]);
+        setStaffMovements([]);
         setAuditLogs([]);
       }
 
@@ -1891,6 +1939,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }
     const cleanPaid = status === 'completed' ? capPaidToTotal(Number(payload.paidAmount) || 0, total) : 0;
+    if (status === 'completed' && cleanPaid < total && payload.customerId) {
+      const creditCustomer = customers.find((c) => c.id === payload.customerId);
+      if (
+        creditCustomer &&
+        creditLimitExceeded({
+          enforceCreditLimit: settings.enforceCreditLimit === true,
+          creditLimit: creditCustomer.creditLimit,
+          balance: creditCustomer.balance,
+          newUnpaid: total - cleanPaid,
+        })
+      ) {
+        pushToast(
+          `تنبيه: هذا البيع الآجل يتجاوز الحد الائتماني للعميل (${creditCustomer.creditLimit})!`,
+          'error'
+        );
+        return null;
+      }
+    }
     const prefix =
       status === 'held'
         ? 'H-'
@@ -2204,6 +2270,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     const nextStatus = payload.status || originalSale.status;
     const nextPaid = nextStatus === 'completed' ? capPaidToTotal(Number(payload.paidAmount) || 0, total) : 0;
+    if (nextStatus === 'completed' && nextPaid < total && payload.customerId) {
+      const creditCustomer = customers.find((c) => c.id === payload.customerId);
+      const priorUnpaid =
+        originalSale.status === 'completed' && originalSale.customerId === payload.customerId
+          ? Math.max(0, (originalSale.total || 0) - (originalSale.returnedValueTotal || 0) - (originalSale.paidAmount || 0))
+          : 0;
+      if (
+        creditCustomer &&
+        creditLimitExceeded({
+          enforceCreditLimit: settings.enforceCreditLimit === true,
+          creditLimit: creditCustomer.creditLimit,
+          balance: creditCustomer.balance,
+          priorUnpaid,
+          newUnpaid: total - nextPaid,
+        })
+      ) {
+        pushToast(
+          `تنبيه: هذا البيع الآجل يتجاوز الحد الائتماني للعميل (${creditCustomer.creditLimit})!`,
+          'error'
+        );
+        return null;
+      }
+    }
 
     const structuredItems: SaleLineItem[] = payload.cart.slice(0, 100).map((i) => {
       const matchedProd = products.find((p) => p.id === i.productId);
@@ -2563,6 +2652,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const effectivePayMethod = (paymentMethod || cleanWallet).slice(0, 38);
     const isCredit = effectivePayMethod === 'آجل';
     const paidAmount = isCredit ? 0 : quote.total;
+    if (isCredit && quote.customerId) {
+      const creditCustomer = customers.find((c) => c.id === quote.customerId);
+      if (
+        creditCustomer &&
+        creditLimitExceeded({
+          enforceCreditLimit: settings.enforceCreditLimit === true,
+          creditLimit: creditCustomer.creditLimit,
+          balance: creditCustomer.balance,
+          newUnpaid: quote.total,
+        })
+      ) {
+        pushToast(
+          `تنبيه: تحويل عرض السعر لبيع آجل يتجاوز الحد الائتماني للعميل (${creditCustomer.creditLimit})!`,
+          'error'
+        );
+        return false;
+      }
+    }
 
     // Validate stock availability before converting
     const qtyByProduct = new Map<string, number>();
@@ -3919,7 +4026,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     walletName,
     note,
     direction,
-    operationId
+    operationId,
+    targetInvoiceId,
+    paymentMethod
   ) => {
     const u = await ensureUser();
     if (!u) return;
@@ -3971,7 +4080,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const due = roundMoney((fresh.invoiceTotal ?? fresh.amount ?? 0) - (fresh.returnedValueTotal || 0) - (fresh.amount || 0));
           if (due > 0) openInvoices.push({ id: purchase.id, refNo: fresh.refNo, dueAmount: due });
         }
-        const allocation = allocatePaymentToInvoices(cleanAmount, openInvoices);
+        if (targetInvoiceId && !openInvoices.some((i) => i.id === targetInvoiceId)) {
+          throw new Error('الفاتورة المحددة غير مفتوحة أو لا تخص هذا الطرف — حدّث الصفحة واختر فاتورة مستحقة.');
+        }
+        const allocation = allocatePaymentToInvoices(
+          cleanAmount,
+          orderInvoicesForPayment(openInvoices, targetInvoiceId)
+        );
         for (const item of allocation.allocations) {
           if (!isSupplier && dir === 'in') {
             transaction.update(doc(db, 'sales', item.id), { paidAmount: increment(item.amount) });
@@ -4003,11 +4118,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : {}),
           ...(allocation.allocations.length > 0 ? { allocations: allocation.allocations } : {}),
           ...(allocation.unallocatedAmount > 0 ? { unallocatedAmount: allocation.unallocatedAmount } : {}),
+          ...(paymentMethod ? { paymentMethod: String(paymentMethod).slice(0, 40) } : {}),
           ...(isValidOperationId(operationId) ? { operationId } : {}),
           createdByName: getActorDisplayName(),
           createdByUid: u.uid,
           createdAt: ts,
         });
+        transaction.set(
+          operationDocRef('auditLogs', 'pay', operationId),
+          auditDoc(
+            u.uid,
+            getActorDisplayName(),
+            dir === 'out' ? 'إنشاء سند صرف' : 'إنشاء سند قبض',
+            'transaction',
+            operationCode('PAY-', operationId),
+            '',
+            `المبلغ ${cleanAmount} ${cur} / الطرف ${freshCustomer.name || customer.name} / الخزنة ${walletName}` +
+              (allocation.allocations.length
+                ? ` / فواتير: ${allocation.allocations.map((a) => `${a.refNo}:${a.amount}`).join('، ')}`
+                : '') +
+              (allocation.unallocatedAmount > 0 ? ` / غير مخصص ${allocation.unallocatedAmount}` : ''),
+            ts
+          )
+        );
         return true;
       });
       if (createdPayment) pushToast(
@@ -4069,6 +4202,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdByUid: u.uid,
           createdAt: nowIso(),
         });
+        transaction.set(
+          operationDocRef('auditLogs', 'baladj', operationId),
+          auditDoc(
+            u.uid,
+            getActorDisplayName(),
+            'تسوية رصيد حساب',
+            'customer',
+            cust.name,
+            `الرصيد قبل التسوية ${cust.balance}`,
+            `تسوية ${cleanDelta > 0 ? '+' : ''}${cleanDelta} — السبب: ${cleanReason}`,
+            nowIso()
+          )
+        );
         return true;
       });
       if (createdAdjustment) pushToast('تم تسجيل قيد تسوية الرصيد', 'success');
@@ -4093,7 +4239,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     try {
-      await addDoc(collection(db, 'transactions'), {
+      const ts = nowIso();
+      const refNo = generateCode('TRX-');
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, 'transactions')), {
         // Spread payload may carry costTotal/profit/items.priorCostPrice or a
         // purchase note with unit costs — none of that reaches the public doc.
         ...stripTransactionFinancials(payload),
@@ -4107,10 +4256,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ) || '').slice(0, 490),
         category: String(payload.category || '').slice(0, 78),
         ownerId: u.uid,
-        refNo: generateCode('TRX-'),
+        refNo,
         createdByName: getActorDisplayName(),
-        createdAt: nowIso(),
+        createdByUid: u.uid,
+        createdAt: ts,
       });
+      batch.set(
+        doc(collection(db, 'auditLogs')),
+        auditDoc(
+          u.uid,
+          getActorDisplayName(),
+          payload.direction === 'out' ? 'إنشاء سند صرف' : 'إنشاء سند قبض',
+          'transaction',
+          refNo,
+          '',
+          `المبلغ ${cleanAmt} / البند ${String(payload.category || '').slice(0, 78)} / الطرف ${String(payload.partyName || '').slice(0, 80)} / الخزنة ${String(payload.walletName || '').slice(0, 80)}`,
+          ts
+        )
+      );
+      await batch.commit();
       pushToast('تم تسجيل الحركة المالية وتحديث الرصيد', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'transactions');
@@ -5057,6 +5221,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             createdAt: ts,
           });
         }
+        transaction.set(
+          doc(collection(db, 'auditLogs')),
+          auditDoc(
+            u.uid,
+            actorName,
+            'إلغاء سند صرف/قبض',
+            'transaction',
+            orig.refNo,
+            `المبلغ ${orig.amount} / الطرف ${orig.partyName || ''} / الخزنة ${orig.walletName}`,
+            `عكس ${voidRefNo} — السبب: ${cleanReason}`,
+            ts
+          )
+        );
       });
       pushToast('تم إلغاء الحركة المالية وإنشاء قيد عكسي بنجاح', 'info');
       return true;
@@ -5311,6 +5488,158 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteTransaction = async (id: string) => {
     await voidTransaction(id, 'إلغاء حركة مالية');
+  };
+
+  const addStaffMovement: StoreContextValue['addStaffMovement'] = async (payload) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    if (!isOwner && currentAppUser?.role !== 'manager') {
+      pushToast('حركات الموظفين مقصورة على المالك أو المدير.', 'error');
+      return false;
+    }
+    const cleanAmount = roundMoney(Number(payload.amount) || 0);
+    if (cleanAmount <= 0 || payload.kind === 'salary') {
+      pushToast('أدخل مبلغاً موجباً لحركة السلفة/الخصم.', 'warning');
+      return false;
+    }
+    const movementRef = operationDocRef('staffMovements', 'staffmov', payload.operationId);
+    const ts = nowIso();
+    const actorName = getActorDisplayName();
+    try {
+      const created = await runTransaction(db, async (transaction) => {
+        if (isValidOperationId(payload.operationId)) {
+          const existing = await transaction.get(movementRef);
+          if (existing.exists()) return false;
+        }
+        const staffSnap = await transaction.get(doc(db, 'staff', payload.staffId));
+        if (!staffSnap.exists()) throw new Error('الموظف غير موجود.');
+        const member = staffSnap.data() as StaffMember;
+        const field = payload.kind.startsWith('advance') ? 'withdrawals' : 'deductions';
+        const isReversal = payload.kind.endsWith('_reversal');
+        const current = Math.max(0, Number(member[field]) || 0);
+        if (isReversal && cleanAmount > current) {
+          throw new Error('قيمة العكس أكبر من الرصيد الحالي للسلف/الخصومات.');
+        }
+        transaction.update(doc(db, 'staff', payload.staffId), {
+          [field]: increment(isReversal ? -cleanAmount : cleanAmount),
+        });
+        transaction.set(movementRef, {
+          ownerId: u.uid,
+          staffId: payload.staffId,
+          staffName: member.name,
+          kind: payload.kind,
+          amount: cleanAmount,
+          note: String(payload.note || '').trim().slice(0, 490),
+          ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
+          createdByName: actorName,
+          createdByUid: u.uid,
+          createdAt: ts,
+        });
+        transaction.set(
+          operationDocRef('auditLogs', 'staffmov', payload.operationId),
+          auditDoc(
+            u.uid,
+            actorName,
+            'حركة موظف',
+            'staff',
+            member.name,
+            `${field === 'withdrawals' ? 'السلف' : 'الخصومات'} قبل الحركة ${current}`,
+            `${payload.kind} بمبلغ ${cleanAmount}${payload.note ? ` — ${String(payload.note).trim().slice(0, 160)}` : ''}`,
+            ts
+          )
+        );
+        return true;
+      });
+      if (created) pushToast('تم تسجيل حركة الموظف في السجل', 'success');
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) pushToast(msg, 'error');
+      handleFirestoreError(err, OperationType.UPDATE, `staff/${payload.staffId}`);
+      return false;
+    }
+  };
+
+  const payStaffSalary: StoreContextValue['payStaffSalary'] = async (payload) => {
+    const u = await ensureUser();
+    if (!u) return false;
+    if (!isOwner && currentAppUser?.role !== 'manager') {
+      pushToast('صرف الرواتب مقصور على المالك أو المدير.', 'error');
+      return false;
+    }
+    const cleanAmount = roundMoney(Number(payload.amount) || 0);
+    if (cleanAmount <= 0 || !payload.walletName) {
+      pushToast('أدخل مبلغ راتب موجباً واختر الخزينة.', 'warning');
+      return false;
+    }
+    const txRef = operationDocRef('transactions', 'salary', payload.operationId);
+    const movementRef = operationDocRef('staffMovements', 'salary', payload.operationId);
+    const refNo = operationCode('SAL-', payload.operationId);
+    const ts = nowIso();
+    const actorName = getActorDisplayName();
+    try {
+      const created = await runTransaction(db, async (transaction) => {
+        if (isValidOperationId(payload.operationId)) {
+          const existing = await transaction.get(txRef);
+          if (existing.exists()) return false;
+        }
+        const staffSnap = await transaction.get(doc(db, 'staff', payload.staffId));
+        if (!staffSnap.exists()) throw new Error('الموظف غير موجود.');
+        const member = staffSnap.data() as StaffMember;
+        transaction.set(txRef, {
+          ownerId: u.uid,
+          refNo,
+          type: 'salary',
+          direction: 'out',
+          walletName: String(payload.walletName).slice(0, 80),
+          amount: cleanAmount,
+          fee: 0,
+          partyName: member.name,
+          category: 'رواتب وعمولات',
+          note: String(payload.note || `صرف راتب ${member.name}`).trim().slice(0, 490),
+          staffId: payload.staffId,
+          ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
+          createdByName: actorName,
+          createdByUid: u.uid,
+          createdAt: ts,
+        });
+        transaction.set(movementRef, {
+          ownerId: u.uid,
+          staffId: payload.staffId,
+          staffName: member.name,
+          kind: 'salary',
+          amount: cleanAmount,
+          note: String(payload.note || '').trim().slice(0, 490),
+          ...(payload.period ? { period: String(payload.period).slice(0, 16) } : {}),
+          transactionRefNo: refNo,
+          ...(isValidOperationId(payload.operationId) ? { operationId: payload.operationId } : {}),
+          createdByName: actorName,
+          createdByUid: u.uid,
+          createdAt: ts,
+        });
+        transaction.set(
+          operationDocRef('auditLogs', 'salary', payload.operationId),
+          auditDoc(
+            u.uid,
+            actorName,
+            'صرف راتب موظف',
+            'staff',
+            member.name,
+            '',
+            `صرف ${cleanAmount} من ${payload.walletName} بسند ${refNo}${payload.period ? ` عن فترة ${payload.period}` : ''}`,
+            ts
+          )
+        );
+        return true;
+      });
+      if (created) pushToast(`تم صرف راتب ${cleanAmount} وتسجيله على الموظف والخزينة`, 'success');
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg) pushToast(msg, 'error');
+      handleFirestoreError(err, OperationType.CREATE, 'transactions');
+      return false;
+    }
   };
 
   const addStaff = async (payload: Omit<StaffMember, 'id' | 'ownerId' | 'createdAt'>) => {
@@ -5964,9 +6293,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               leaveBalance: clampNum(s.leaveBalance ?? 14, 0, 365),
               partnerShare: clampNum(s.partnerShare ?? 0, 0, 100),
               active: s.active !== false,
+              ...(s.memberType ? { memberType: s.memberType } : {}),
+              ...(s.loginRole ? { loginRole: s.loginRole } : {}),
+              ...(s.branch ? { branch: String(s.branch).slice(0, 100) } : {}),
+              withdrawals: clampNum(s.withdrawals ?? 0),
+              deductions: clampNum(s.deductions ?? 0),
+              ...(s.custodyNote ? { custodyNote: String(s.custodyNote).slice(0, 240) } : {}),
+              ...(s.hireDate ? { hireDate: String(s.hireDate).slice(0, 32) } : {}),
               ...(s.linkedUserId ? { linkedUserId: String(s.linkedUserId).slice(0, 128) } : {}),
               ...(s.linkedUsername ? { linkedUsername: String(s.linkedUsername).slice(0, 64) } : {}),
               createdAt: String(s.createdAt || ts).slice(0, 64),
+            },
+          });
+        });
+      }
+
+      if (Array.isArray(backup.staffMovements)) {
+        const validKinds = new Set(['advance', 'deduction', 'advance_reversal', 'deduction_reversal', 'salary']);
+        backup.staffMovements.forEach((m) => {
+          if (!validKinds.has(m.kind) || !(Number(m.amount) > 0)) return;
+          ops.push({
+            col: 'staffMovements',
+            id: isValidDocId(m.id) ? m.id : undefined,
+            data: {
+              ownerId: u.uid,
+              staffId: String(m.staffId || '').slice(0, 128),
+              staffName: String(m.staffName || 'موظف').slice(0, 160),
+              kind: m.kind,
+              amount: clampNum(m.amount),
+              note: String(m.note || '').slice(0, 490),
+              ...(m.period ? { period: String(m.period).slice(0, 16) } : {}),
+              ...(m.transactionRefNo ? { transactionRefNo: String(m.transactionRefNo).slice(0, 64) } : {}),
+              ...(m.operationId ? { operationId: String(m.operationId).slice(0, 128) } : {}),
+              ...(m.createdByName ? { createdByName: String(m.createdByName).slice(0, 120) } : {}),
+              ...(m.createdByUid ? { createdByUid: String(m.createdByUid).slice(0, 128) } : {}),
+              createdAt: String(m.createdAt || ts).slice(0, 64),
             },
           });
         });
@@ -6474,6 +6835,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       customers,
       transactions,
       staff,
+      staffMovements,
       appUsers,
       settings,
       ownerPinHash,
@@ -6526,6 +6888,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       voidPurchaseInvoice,
       voidTransaction,
       deleteTransaction,
+      addStaffMovement,
+      payStaffSalary,
       addStaff,
       updateStaff,
       deleteStaff,
@@ -6556,6 +6920,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       customers,
       transactions,
       staff,
+      staffMovements,
       shifts,
       stocktakes,
       auditLogs,

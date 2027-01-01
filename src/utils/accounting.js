@@ -222,3 +222,64 @@ export function deterministicOperationId(prefix, operationId) {
 export function isValidOperationId(operationId) {
   return typeof operationId === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(operationId);
 }
+
+/** Expense/salary breakdown by category; sum always equals the P&L total. */
+export function expenseBreakdownByCategory(transactions) {
+  const byCategory = new Map();
+  for (const t of transactions || []) {
+    if (!t || t.voided || t.reversesRefNo || String(t.refNo || '').startsWith('VOID-')) continue;
+    if (!((t.type === 'expense' || t.type === 'salary') && t.direction === 'out')) continue;
+    const category = String(t.category || t.partyName || 'غير مصنّف').trim() || 'غير مصنّف';
+    byCategory.set(category, roundMoney((byCategory.get(category) || 0) + nonNegative(t.amount)));
+  }
+  return [...byCategory.entries()]
+    .map(([category, amount]) => ({ category, amount }))
+    .sort((a, b) => b.amount - a.amount || a.category.localeCompare(b.category, 'ar'));
+}
+
+/**
+ * Payment method a wallet name unambiguously implies, else null.
+ * Free-form wallet names (e.g. a custody wallet) imply nothing and are
+ * never blocked; only a definite mismatch is a conflict.
+ */
+export function walletPaymentMethod(walletName) {
+  const name = String(walletName || '').trim().toLowerCase();
+  if (!name) return null;
+  const matches = [];
+  if (/فودافون|vodafone/.test(name)) matches.push('فودافون كاش');
+  if (/انستا|إنستا|instapay/.test(name)) matches.push('إنستاباي');
+  if (/بنك|bank/.test(name)) matches.push('تحويل بنكي');
+  if (/خزينة|خزنة|خزينه|نقدي|نقد|كاش محل|درج/.test(name) && !/فودافون/.test(name)) matches.push('نقدي');
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function paymentWalletConflict(paymentMethod, walletName) {
+  const implied = walletPaymentMethod(walletName);
+  if (!implied || !paymentMethod) return null;
+  const norm = (v) => String(v).replace(/[إأ]/g, 'ا');
+  const normalized = paymentMethod === 'كاش' ? 'نقدي' : paymentMethod;
+  return norm(implied) === norm(normalized) ? null : implied;
+}
+
+/** Target invoice first (when chosen), remaining invoices keep FIFO order. */
+export function orderInvoicesForPayment(invoices, targetInvoiceId) {
+  const list = [...(invoices || [])];
+  if (!targetInvoiceId) return list;
+  const idx = list.findIndex((i) => String(i?.id) === String(targetInvoiceId));
+  if (idx <= 0) return list;
+  const [target] = list.splice(idx, 1);
+  return [target, ...list];
+}
+
+/**
+ * Credit-limit guard with current semantics preserved: enforcement only
+ * when explicitly enabled and limit > 0 (0 = no cap, a policy decision
+ * for the owner to change, never silently flipped here).
+ */
+export function creditLimitExceeded({ enforceCreditLimit, creditLimit, balance, priorUnpaid = 0, newUnpaid }) {
+  if (enforceCreditLimit !== true) return false;
+  const limit = nonNegative(creditLimit);
+  if (limit <= 0) return false;
+  const projected = roundMoney((Number(balance) || 0) - nonNegative(priorUnpaid) + nonNegative(newUnpaid));
+  return projected > limit;
+}

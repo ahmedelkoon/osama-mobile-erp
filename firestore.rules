@@ -630,7 +630,7 @@ service cloud.firestore {
           'fee', 'partyName', 'category', 'note',
           'items', 'returnStatus', 'invoiceTotal', 'discountAmount', 'extraCharges', 'extraChargesTotal', 'originalRefNo', 'originalSaleId', 'originalTransactionId', 'customerId', 'supplierId', 'returnedValueTotal', 'allocations', 'unallocatedAmount', 'balanceDelta', 'operationId', 'createdByUid',
           'voided', 'voidedAt', 'voidedBy', 'voidReason', 'voidRefNo', 'reversesRefNo',
-          'salespersonId', 'salespersonName', 'createdByName', 'createdAt'
+          'salespersonId', 'salespersonName', 'staffId', 'paymentMethod', 'createdByName', 'createdAt'
         ])
         && (data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128)
         && (data.refNo is string && data.refNo.size() > 0 && data.refNo.size() <= 64)
@@ -660,8 +660,33 @@ service cloud.firestore {
         && (!('reversesRefNo' in data) || (data.reversesRefNo is string && data.reversesRefNo.size() <= 64))
         && (!('salespersonId' in data) || (data.salespersonId is string && data.salespersonId.size() <= 128))
         && (!('salespersonName' in data) || (data.salespersonName is string && data.salespersonName.size() <= 160))
+        && (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 128))
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40))
         && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120))
         && (data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64);
+    }
+
+    function isValidStaffMovement(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'staffId', 'staffName', 'kind', 'amount', 'note', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'staffId', 'staffName', 'kind', 'amount', 'note',
+          'period', 'transactionRefNo', 'operationId',
+          'createdByName', 'createdByUid', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.staffId, 128)
+        && isNonEmptyString(data.staffName, 160)
+        && data.kind in ['advance', 'deduction', 'advance_reversal', 'deduction_reversal', 'salary']
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && isOptionalString(data.note, 500)
+        && (!('period' in data) || isOptionalString(data.period, 16))
+        && (!('transactionRefNo' in data) || isOptionalString(data.transactionRefNo, 64))
+        && (!('operationId' in data) || isOptionalString(data.operationId, 128))
+        && (!('createdByName' in data) || isOptionalString(data.createdByName, 120))
+        && (!('createdByUid' in data) || isOptionalString(data.createdByUid, 128))
+        && isNonEmptyString(data.createdAt, 64);
     }
 
     function isValidStaff(data) {
@@ -1269,6 +1294,16 @@ service cloud.firestore {
       allow update: if isWorkspaceManager(resource.data.ownerId)
         && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
         && isValidStaff(request.resource.data);
+    }
+
+    // Append-only staff advances/deductions/salary ledger (manager-only,
+    // like staff). Corrections are reversal movements, never edits.
+    match /staffMovements/{movementId} {
+      allow get, list: if isWorkspaceManager(resource.data.ownerId);
+      allow delete: if isWorkspaceOwner(resource.data.ownerId);
+      allow create: if isWorkspaceManager(request.resource.data.ownerId)
+        && isValidStaffMovement(request.resource.data);
+      allow update: if false;
     }
 
     match /appUsers/{userId} {

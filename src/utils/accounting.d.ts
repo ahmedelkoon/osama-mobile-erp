@@ -91,3 +91,16 @@ export function returnedSaleProfit(input: {
 }): number;
 export function deterministicOperationId(prefix: string, operationId?: string): string;
 export function isValidOperationId(operationId: unknown): operationId is string;
+export function expenseBreakdownByCategory(
+  transactions: { type?: string; direction?: string; amount?: number; category?: string; partyName?: string; voided?: boolean; reversesRefNo?: string; refNo?: string }[]
+): { category: string; amount: number }[];
+export function walletPaymentMethod(walletName?: string): string | null;
+export function paymentWalletConflict(paymentMethod?: string, walletName?: string): string | null;
+export function orderInvoicesForPayment<T extends { id: string }>(invoices: T[], targetInvoiceId?: string): T[];
+export function creditLimitExceeded(input: {
+  enforceCreditLimit?: boolean;
+  creditLimit?: number;
+  balance?: number;
+  priorUnpaid?: number;
+  newUnpaid?: number;
+}): boolean;

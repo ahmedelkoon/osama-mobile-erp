@@ -262,6 +262,8 @@ export interface Transaction {
   reversesRefNo?: string;
   salespersonId?: string;
   salespersonName?: string;
+  staffId?: string;
+  paymentMethod?: string;
   createdByName?: string;
   createdByUid?: string;
   createdAt: string;
@@ -288,6 +290,22 @@ export interface StaffMember {
   active: boolean;
   linkedUserId?: string;
   linkedUsername?: string;
+  createdAt: string;
+}
+
+export interface StaffMovement {
+  id: string;
+  ownerId: string;
+  staffId: string;
+  staffName: string;
+  kind: 'advance' | 'deduction' | 'advance_reversal' | 'deduction_reversal' | 'salary';
+  amount: number;
+  note: string;
+  period?: string;
+  transactionRefNo?: string;
+  operationId?: string;
+  createdByName?: string;
+  createdByUid?: string;
   createdAt: string;
 }
 

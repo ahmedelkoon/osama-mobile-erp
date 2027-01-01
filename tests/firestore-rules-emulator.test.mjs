@@ -486,3 +486,49 @@ test('10. Stocktake documents and data archive manifests are permissioned and im
   }));
   await assertFails(ownerDb.collection('dataArchives').doc('arc_1').delete());
 });
+
+test('11. Staff movements ledger is manager-only append-only; salary tx carries staffId/paymentMethod', async () => {
+  const nowIso = new Date().toISOString();
+  const ownerDb = testEnv.authenticatedContext(OWNER_ID, {
+    email_verified: true,
+    firebase: { sign_in_provider: 'google.com' },
+  }).firestore();
+  const mgrDb = testEnv.authenticatedContext(MANAGER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const cashierDb = testEnv.authenticatedContext(CASHIER_UID, { firebase: { sign_in_provider: 'password' } }).firestore();
+  const movement = {
+    ownerId: OWNER_ID,
+    staffId: 'staff-1',
+    staffName: 'موظف',
+    kind: 'advance',
+    amount: 500,
+    note: 'سلفة',
+    createdByName: 'مدير 1',
+    createdByUid: MANAGER_UID,
+    createdAt: nowIso,
+  };
+  await assertFails(cashierDb.collection('staffMovements').doc('mv_cashier').set(movement));
+  await assertSucceeds(mgrDb.collection('staffMovements').doc('mv_1').set(movement));
+  await assertFails(mgrDb.collection('staffMovements').doc('mv_1').update({ amount: 1 }));
+  await assertFails(mgrDb.collection('staffMovements').doc('mv_1').delete());
+  await assertFails(mgrDb.collection('staffMovements').doc('mv_bad').set({ ...movement, kind: 'bonus' }));
+  await assertSucceeds(ownerDb.collection('staffMovements').doc('mv_1').delete());
+
+  const salaryTx = {
+    ownerId: OWNER_ID,
+    refNo: 'SAL-TEST-1',
+    type: 'salary',
+    direction: 'out',
+    walletName: 'خزينة المحل',
+    amount: 5000,
+    fee: 0,
+    partyName: 'موظف',
+    category: 'رواتب وعمولات',
+    note: 'صرف راتب',
+    staffId: 'staff-1',
+    paymentMethod: 'نقدي',
+    createdByName: 'مدير 1',
+    createdByUid: MANAGER_UID,
+    createdAt: nowIso,
+  };
+  await assertSucceeds(mgrDb.collection('transactions').doc('sal_1').set(salaryTx));
+});
