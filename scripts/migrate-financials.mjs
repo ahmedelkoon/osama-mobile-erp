@@ -12,8 +12,8 @@ import {
  * One-time, reversible, resumable migration engine isolating sensitive fields out of
  * `products`, `sales`, `repairs`, AND `transactions` into restricted collections:
  *   - productFinancials/{id}:     { ownerId, costPrice, updatedAt }
- *   - saleFinancials/{id}:        { ownerId, costTotal, profit, lineCosts?, updatedAt }
- *   - repairFinancials/{id}:      { ownerId, partsCost, lineCosts?, updatedAt }
+ *   - saleFinancials/{id}:        { ownerId, costTotal, profit, lineCosts?, lineProductIds?, updatedAt }
+ *   - repairFinancials/{id}:      { ownerId, partsCost, lineCosts?, lineProductIds?, updatedAt }
  *   - salePrivateNotes/{id}:      { ownerId, internalNote, updatedAt }
  *   - transactionFinancials/{id}: { ownerId, costTotal?, profit?, priorCostPrices?, purchaseUnitCosts?, updatedAt }
  *
