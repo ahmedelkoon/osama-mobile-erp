@@ -105,7 +105,7 @@ function hydrateCustomFields(s: ShopSettings): CustomFieldsConfig {
   const sc0 = cf?.saleCalcFields?.[0];
   const sc1 = cf?.saleCalcFields?.[1];
   return {
-    productFields: padStrArray(cf?.productFields, 5, DEFAULT_CUSTOM_FIELDS.productFields),
+    productFields: (Array.isArray(cf?.productFields) ? cf.productFields : DEFAULT_CUSTOM_FIELDS.productFields).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 5),
     customerFields: padStrArray(cf?.customerFields, 5, DEFAULT_CUSTOM_FIELDS.customerFields),
     invoiceFields: padStrArray(cf?.invoiceFields, 5, DEFAULT_CUSTOM_FIELDS.invoiceFields),
     saleCalcFields: [
@@ -1335,14 +1335,15 @@ export function ReportsAndSettingsPage({
                   <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
                     اسم الحقل {idx + 1}
                   </label>
-                  <input
-                    value={cfState.productFields[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...cfState.productFields];
-                      next[idx] = e.target.value;
-                      updateCustomFields({ productFields: next });
-                    }}
-                    placeholder={
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={cfState.productFields[idx] || ''}
+                      onChange={(e) => {
+                        const next = [...cfState.productFields];
+                        next[idx] = e.target.value;
+                        updateCustomFields({ productFields: next });
+                      }}
+                      placeholder={
                       idx === 0
                         ? 'مثال: الماركه'
                         : idx === 1
@@ -1351,10 +1352,42 @@ export function ReportsAndSettingsPage({
                         ? 'مثال: بدائل'
                         : 'اختياري...'
                     }
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                  />
+                      className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const label = (cfState.productFields[idx] || '').trim();
+                        if (!label) return;
+                        const hasProductValues = products.some((p) => Boolean(p.customFields?.[label]?.trim()));
+                        const hasSaleSnapshots = sales.some((sale) =>
+                          (sale.items || []).some((item) => Boolean(item.customFields?.[label]?.trim()))
+                        );
+                        if (hasProductValues || hasSaleSnapshots) {
+                          window.alert(`لا يمكن حذف الحقل «${label}» لوجود بيانات محفوظة عليه في الأصناف أو فواتير البيع. امسح/انقل البيانات المرتبطة أولاً أو اترك الحقل محفوظاً.`);
+                          return;
+                        }
+                        const next = cfState.productFields.filter((_, fieldIndex) => fieldIndex !== idx);
+                        updateCustomFields({ productFields: next });
+                      }}
+                      disabled={!cfState.productFields[idx]}
+                      className="shrink-0 p-2 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30"
+                      title="حذف الحقل إذا لم تكن عليه بيانات مرتبطة"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
+              {cfState.productFields.length < 5 && (
+                <button
+                  type="button"
+                  onClick={() => updateCustomFields({ productFields: [...cfState.productFields, ''] })}
+                  className="px-3 py-2 rounded-xl border border-dashed border-sky-500/50 text-sky-600 dark:text-sky-400 font-bold text-xs"
+                >
+                  <Plus className="inline w-3.5 h-3.5 ml-1" /> إضافة حقل صنف
+                </button>
+              )}
             </div>
           </div>
 
