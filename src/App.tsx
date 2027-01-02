@@ -44,6 +44,9 @@ function AppShell() {
   );
   const [active, setActive] = useState<NavSection>('dashboard');
   const [openTabs, setOpenTabs] = useState<NavSection[]>(['dashboard']);
+  const [posTabs, setPosTabs] = useState<{ id: string; label: string }[]>([{ id: 'pos-1', label: 'فاتورة جديدة' }]);
+  const [activePosTabId, setActivePosTabId] = useState('pos-1');
+  const posTabSequenceRef = useRef(1);
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('sales');
   const [voucherDir, setVoucherDir] = useState<VoucherDirection>('in');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -344,6 +347,39 @@ function AppShell() {
     setActive(s);
   };
 
+  const openNewPosTab = () => {
+    if (!canAccessTab('pos')) return;
+    posTabSequenceRef.current += 1;
+    const id = `pos-${posTabSequenceRef.current}`;
+    setPosTabs((prev) => [...prev, { id, label: 'فاتورة جديدة' }]);
+    setActivePosTabId(id);
+    setOpenTabs((prev) => (prev.includes('pos') ? prev : [...prev, 'pos']));
+    setActive('pos');
+  };
+
+  const selectPosTab = (id: string) => {
+    setActivePosTabId(id);
+    setOpenTabs((prev) => (prev.includes('pos') ? prev : [...prev, 'pos']));
+    setActive('pos');
+  };
+
+  const updatePosTabTitle = useCallback((id: string, label: string) => {
+    setPosTabs((prev) => prev.map((tab) => tab.id === id && tab.label !== label ? { ...tab, label } : tab));
+  }, []);
+
+  const closePosTab = (id: string) => {
+    if (posTabs.length <= 1) {
+      closeTab('pos');
+      return;
+    }
+    const index = posTabs.findIndex((tab) => tab.id === id);
+    const next = posTabs.filter((tab) => tab.id !== id);
+    setPosTabs(next);
+    if (active === 'pos' && activePosTabId === id) {
+      setActivePosTabId(next[Math.max(0, index - 1)]?.id || next[0].id);
+    }
+  };
+
   const closeTab = (s: NavSection) => {
     setOpenTabs((prev) => {
       if (prev.length <= 1) return prev;
@@ -366,6 +402,10 @@ function AppShell() {
         (target.isContentEditable ||
           ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))
       ) return;
+      if (active === 'pos' && posTabs.length > 1) {
+        closePosTab(activePosTabId);
+        return;
+      }
       setOpenTabs((prev) => {
         if (prev.length <= 1) return prev;
         const idx = prev.indexOf(active);
@@ -376,7 +416,7 @@ function AppShell() {
     };
     window.addEventListener('keydown', handleWorkspaceEscape);
     return () => window.removeEventListener('keydown', handleWorkspaceEscape);
-  }, [active]);
+  }, [active, posTabs, activePosTabId]);
 
   const openSalesTab = (sub: SalesSubTab) => {
     if (sub === 'purchases') {
@@ -422,13 +462,7 @@ function AppShell() {
           />
         );
       case 'pos':
-        return (
-          <PosPage
-            isActive={active === 'pos' && !screenLocked}
-            onNavigate={navigate}
-            onOpenSalesTab={openSalesTab}
-          />
-        );
+        return null;
       case 'repairs':
         return <RepairsPage />;
       case 'adhkar':
@@ -492,6 +526,11 @@ function AppShell() {
     <Layout
       active={active}
       openTabs={openTabs}
+      posTabs={posTabs}
+      activePosTabId={activePosTabId}
+      onSelectPosTab={selectPosTab}
+      onOpenNewPosTab={openNewPosTab}
+      onClosePosTab={closePosTab}
       voucherDir={voucherDir}
       onNavigate={navigate}
       onOpenSalesTab={openSalesTab}
@@ -509,9 +548,25 @@ function AppShell() {
       onToggleDark={toggleDarkMode}
     >
       {openTabs.map((tab) => (
-        <div key={tab} className={active === tab ? 'block' : 'hidden'}>
-          {renderTabContent(tab)}
-        </div>
+        tab === 'pos' ? (
+          <React.Fragment key="pos-workspace">
+            {posTabs.map((posTab) => (
+              <div key={posTab.id} className={active === 'pos' && activePosTabId === posTab.id ? 'block' : 'hidden'}>
+                <PosPage
+                  draftId={posTab.id}
+                  isActive={active === 'pos' && activePosTabId === posTab.id && !screenLocked}
+                  onTitleChange={updatePosTabTitle}
+                  onNavigate={navigate}
+                  onOpenSalesTab={openSalesTab}
+                />
+              </div>
+            ))}
+          </React.Fragment>
+        ) : (
+          <div key={tab} className={active === tab ? 'block' : 'hidden'}>
+            {renderTabContent(tab)}
+          </div>
+        )
       ))}
 
       <GlobalSearchModal open={searchOpen && !screenLocked} onClose={() => setSearchOpen(false)} onNavigate={navigate} />
