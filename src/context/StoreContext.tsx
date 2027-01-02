@@ -3692,7 +3692,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const freshRepair = { id: repairSnap.id, ...(repairSnap.data() as Omit<RepairTicket, 'id'>) };
         const freshProd = { id: prodSnap.id, ...(prodSnap.data() as Omit<Product, 'id'>) };
         if (freshRepair.status === 'delivered') throw new Error('لا يمكن صرف قطع غيار لتذكرة تم تسليمها بالفعل!');
-        if (!freshProd.isService && freshProd.qty <= 0 && !canSellUnavailableSession()) {
+        if (!freshProd.isService && freshProd.qty < cleanQuantity && !canSellUnavailableSession()) {
           throw new Error(`القطعة "${freshProd.name}" غير متوفرة في المخزن حالياً`);
         }
         const unitCost = canWriteCostsSessionFlag
