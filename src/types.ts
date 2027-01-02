@@ -4,8 +4,11 @@ export type RepairStatus =
   | 'received'
   | 'diagnosing'
   | 'waiting_approval'
+  | 'waiting_parts'
   | 'repairing'
   | 'ready'
+  | 'cannot_repair'
+  | 'cancelled'
   | 'delivered';
 
 export interface Product {
@@ -135,6 +138,19 @@ export interface RepairPartLog {
   name: string;
   cost: number;
   at: string;
+  quantity?: number;
+  unitPrice?: number;
+  warehouse?: string;
+  movementId?: string;
+}
+
+export interface RepairStatusEvent {
+  from?: RepairStatus;
+  to: RepairStatus;
+  actorName: string;
+  actorUid?: string;
+  note?: string;
+  at: string;
 }
 
 export interface RepairTicket {
@@ -142,6 +158,7 @@ export interface RepairTicket {
   ownerId: string;
   ticketNo: string;
   customerName: string;
+  customerId?: string;
   customerPhone: string;
   deviceBrand: string;
   deviceModel: string;
@@ -154,6 +171,18 @@ export interface RepairTicket {
   estimatedCost: number;
   partsCost: number;
   partsLog?: RepairPartLog[];
+  statusHistory?: RepairStatusEvent[];
+  intakeCondition?: string;
+  receivedAccessories?: string[];
+  intakePhotoUrls?: string[];
+  customerApprovedAt?: string;
+  customerApprovalNote?: string;
+  statusNote?: string;
+  assignedBy?: string;
+  deliveredBy?: string;
+  cancelledReason?: string;
+  warrantyStartAt?: string;
+  warrantyEndAt?: string;
   finalCost: number;
   warrantyDays: number;
   notes: string;
@@ -585,6 +614,7 @@ export interface ShopSettings {
   posOpenCashDialog?: boolean;
   posAllowDuplicateRows?: boolean;
   customFields?: CustomFieldsConfig;
+  businessModules?: { devices: boolean; parts: boolean; accessories: boolean; repairs: boolean };
   autoLockEnabled?: boolean;
   autoLockMinutes?: number;
   autoLockWarnSeconds?: number;

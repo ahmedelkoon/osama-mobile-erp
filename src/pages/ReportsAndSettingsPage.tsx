@@ -173,7 +173,7 @@ export function ReportsAndSettingsPage({
   const [dailySubTab, setDailySubTab] = useState<'summary' | 'sales' | 'returns' | 'purchases' | 'receipts' | 'disbursements'>('summary');
   const [reportDate, setReportDate] = useState(() => toLocalDateKey(new Date()));
   const [settingsTab, setSettingsTab] = useState<
-    'general' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
+    'general' | 'business' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
   >('general');
   const [settingsSearch, setSettingsSearch] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
@@ -1204,6 +1204,7 @@ export function ReportsAndSettingsPage({
             {(
               [
                 ['general', 'عام والخزائن والفروع', Settings, 'عام خزينة خزائن فروع فرع موظف مستخدم مستخدمين هاتف عنوان سجل ضريبة'],
+                ['business', 'نشاط المحل', Sliders, 'نشاط المحل وحدات الأجهزة قطع الغيار الإكسسوارات الصيانة إخفاء الصيانة'],
                 ['policies', 'التسعير وسياسات البيع', Sliders, 'تسعير سعر جملة قطاعي خصم ضريبة قسط أقساط بيع مرتجع نقاط ولاء سياسات'],
                 ['security', 'الأمان والواجهة', ShieldCheck, 'أمان قفل رمز بين صوت أصوات واجهة دارك لايت حجم خط صلاحيات'],
                 ['customFields', 'حقول إضافية', ListPlus, 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
@@ -1352,8 +1353,20 @@ export function ReportsAndSettingsPage({
                     <input
                       value={cfState.productFields[idx] || ''}
                       onChange={(e) => {
+                        const currentLabel = (cfState.productFields[idx] || '').trim();
+                        const nextLabel = e.target.value;
+                        if (currentLabel && currentLabel !== nextLabel.trim()) {
+                          const hasProductValues = products.some((p) => Boolean(p.customFields?.[currentLabel]?.trim()));
+                          const hasSaleSnapshots = sales.some((sale) =>
+                            (sale.items || []).some((item) => Boolean(item.customFields?.[currentLabel]?.trim()))
+                          );
+                          if (hasProductValues || hasSaleSnapshots) {
+                            window.alert(`لا يمكن تغيير اسم الحقل «${currentLabel}» لوجود بيانات مرتبطة به. انقل البيانات أولاً أو اترك الاسم كما هو.`);
+                            return;
+                          }
+                        }
                         const next = [...cfState.productFields];
-                        next[idx] = e.target.value;
+                        next[idx] = nextLabel;
                         updateCustomFields({ productFields: next });
                       }}
                       placeholder={
@@ -2454,6 +2467,46 @@ export function ReportsAndSettingsPage({
               setViewingAdminModal(false);
             }}
           />
+        </div>
+      )}
+
+      {settingsTab === 'business' && (
+        <div className="space-y-4">
+          <div className="p-5 rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 space-y-3">
+            <h3 className="font-black text-sm text-sky-600 dark:text-sky-400">نشاط المحل والوحدات المفعّلة</h3>
+            <p className="text-xs text-slate-500">فعّل الأقسام التي يستخدمها المحل. تعطيل أي قسم يخفيه من الواجهة ولا يحذف بياناته السابقة.</p>
+            {([
+              ['devices', 'بيع وشراء الأجهزة', 'الأجهزة الجديدة والمستعملة وفواتيرها'],
+              ['parts', 'قطع غيار الموبايل', 'مخزون الشاشات والبطاريات والفلاتات وقطع الغيار'],
+              ['accessories', 'الإكسسوارات', 'مخزون وبيع الإكسسوارات'],
+              ['repairs', 'الصيانة والإصلاح', 'تذاكر استلام الأجهزة والفنيين ومراحل الصيانة'],
+            ] as const).map(([key, label, hint]) => (
+              <label key={key} className="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
+                <span className="min-w-0">
+                  <span className="block font-extrabold">{label}</span>
+                  <span className="block text-[11px] text-slate-500 mt-0.5">{hint}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={form.businessModules?.[key] ?? true}
+                  onChange={(e) => setForm((prev) => ({
+                    ...prev,
+                    businessModules: {
+                      devices: prev.businessModules?.devices ?? true,
+                      parts: prev.businessModules?.parts ?? true,
+                      accessories: prev.businessModules?.accessories ?? true,
+                      repairs: prev.businessModules?.repairs ?? true,
+                      [key]: e.target.checked,
+                    },
+                  }))}
+                  className="mt-1 w-5 h-5 accent-emerald-600 shrink-0"
+                />
+              </label>
+            ))}
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/20 p-3 text-[11px] text-amber-900 dark:text-amber-200">
+              تعطيل الصيانة لا يحذف التذاكر أو الحركات المالية أو سجل قطع الغيار. عند إعادة تفعيلها ستظهر البيانات السابقة مرة أخرى. لا يتم إيقاف صلاحيات الموظفين أو حذف حساباتهم تلقائيًا.
+            </div>
+          </div>
         </div>
       )}
 

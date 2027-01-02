@@ -342,6 +342,8 @@ export function CustomersAndStaffPage({
     return visibleCustomersByKind.filter((c) => {
       if (hideZeroBalance && c.balance === 0) return false;
       if (filter === 'blacklist' && !c.blacklisted) return false;
+      if (filter === 'inactive' && !c.inactive) return false;
+      if (filter !== 'inactive' && filter !== 'all' && c.inactive) return false;
       if (filter === 'debtors' && !(c.kind === 'customer' && c.balance > 0)) return false;
       if (filter === 'suppliers' && c.kind !== 'supplier') return false;
       if (filter === 'reps' && c.kind !== 'rep') return false;
@@ -405,6 +407,7 @@ export function CustomersAndStaffPage({
                 ['suppliers', 'الموردين'],
                 ['reps', 'مندوبين'],
                 ['blacklist', 'البلاك ليست'],
+                ['inactive', 'المعطلين'],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -452,6 +455,11 @@ export function CustomersAndStaffPage({
                 <div className="min-w-0">
                   <div className="font-extrabold text-sm flex items-center gap-1.5 flex-wrap">
                     <span>{c.name}</span>
+                    {c.inactive && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-500 text-[10px]">
+                        معطل
+                      </span>
+                    )}
                     {c.blacklisted && (
                       <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px]">
                         بلاك ليست
@@ -572,7 +580,12 @@ export function CustomersAndStaffPage({
                   <div>
                     <div className="font-bold flex items-center gap-1.5 flex-wrap">
                       <span>{c.name}</span>
-                      {c.blacklisted && (
+                      {c.inactive && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-500 text-[10px]">
+                        معطل
+                      </span>
+                    )}
+                    {c.blacklisted && (
                         <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px]">
                           بلاك ليست
                         </span>
@@ -721,14 +734,9 @@ export function CustomersAndStaffPage({
                 )}
                 <button
                   type="button"
-                  disabled={Math.abs(Number(c.balance) || 0) > 0.01}
                   onClick={() => void handleDeleteCustomer(c)}
-                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
-                  title={
-                    Math.abs(Number(c.balance) || 0) > 0.01
-                      ? 'غير متاح الحذف — للحساب رصيد مالي'
-                      : 'حذف الحساب (مع تحذير وتأكيد)'
-                  }
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                  title="حذف حساب بلا حركات، أو تعطيله مع الاحتفاظ بالسجل إذا كان مرتبطاً بحركات أو رصيد"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

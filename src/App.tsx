@@ -357,7 +357,8 @@ function AppShell() {
 
   const canAccessTab = (t: NavSection) =>
     t === 'adhkar' ||
-    allowedTabs.includes(t) ||
+    (t !== 'repairs' || (settings.businessModules?.repairs ?? true)) &&
+    (allowedTabs.includes(t) ||
     (t === 'voucher' &&
       (isOwner ||
         allowedTabs.includes('transfers') ||
@@ -367,12 +368,12 @@ function AppShell() {
       (isOwner ||
         allowedTabs.includes('sales') ||
         allowedTabs.includes('pos') ||
-        allowedTabs.includes('inventory')));
+        allowedTabs.includes('inventory'))));
 
   useEffect(() => {
     const canAccessKey = (key: string) => canAccessTab(isPosTabKey(key) ? 'pos' : (key as NavSection));
     if (user && !canAccessKey(active)) {
-      const fallback = allowedTabs[0] || 'dashboard';
+      const fallback = allowedTabs.find((tab) => tab !== 'repairs' || (settings.businessModules?.repairs ?? true)) || 'dashboard';
       setActive(fallback);
       setOpenTabs([fallback]);
     } else if (user) {
@@ -382,7 +383,7 @@ function AppShell() {
         return filtered.length ? filtered : [active];
       });
     }
-  }, [user, allowedTabs, active, isOwner]);
+  }, [user, allowedTabs, active, isOwner, settings.businessModules?.repairs]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

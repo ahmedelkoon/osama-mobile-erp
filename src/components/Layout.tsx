@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Ban,
   BarChart3,
+  BookOpen,
   CalendarClock,
   Clock,
   ExternalLink,
@@ -172,10 +173,11 @@ export function Layout({
 
   const blacklistCount = customers.filter((c) => c.blacklisted).length;
   const lowStockCount = products.filter((p) => p.qty <= p.minQty).length;
-  const openRepairsCount = repairs.filter((r) => r.status !== 'delivered').length;
+  const openRepairsCount = repairs.filter((r) => !['delivered', 'cancelled', 'cannot_repair'].includes(r.status)).length;
 
-  const visibleNavItems = NAV_ITEMS.filter((i) => i.id === 'adhkar' || allowedTabs.includes(i.id));
-  const visibleMobilePrimary = MOBILE_PRIMARY_TABS.filter((id) => allowedTabs.includes(id));
+  const repairsEnabled = settings.businessModules?.repairs ?? true;
+  const visibleNavItems = NAV_ITEMS.filter((i) => (i.id === 'adhkar' || allowedTabs.includes(i.id)) && (i.id !== 'repairs' || repairsEnabled));
+  const visibleMobilePrimary = MOBILE_PRIMARY_TABS.filter((id) => allowedTabs.includes(id) && (id !== 'repairs' || repairsEnabled));
   const activeBaseTab = isPosTabKey(active) ? 'pos' : (active as NavSection);
   const isSecondaryActive = !visibleMobilePrimary.includes(activeBaseTab);
 
@@ -200,7 +202,7 @@ export function Layout({
     ? `/store?shop=${encodeURIComponent(workspaceOwnerId)}`
     : '/store';
 
-  const activeMeta = NAV_ITEMS.find((i) => i.id === active);
+  const activeMeta = NAV_ITEMS.find((i) => i.id === active && (i.id !== 'repairs' || repairsEnabled));
 
   return (
     <div className="min-h-[100dvh] w-full flex flex-col overflow-x-clip bg-[#f4f7fb] dark:bg-[#070d19] text-slate-900 dark:text-slate-100">

@@ -125,7 +125,16 @@ export function PosPage({
   const [elosBrand, setElosBrand] = useState<string>('all');
   const [elosCondition, setElosCondition] = useState<string>('all');
   const [elosSearch, setElosSearch] = useState<string>('');
-  const [elosCatalogView, setElosCatalogView] = useState<'grid' | 'table'>('grid');
+  const [elosCatalogView, setElosCatalogView] = useState<'grid' | 'table'>(() => {
+    try {
+      const saved = localStorage.getItem(`osama_pos_catalog_view_v1_${workspaceOwnerId || 'default'}`);
+      return saved === 'table' ? 'table' : 'grid';
+    } catch { return 'grid'; }
+  });
+
+  useEffect(() => {
+    try { localStorage.setItem(`osama_pos_catalog_view_v1_${workspaceOwnerId || 'default'}`, elosCatalogView); } catch { /* ignore */ }
+  }, [elosCatalogView, workspaceOwnerId]);
   const [elosMobileTab, setElosMobileTab] = useState<'catalog' | 'cart'>('catalog');
   const elosSearchInputRef = useRef<HTMLInputElement>(null);
 
@@ -2063,30 +2072,32 @@ export function PosPage({
 
             <div className="flex items-center gap-1.5">
               {/* Grid / Table View Toggle */}
-              <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl">
+              <div className="flex items-center gap-1 bg-slate-200/80 dark:bg-slate-950 p-1 rounded-xl border border-slate-300 dark:border-slate-700">
                 <button
                   type="button"
                   onClick={() => setElosCatalogView('grid')}
-                  className={`p-1.5 rounded-lg transition ${
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg transition text-[10px] font-extrabold ${
                     elosCatalogView === 'grid'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                      ? 'bg-blue-700 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
                   }`}
-                  title="عرض شبكي"
+                  title="عرض الأصناف كمربعات"
                 >
                   <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>مربعات</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setElosCatalogView('table')}
-                  className={`p-1.5 rounded-lg transition ${
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg transition text-[10px] font-extrabold ${
                     elosCatalogView === 'table'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                      ? 'bg-blue-700 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
                   }`}
-                  title="عرض جدولي"
+                  title="عرض الأصناف كقائمة"
                 >
                   <List className="w-3.5 h-3.5" />
+                  <span>قائمة</span>
                 </button>
               </div>
 
@@ -2278,7 +2289,7 @@ export function PosPage({
                           ? pricingTier === 'wholesale'
                             ? 'border-amber-500 bg-amber-500/10 shadow-sm'
                             : 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/25 shadow-sm'
-                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-blue-400 hover:bg-white dark:hover:bg-slate-800/80'
+                           : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-blue-500 hover:bg-blue-50/70 dark:hover:bg-slate-800 shadow-sm'
                       }`}
                     >
                       <div className="space-y-1">
@@ -2430,7 +2441,7 @@ export function PosPage({
 
         {/* ================= LEFT 6 COLS: ELOS MODERN «سلة المشتريات» + CASH DRAWER & INVOICES ================= */}
         <div className={`xl:col-span-6 space-y-3 ${elosMobileTab === 'catalog' ? 'hidden xl:block' : ''}`}>
-          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <div className={`rounded-2xl border shadow-sm overflow-hidden transition-colors ${cart.length === 0 ? 'bg-slate-100 dark:bg-[#111827] border-slate-300 dark:border-slate-600' : 'bg-white dark:bg-[#0f172a] border-blue-200 dark:border-blue-900/70'}`}>
             {/* Cart Header */}
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2557,16 +2568,16 @@ export function PosPage({
 
             {/* Compact Empty Cart Placeholder */}
             {cart.length === 0 ? (
-              <div className="py-5 px-4 text-center flex items-center justify-center gap-2.5 text-slate-400">
-                <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
-                  <ShoppingCart className="w-4 h-4" />
+              <div className="m-3 py-8 px-4 text-center flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 bg-slate-200/80 dark:bg-slate-900/90 text-slate-600 dark:text-slate-300">
+                <div className="w-14 h-14 rounded-2xl bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-100 flex items-center justify-center shrink-0">
+                  <ShoppingCart className="w-7 h-7" />
                 </div>
-                <div className="text-right">
-                  <div className="font-extrabold text-xs text-slate-600 dark:text-slate-300">
+                <div className="text-center">
+                  <div className="font-black text-sm text-slate-800 dark:text-white">
                     السلة فارغة — أضف صنفاً للبدء
                   </div>
-                  <div className="text-[10px]">
-                    اختر من القائمة أو امسح الباركود في شريط البحث
+                  <div className="text-xs mt-1 text-slate-600 dark:text-slate-300">
+                    اختر من المربعات أو القائمة أو امسح الباركود
                   </div>
                 </div>
               </div>
@@ -2583,8 +2594,8 @@ export function PosPage({
                       onClick={() => setSelectedRowId(rowKey)}
                       className={`p-2.5 rounded-xl border transition space-y-2 ${
                         isSelected
-                          ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-400/60'
-                          : 'bg-slate-50/60 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-800'
+                          ? 'bg-blue-100 dark:bg-blue-950/60 border-blue-500 shadow-sm'
+                          : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">

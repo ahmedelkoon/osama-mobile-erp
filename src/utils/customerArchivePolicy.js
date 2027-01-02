@@ -20,7 +20,11 @@ export function findCustomerLinks(customer, data = {}) {
     (s) => s && (s.customerId === id || (normName && normText(s.customerName) === normName))
   ).length;
   const linkedTransactions = transactions.filter(
-    (t) => t && ((t.partyId && t.partyId === id) || (normName && normText(t.partyName) === normName))
+    (t) =>
+      t &&
+      ((t.customerId && t.customerId === id) ||
+        (t.partyId && t.partyId === id) ||
+        (normName && normText(t.partyName) === normName))
   ).length;
   const linkedRepairs = repairs.filter(
     (r) => r && ((r.customerId && r.customerId === id) || (normName && normText(r.customerName) === normName))
