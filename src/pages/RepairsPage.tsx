@@ -40,6 +40,7 @@ export function RepairsPage() {
   const [selected, setSelected] = useState<RepairTicket | null>(null);
   const [printTicket, setPrintTicket] = useState<RepairTicket | null>(null);
   const [partToAdd, setPartToAdd] = useState('');
+  const [partQuantity, setPartQuantity] = useState(1);
 
   const [form, setForm] = useState({
     customerName: '',
@@ -695,13 +696,18 @@ export function RepairsPage() {
                     modalTitle="اختيار قطعة غيار لصرفها على تذكرة الصيانة"
                   />
                 </div>
+                <label className="w-20 shrink-0">
+                  <span className="block text-[10px] font-bold text-slate-500 mb-1">الكمية</span>
+                  <input type="number" min={1} max={10000} step={1} value={partQuantity} onChange={(e) => setPartQuantity(Math.max(1, Math.floor(Number(e.target.value) || 1)))} className="w-full px-2 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold" />
+                </label>
                 <button
-                  disabled={!partToAdd}
+                  disabled={!partToAdd || partQuantity < 1}
                   onClick={async () => {
                     const part = products.find((p) => p.id === partToAdd);
                     if (part) {
-                      await consumeRepairPart(activeTicket, part);
+                      await consumeRepairPart(activeTicket, part, 0, partQuantity);
                       setPartToAdd('');
+                      setPartQuantity(1);
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold shrink-0"
@@ -714,8 +720,26 @@ export function RepairsPage() {
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs space-y-1">
               <div className="font-bold text-slate-500">العطل والملاحظات:</div>
               <div>{activeTicket.issue}</div>
+              {activeTicket.intakeCondition && <div><span className="font-bold">حالة الجهاز عند الاستلام: </span>{activeTicket.intakeCondition}</div>}
+              {!!activeTicket.receivedAccessories?.length && <div><span className="font-bold">الملحقات المستلمة: </span>{activeTicket.receivedAccessories.join('، ')}</div>}
               {activeTicket.notes && <div className="text-slate-500 pt-1">{activeTicket.notes}</div>}
             </div>
+            {!!activeTicket.statusHistory?.length && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs space-y-2">
+                <div className="font-bold text-slate-500">سجل مراحل التذكرة</div>
+                <div className="space-y-2">
+                  {[...activeTicket.statusHistory].reverse().map((event, index) => (
+                    <div key={`${event.at}-${index}`} className="flex items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-1.5 last:border-0">
+                      <div className="min-w-0">
+                        <div className="font-bold">{REPAIR_STAGES.find((stage) => stage.id === event.to)?.label || event.to}</div>
+                        <div className="text-slate-500">{event.actorName}{event.note ? ` — ${event.note}` : ''}</div>
+                      </div>
+                      <time className="text-slate-500 whitespace-nowrap">{new Date(event.at).toLocaleString('ar-EG')}</time>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
               <button
