@@ -107,6 +107,11 @@ function formatLiveClock(d: Date) {
 export function Layout({
   active,
   openTabs,
+  posTabs = [],
+  activePosTabId = 'pos-1',
+  onSelectPosTab,
+  onOpenNewPosTab,
+  onClosePosTab,
   voucherDir,
   onNavigate,
   onOpenSalesTab,
