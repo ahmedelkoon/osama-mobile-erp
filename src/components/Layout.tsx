@@ -162,7 +162,7 @@ export function Layout({
 
   const blacklistCount = customers.filter((c) => c.blacklisted).length;
   const lowStockCount = products.filter((p) => p.qty <= p.minQty).length;
-  const openRepairsCount = repairs.filter((r) => r.status !== 'delivered').length;
+  const openRepairsCount = repairs.filter((r) => !['delivered', 'cancelled', 'cannot_repair'].includes(r.status)).length;
 
   const repairsEnabled = settings.businessModules?.repairs ?? true;
   const visibleNavItems = NAV_ITEMS.filter((i) => allowedTabs.includes(i.id) && (i.id !== 'repairs' || repairsEnabled));
