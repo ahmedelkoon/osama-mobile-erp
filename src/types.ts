@@ -37,7 +37,9 @@ export interface Product {
   defaultDiscountPercent?: number; // نسبة خصم افتراضية %
   isService?: boolean; // خدمة ليس لها كمية (صيانة/سوفت)
   isQuickItem?: boolean; // أضف لقائمة الأصناف السريعة
-  inactive?: boolean; // صنف غير نشط / مؤرشف
+  inactive?: boolean;
+  archivedAt?: string;
+  archivedBy?: string; // صنف غير نشط / مؤرشف
   showInStore: boolean;
   storePrice: number;
   notes: string;
