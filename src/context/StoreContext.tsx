@@ -502,7 +502,7 @@ interface StoreContextValue {
     walletName?: string
   ) => Promise<void>;
   updateRepairDetails: (id: string, patch: Partial<RepairTicket>) => Promise<void>;
-  consumeRepairPart: (repair: RepairTicket, product: Product, addToFinalCost?: number) => Promise<void>;
+  consumeRepairPart: (repair: RepairTicket, product: Product, addToFinalCost?: number, quantity?: number) => Promise<void>;
   deleteRepair: (id: string) => Promise<void>;
 
   createInstallment: (
@@ -3669,11 +3669,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const consumeRepairPart: StoreContextValue['consumeRepairPart'] = async (
     repair,
     product,
-    addToFinalCost = 0
+    addToFinalCost = 0,
+    quantity = 1
   ) => {
     const u = await ensureUser();
     if (!u) return;
     const ts = nowIso();
+    const cleanQuantity = Math.max(1, Math.min(10000, Math.floor(Number(quantity) || 1)));
     try {
       let negativeQty: number | null = null;
       await runTransaction(db, async (trx) => {
@@ -3699,15 +3701,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const prevPartsCost = finSnap?.exists()
           ? Math.max(0, Number((finSnap.data() as { partsCost?: number }).partsCost) || 0)
           : Math.max(0, Number(repair.partsCost) || 0);
-        const nextPartsCost = prevPartsCost + unitCost;
+        const nextPartsCost = prevPartsCost + unitCost * cleanQuantity;
         const baseFinal = (freshRepair.finalCost || 0) > 0 ? freshRepair.finalCost : (freshRepair.estimatedCost || 0);
-        const nextFinal = baseFinal + Math.max(0, Number(addToFinalCost) || 0);
+        const nextFinal = baseFinal + Math.max(0, Number(addToFinalCost) || 0) * cleanQuantity;
         const existingLog = Array.isArray(freshRepair.partsLog) ? freshRepair.partsLog : [];
         const prevLineCosts = finSnap?.exists() && Array.isArray((finSnap.data() as { lineCosts?: number[] }).lineCosts)
           ? (finSnap.data() as { lineCosts: number[] }).lineCosts
           : existingLog.map(() => 0);
-        const nextLog = [...existingLog, { productId: freshProd.id, name: freshProd.name.slice(0, 120), cost: unitCost, at: ts }].slice(-50);
-        const nextLineCosts = [...prevLineCosts, unitCost].slice(-50);
+        const nextLog = [...existingLog, { productId: freshProd.id, name: freshProd.name.slice(0, 120), cost: unitCost * cleanQuantity, quantity: cleanQuantity, warehouse: freshProd.warehouse, at: ts }].slice(-50);
+        const nextLineCosts = [...prevLineCosts, unitCost * cleanQuantity].slice(-50);
         trx.update(repairRef, {
           finalCost: nextFinal,
           partsLog: nextLog.map((pl) => ({ ...pl, cost: 0 })),
@@ -3719,9 +3721,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           trx.set(finRef, { ownerId: u.uid, partsCost: nextPartsCost, lineCosts: nextLineCosts, lineProductIds: nextLog.map((pl) => String(pl.productId || '')), updatedAt: ts }, { merge: true });
         }
         if (!freshProd.isService) {
-          const nextQty = freshProd.qty - 1;
+          const nextQty = freshProd.qty - cleanQuantity;
           if (nextQty < 0) negativeQty = nextQty;
-          const prodPatch: Record<string, unknown> = { qty: increment(-1), updatedAt: ts };
+          const prodPatch: Record<string, unknown> = { qty: increment(-cleanQuantity), updatedAt: ts };
           if (nextQty <= 0 && freshProd.showInStore) {
             prodPatch.showInStore = false;
             trx.delete(doc(db, 'publicStoreItems', freshProd.id));
@@ -3735,7 +3737,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!canWriteCostsSessionFlag) {
         warnIfFinancialSyncQueued(await notifyServerFinancialSync('repair', repair.id));
       }
-      pushToast(`تم صرف "${product.name}" للتذكرة ${repair.ticketNo} وخصمها من المخزن`, 'success');
+      pushToast(`تم صرف ${cleanQuantity} من "${product.name}" للتذكرة ${repair.ticketNo} وخصمها من المخزن`, 'success');
     } catch (err) {
       if (err instanceof Error && err.message && !err.message.includes('permission')) pushToast(err.message, 'error');
       else handleFirestoreError(err, OperationType.UPDATE, `repairs/${repair.id}`);
