@@ -3484,6 +3484,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ownerId: u.uid,
       ticketNo,
       createdAt: ts,
+      statusHistory: Array.isArray(payload.statusHistory) && payload.statusHistory.length
+        ? payload.statusHistory
+        : [{ to: payload.status, actorName: getActorDisplayName(), actorUid: u.uid, at: ts, note: 'إنشاء تذكرة الصيانة' }],
+      estimatedCost: Math.max(0, Number(payload.estimatedCost) || 0),
+      finalCost: Math.max(0, Number(payload.finalCost) || 0),
       updatedAt: ts,
     };
     try {
@@ -3549,11 +3554,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const snap = await trx.get(ref);
         if (!snap.exists()) throw new Error('تذكرة الصيانة غير موجودة.');
         const current = snap.data() as RepairTicket;
+        if (current.status === 'delivered' && status !== 'delivered') {
+          throw new Error('التذكرة المسلّمة لا يمكن إرجاعها لمرحلة سابقة. أنشئ تذكرة ضمان مرتبطة بها عند الحاجة.');
+        }
         const { id: _id, ownerId: _o, ...rest } = patch || {};
         const updatePayload: Record<string, unknown> = {
           ...stripSensitivePublicFields(rest as Record<string, unknown>),
           ...legacySensitiveDeletePatch('repairs'),
           status,
+          statusHistory: [
+            ...(Array.isArray(current.statusHistory) ? current.statusHistory : [{ to: current.status, actorName: 'النظام', at: current.createdAt || ts }]),
+            { from: current.status, to: status, actorName, actorUid: u.uid, at: ts, note: String(rest.statusNote || '').slice(0, 300) || undefined },
+          ].slice(-100),
           updatedAt: ts,
         };
         if (rest.partsCost !== undefined || Array.isArray(rest.partsLog)) {
