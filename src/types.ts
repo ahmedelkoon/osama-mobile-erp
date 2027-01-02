@@ -649,6 +649,7 @@ export type NavSection =
   | 'staff'
   | 'reports'
   | 'whatsapp_inbox'
+  | 'adhkar'
   | 'settings';
 
 export interface ShiftSession {
