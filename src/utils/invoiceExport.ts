@@ -305,8 +305,11 @@ export function repairToInvoiceDoc(repair: RepairTicket, sellerName?: string): U
     received: 'مستلم',
     diagnosing: 'قيد الفحص',
     waiting_approval: 'بانتظار موافقة العميل',
+    waiting_parts: 'بانتظار قطعة غيار',
     repairing: 'قيد الصيانة',
     ready: 'جاهز للتسليم',
+    cannot_repair: 'تعذر الإصلاح',
+    cancelled: 'ملغي',
     delivered: 'تم التسليم',
   };
 
