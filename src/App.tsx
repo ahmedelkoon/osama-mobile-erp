@@ -410,27 +410,6 @@ function AppShell() {
     setRouteMode('erp');
   };
 
-  // Dedicated public customer storefront route (no login required, shows only customer-safe catalog)
-  if (routeMode === 'store') {
-    return <PublicStorePage onGoToLogin={openErpLogin} />;
-  }
-
-  // Strict authentication gate: show ONLY loading or LoginPage until authenticated
-  if (authLoading) {
-    return (
-      <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-[#060b16] text-slate-200 gap-4">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500 via-sky-500 to-emerald-500 flex items-center justify-center shadow-2xl shadow-cyan-500/30 animate-pulse">
-          <Smartphone className="w-7 h-7 text-white" />
-        </div>
-        <div className="text-sm font-extrabold">جاري التحقق من جلسة الدخول...</div>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <LoginPage onOpenPublicStore={openPublicStore} />;
-  }
-
   const navigate = (s: NavSection) => {
     if (!canAccessTab(s)) {
       // Never fail silently (dead repair/settings shortcuts): tell the
@@ -447,6 +426,7 @@ function AppShell() {
   const posTabsHydratedRef = useRef<string>('');
 
   useEffect(() => {
+    if (!user || routeMode === 'store') return;
     if (!posTabsStorageKey || posTabsHydratedRef.current === posTabsStorageKey) return;
     posTabsHydratedRef.current = posTabsStorageKey;
     if (!canAccessTab('pos')) return;
@@ -472,7 +452,7 @@ function AppShell() {
       // ignore corrupted saved tab list
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [posTabsStorageKey, allowedTabs]);
+  }, [user, routeMode, posTabsStorageKey, allowedTabs]);
 
   useEffect(() => {
     if (!posTabsStorageKey || posTabsHydratedRef.current !== posTabsStorageKey) return;
@@ -551,6 +531,7 @@ function AppShell() {
 
   // Escape closes the active workspace tab, but never steals Escape from form controls.
   useEffect(() => {
+    if (!user || routeMode === 'store' || screenLocked) return;
     const handleWorkspaceEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -563,7 +544,28 @@ function AppShell() {
     };
     window.addEventListener('keydown', handleWorkspaceEscape);
     return () => window.removeEventListener('keydown', handleWorkspaceEscape);
-  }, [active, closeTab]);
+  }, [user, routeMode, screenLocked, active, closeTab]);
+
+  // Dedicated public customer storefront route (no login required, shows only customer-safe catalog)
+  if (routeMode === 'store') {
+    return <PublicStorePage onGoToLogin={openErpLogin} />;
+  }
+
+  // Strict authentication gate: show ONLY loading or LoginPage until authenticated
+  if (authLoading) {
+    return (
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-[#060b16] text-slate-200 gap-4">
+        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-500 via-sky-500 to-emerald-500 flex items-center justify-center shadow-2xl shadow-cyan-500/30 animate-pulse">
+          <Smartphone className="w-7 h-7 text-white" />
+        </div>
+        <div className="text-sm font-extrabold">جاري التحقق من جلسة الدخول...</div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginPage onOpenPublicStore={openPublicStore} />;
+  }
 
   const openSalesTab = (sub: SalesSubTab) => {
     if (sub === 'purchases') {
