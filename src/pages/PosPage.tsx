@@ -72,12 +72,16 @@ import type { SalesSubTab } from './SalesAndTreasuryPage';
 
 interface PosPageProps {
   isActive?: boolean;
+  draftId?: string;
+  onTitleChange?: (draftId: string, title: string) => void;
   onNavigate?: (s: NavSection) => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
 }
 
 export function PosPage({
   isActive = true,
+  draftId = 'pos-1',
+  onTitleChange,
   onNavigate,
   onOpenSalesTab,
 }: PosPageProps) {
@@ -133,6 +137,11 @@ export function PosPage({
   }, [isActive]);
 
   const [customerId, setCustomerId] = useState('');
+  useEffect(() => {
+    if (!onTitleChange) return;
+    const customer = customers.find((item) => item.id === customerId);
+    onTitleChange(draftId, customer?.name?.trim() || 'فاتورة جديدة');
+  }, [draftId, customerId, customers, onTitleChange]);
   const [salespersonId, setSalespersonId] = useState('');
   const repAccounts = useMemo(
     () => customers.filter((c) => c.kind === 'rep' && !c.inactive),
@@ -207,7 +216,8 @@ export function PosPage({
   const [submitting, setSubmitting] = useState(false);
 
   // Auto-persist open POS cart as a local draft so auto-lock / switch user / reload never loses open invoices
-  const draftKey = workspaceOwnerId ? `osama_pos_open_draft_v1_${workspaceOwnerId}` : '';
+  const draftKey = workspaceOwnerId ? `osama_pos_open_draft_v2_${workspaceOwnerId}_${draftId}` : '';
+  const legacyDraftKey = workspaceOwnerId && draftId === 'pos-1' ? `osama_pos_open_draft_v1_${workspaceOwnerId}` : '';
   const operationId = useOperationId();
   const draftHydratedRef = useRef<string>('');
 
@@ -215,8 +225,9 @@ export function PosPage({
     if (!draftKey || draftHydratedRef.current === draftKey) return;
     draftHydratedRef.current = draftKey;
     try {
-      const raw = localStorage.getItem(draftKey);
+      const raw = localStorage.getItem(draftKey) || (legacyDraftKey ? localStorage.getItem(legacyDraftKey) : null);
       if (!raw) return;
+      if (legacyDraftKey && !localStorage.getItem(draftKey)) localStorage.removeItem(legacyDraftKey);
       const saved = JSON.parse(raw) as {
         cart?: CartItem[];
         customerId?: string;
@@ -261,7 +272,7 @@ export function PosPage({
       // ignore corrupted draft
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey]);
+  }, [draftKey, legacyDraftKey]);
 
   useEffect(() => {
     if (!draftKey || draftHydratedRef.current !== draftKey || editingSale) return;
