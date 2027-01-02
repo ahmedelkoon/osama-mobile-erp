@@ -272,7 +272,7 @@ function AppShell() {
 
   useEffect(() => {
     if (user && !canAccessTab(active)) {
-      const fallback = allowedTabs[0] || 'dashboard';
+      const fallback = allowedTabs.find((tab) => tab !== 'repairs' || (settings.businessModules?.repairs ?? true)) || 'dashboard';
       setActive(fallback);
       setOpenTabs([fallback]);
     } else if (user) {
