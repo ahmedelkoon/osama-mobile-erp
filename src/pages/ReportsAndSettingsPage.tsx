@@ -1340,8 +1340,20 @@ export function ReportsAndSettingsPage({
                     <input
                       value={cfState.productFields[idx] || ''}
                       onChange={(e) => {
+                        const currentLabel = (cfState.productFields[idx] || '').trim();
+                        const nextLabel = e.target.value;
+                        if (currentLabel && currentLabel !== nextLabel.trim()) {
+                          const hasProductValues = products.some((p) => Boolean(p.customFields?.[currentLabel]?.trim()));
+                          const hasSaleSnapshots = sales.some((sale) =>
+                            (sale.items || []).some((item) => Boolean(item.customFields?.[currentLabel]?.trim()))
+                          );
+                          if (hasProductValues || hasSaleSnapshots) {
+                            window.alert(`لا يمكن تغيير اسم الحقل «${currentLabel}» لوجود بيانات مرتبطة به. انقل البيانات أولاً أو اترك الاسم كما هو.`);
+                            return;
+                          }
+                        }
                         const next = [...cfState.productFields];
-                        next[idx] = e.target.value;
+                        next[idx] = nextLabel;
                         updateCustomFields({ productFields: next });
                       }}
                       placeholder={
