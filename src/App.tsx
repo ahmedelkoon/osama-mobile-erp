@@ -293,6 +293,7 @@ function AppShell() {
   const adhkarHydratedRef = useRef<string>('');
   const lastDhikrIdRef = useRef<string>('');
   const [activeDhikr, setActiveDhikr] = useState<AdhkarItemWithGroup | null>(null);
+  const [dhikrShownKey, setDhikrShownKey] = useState<number>(0);
   const dhikrDismissTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -328,6 +329,7 @@ function AppShell() {
     if (!picked) return;
     lastDhikrIdRef.current = picked.id;
     setActiveDhikr(picked);
+    setDhikrShownKey((k) => k + 1);
     if (dhikrDismissTimerRef.current) {
       window.clearTimeout(dhikrDismissTimerRef.current);
     }
@@ -681,7 +683,14 @@ function AppShell() {
           />
         );
       case 'settings':
-        return <ReportsAndSettingsPage mode="settings" />;
+        return (
+          <ReportsAndSettingsPage
+            mode="settings"
+            adhkarConfig={adhkarConfig}
+            onChangeAdhkarConfig={updateAdhkarConfig}
+            onShowDhikrNow={showNextDhikr}
+          />
+        );
     }
   };
 
@@ -728,6 +737,8 @@ function AppShell() {
       <GlobalSearchModal open={searchOpen && !screenLocked} onClose={() => setSearchOpen(false)} onNavigate={navigate} />
       <AdhkarReminderToast
         item={!screenLocked ? activeDhikr : null}
+        durationSeconds={adhkarConfig.displayDurationSeconds}
+        shownKey={dhikrShownKey}
         onClose={() => setActiveDhikr(null)}
       />
 

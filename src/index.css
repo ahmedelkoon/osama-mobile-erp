@@ -67,6 +67,36 @@
   display: none;
 }
 
+/* Adhkar reminder: fade in from right, glide smoothly across the RTL viewport, and fade out on left */
+@keyframes adhkarGlideFade {
+  0% {
+    opacity: 0;
+    transform: translate3d(115%, 0, 0) scale(0.97);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(-4vw, 0, 0) scale(1);
+  }
+  86% {
+    opacity: 1;
+    transform: translate3d(calc(-100vw + 104%), 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-115vw, 0, 0) scale(0.97);
+  }
+}
+
+.adhkar-glide-card {
+  will-change: transform, opacity;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.adhkar-glide-card:hover {
+  animation-play-state: paused;
+}
+
 /* Make html5-qrcode camera preview fill rounded frame cleanly */
 [id^="barcode-reader-"] video {
   width: 100% !important;

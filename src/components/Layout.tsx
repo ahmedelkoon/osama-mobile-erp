@@ -176,7 +176,13 @@ export function Layout({
   const openRepairsCount = repairs.filter((r) => !['delivered', 'cancelled', 'cannot_repair'].includes(r.status)).length;
 
   const repairsEnabled = settings.businessModules?.repairs ?? true;
-  const visibleNavItems = NAV_ITEMS.filter((i) => (i.id === 'adhkar' || allowedTabs.includes(i.id)) && (i.id !== 'repairs' || repairsEnabled));
+  const visibleNavItems = NAV_ITEMS.filter(
+    (i) =>
+      i.id !== 'whatsapp_inbox' &&
+      i.id !== 'adhkar' &&
+      allowedTabs.includes(i.id) &&
+      (i.id !== 'repairs' || repairsEnabled)
+  );
   const visibleMobilePrimary = MOBILE_PRIMARY_TABS.filter((id) => allowedTabs.includes(id) && (id !== 'repairs' || repairsEnabled));
   const activeBaseTab = isPosTabKey(active) ? 'pos' : (active as NavSection);
   const isSecondaryActive = !visibleMobilePrimary.includes(activeBaseTab);

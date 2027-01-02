@@ -40,6 +40,9 @@ import {
 import { useStore } from '../context/StoreContext';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
 import { EnterpriseReportsPanel } from '../components/EnterpriseReportsPanel';
+import { AdhkarPage } from './AdhkarPage';
+import { WhatsAppInboxPage } from './WhatsAppInboxPage';
+import type { AdhkarConfig } from '../utils/adhkar';
 import {
   findCustomFieldUsage,
   formatCustomFieldUsageMessage,
@@ -135,8 +138,14 @@ function hydrateCustomFields(s: ShopSettings): CustomFieldsConfig {
 
 export function ReportsAndSettingsPage({
   mode,
+  adhkarConfig,
+  onChangeAdhkarConfig,
+  onShowDhikrNow,
 }: {
   mode: 'reports' | 'settings';
+  adhkarConfig?: AdhkarConfig;
+  onChangeAdhkarConfig?: (next: AdhkarConfig) => void;
+  onShowDhikrNow?: () => void;
 }) {
   const {
     user,
@@ -173,7 +182,7 @@ export function ReportsAndSettingsPage({
   const [dailySubTab, setDailySubTab] = useState<'summary' | 'sales' | 'returns' | 'purchases' | 'receipts' | 'disbursements'>('summary');
   const [reportDate, setReportDate] = useState(() => toLocalDateKey(new Date()));
   const [settingsTab, setSettingsTab] = useState<
-    'general' | 'business' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'backup'
+    'general' | 'business' | 'policies' | 'security' | 'customFields' | 'printing' | 'storefront' | 'whatsapp' | 'adhkar' | 'backup'
   >('general');
   const [settingsSearch, setSettingsSearch] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
@@ -1209,7 +1218,9 @@ export function ReportsAndSettingsPage({
                 ['security', 'الأمان والواجهة', ShieldCheck, 'أمان قفل رمز بين صوت أصوات واجهة دارك لايت حجم خط صلاحيات'],
                 ['customFields', 'حقول إضافية', ListPlus, 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
                 ['printing', 'الفواتير والطباعة', Printer, 'فاتورة فواتير طباعة باركود حراري مقاس تذييل شعار'],
-                ['storefront', 'المتجر وواتساب', Store, 'متجر ستور أونلاين واتساب توصيل طلبات'],
+                ['storefront', 'المتجر', Store, 'متجر ستور أونلاين توصيل طلبات'],
+                ['whatsapp', 'واتساب', MessageCircle, 'واتساب وارد صندوق رسائل محادثات رد قوالب تقارير'],
+                ['adhkar', 'الأذكار والتذكير', Sparkles, 'أذكار تذكير تسبيح صلاة على النبي مؤقت'],
                 ['backup', 'النسخ الاحتياطي', Database, 'نسخة احتياطي تصدير استعادة استيراد داتا'],
               ] as const
             ).map(([id, label, Icon, keywords]) => {
@@ -1252,11 +1263,14 @@ export function ReportsAndSettingsPage({
                   if (!q) return;
                   const defs: [typeof settingsTab, string][] = [
                     ['general', 'عام والخزائن والفروع خزينة خزائن فروع فرع موظف مستخدم مستخدمين هاتف عنوان سجل ضريبة'],
+                    ['business', 'نشاط المحل وحدات الأجهزة قطع الغيار الإكسسوارات الصيانة إخفاء الصيانة'],
                     ['policies', 'التسعير وسياسات البيع سعر جملة قطاعي خصم قسط أقساط بيع مرتجع نقاط ولاء'],
                     ['security', 'الأمان والواجهة قفل رمز بين صوت أصوات دارك لايت حجم خط صلاحيات'],
                     ['customFields', 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
                     ['printing', 'الفواتير والطباعة فاتورة باركود حراري مقاس تذييل شعار'],
-                    ['storefront', 'المتجر وواتساب ستور أونلاين توصيل طلبات'],
+                    ['storefront', 'المتجر ستور أونلاين توصيل طلبات'],
+                    ['whatsapp', 'واتساب وارد صندوق رسائل محادثات رد قوالب تقارير'],
+                    ['adhkar', 'أذكار تذكير تسبيح صلاة على النبي مؤقت'],
                     ['backup', 'النسخ الاحتياطي تصدير استعادة استيراد داتا'],
                   ];
                   const hit = defs.find(([, kw]) => kw.toLowerCase().includes(q));
@@ -1272,7 +1286,7 @@ export function ReportsAndSettingsPage({
           </div>
         </div>
 
-        {settingsTab !== 'backup' && (
+        {settingsTab !== 'backup' && settingsTab !== 'whatsapp' && settingsTab !== 'adhkar' && (
           <div
             className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl border shadow-sm transition ${
               lastSaveError
@@ -3334,6 +3348,24 @@ export function ReportsAndSettingsPage({
               />
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Tab: صندوق وارد واتساب */}
+      {settingsTab === 'whatsapp' && (
+        <div className="space-y-4">
+          <WhatsAppInboxPage />
+        </div>
+      )}
+
+      {/* Tab: الأذكار والتذكير */}
+      {settingsTab === 'adhkar' && adhkarConfig && onChangeAdhkarConfig && onShowDhikrNow && (
+        <div className="space-y-4">
+          <AdhkarPage
+            config={adhkarConfig}
+            onChangeConfig={onChangeAdhkarConfig}
+            onShowNow={onShowDhikrNow}
+          />
         </div>
       )}
 
