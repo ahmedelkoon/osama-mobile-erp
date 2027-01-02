@@ -41,6 +41,7 @@ export function RepairsPage() {
   const [printTicket, setPrintTicket] = useState<RepairTicket | null>(null);
   const [partToAdd, setPartToAdd] = useState('');
   const [partQuantity, setPartQuantity] = useState(1);
+  const [consumingPart, setConsumingPart] = useState(false);
 
   const [form, setForm] = useState({
     customerName: '',
@@ -701,18 +702,22 @@ export function RepairsPage() {
                   <input type="number" min={1} max={10000} step={1} value={partQuantity} onChange={(e) => setPartQuantity(Math.max(1, Math.floor(Number(e.target.value) || 1)))} className="w-full px-2 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold" />
                 </label>
                 <button
-                  disabled={!partToAdd || partQuantity < 1}
+                  disabled={!partToAdd || partQuantity < 1 || consumingPart}
                   onClick={async () => {
                     const part = products.find((p) => p.id === partToAdd);
-                    if (part) {
+                    if (!part || consumingPart) return;
+                    setConsumingPart(true);
+                    try {
                       await consumeRepairPart(activeTicket, part, 0, partQuantity);
                       setPartToAdd('');
                       setPartQuantity(1);
+                    } finally {
+                      setConsumingPart(false);
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-bold shrink-0"
                 >
-                  صرف وخصم
+                  {consumingPart ? 'جاري الصرف...' : 'صرف وخصم'}
                 </button>
               </div>
             </div>
