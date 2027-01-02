@@ -508,13 +508,25 @@ service cloud.firestore {
         && data.customerId is string && data.customerId.size() <= 128
         && isConsistentSaleTotal(data)
         && hasCleanCustomFields(data)
+        && (!('taxAmount' in data) || isNonNegativeNumber(data.taxAmount))
+        && (!('extraChargesTotal' in data) || isNonNegativeNumber(data.extraChargesTotal))
+        && (!('returnedValueTotal' in data) || isNonNegativeNumber(data.returnedValueTotal))
+        && (!('deliveryFeeType' in data) || isOptionalString(data.deliveryFeeType, 80))
+        && (!('salespersonId' in data) || isOptionalString(data.salespersonId, 128))
+        && (!('salespersonName' in data) || isOptionalString(data.salespersonName, 160))
+        && (!('createdByName' in data) || isOptionalString(data.createdByName, 160))
+        && (!('createdByUid' in data) || isOptionalString(data.createdByUid, 128))
+        && (!('operationId' in data) || isOptionalString(data.operationId, 128))
+        && (!('updatedAt' in data) || isOptionalString(data.updatedAt, 64))
         && (!('items' in data) || (data.items is list && data.items.size() <= 100
           && areCleanLines(data.items, ['productId', 'sku', 'name', 'qty', 'returnedQty', 'unitPrice', 'isService', 'imei', 'customFields'])));
     }
 
     function isValidSaleStatusTransition(resData, reqData, changed) {
-      return resData.status in ['completed', 'partial_returned']
-        && reqData.status in ['completed', 'partial_returned', 'returned']
+      return (
+          (resData.status == 'completed' && reqData.status in ['completed', 'partial_returned', 'returned'])
+          || (resData.status == 'partial_returned' && reqData.status in ['partial_returned', 'returned'])
+        )
         && changed.hasOnly(['status', 'returnedItems', 'items', 'paidAmount', 'returnedValueTotal', 'costTotal', 'profit', 'internalNote']);
     }
 
@@ -526,25 +538,41 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && hasOnlyAllowedFields(data, [
-          'ownerId', 'ticketNo', 'customerName', 'customerPhone', 'deviceBrand',
+          'ownerId', 'ticketNo', 'customerName', 'customerId', 'customerPhone', 'deviceBrand',
           'deviceModel', 'imei', 'issue', 'technician', 'status', 'deposit',
           'paidAmount', 'estimatedCost', 'partsLog', 'finalCost', 'warrantyDays', 'notes',
+          'statusHistory', 'intakeCondition', 'receivedAccessories', 'intakePhotoUrls',
+          'customerApprovedAt', 'customerApprovalNote', 'statusNote', 'assignedBy',
+          'deliveredBy', 'cancelledReason', 'warrantyStartAt', 'warrantyEndAt',
           'createdAt', 'updatedAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
         && isNonEmptyString(data.ticketNo, 64)
         && isNonEmptyString(data.customerName, 160)
+        && (!('customerId' in data) || isOptionalString(data.customerId, 128))
         && isOptionalString(data.customerPhone, 40)
         && isNonEmptyString(data.deviceBrand, 60)
         && isNonEmptyString(data.deviceModel, 120)
         && isOptionalString(data.imei, 64)
         && isNonEmptyString(data.issue, 600)
         && isOptionalString(data.technician, 120)
-        && data.status in ['received', 'diagnosing', 'waiting_approval', 'repairing', 'ready', 'delivered']
+        && data.status in ['received', 'diagnosing', 'waiting_approval', 'waiting_parts', 'repairing', 'ready', 'delivered', 'cannot_repair', 'cancelled']
         && isNonNegativeNumber(data.deposit)
         && (!('paidAmount' in data) || isNonNegativeNumber(data.paidAmount))
         && isNonNegativeNumber(data.estimatedCost)
         && (!('partsLog' in data) || (data.partsLog is list && data.partsLog.size() <= 50 && areCleanRepairParts(data.partsLog)))
+        && (!('statusHistory' in data) || (data.statusHistory is list && data.statusHistory.size() <= 100))
+        && (!('intakeCondition' in data) || isOptionalString(data.intakeCondition, 600))
+        && (!('receivedAccessories' in data) || (data.receivedAccessories is list && data.receivedAccessories.size() <= 30))
+        && (!('intakePhotoUrls' in data) || (data.intakePhotoUrls is list && data.intakePhotoUrls.size() <= 20))
+        && (!('customerApprovedAt' in data) || isOptionalString(data.customerApprovedAt, 64))
+        && (!('customerApprovalNote' in data) || isOptionalString(data.customerApprovalNote, 500))
+        && (!('statusNote' in data) || isOptionalString(data.statusNote, 500))
+        && (!('assignedBy' in data) || isOptionalString(data.assignedBy, 160))
+        && (!('deliveredBy' in data) || isOptionalString(data.deliveredBy, 160))
+        && (!('cancelledReason' in data) || isOptionalString(data.cancelledReason, 500))
+        && (!('warrantyStartAt' in data) || isOptionalString(data.warrantyStartAt, 64))
+        && (!('warrantyEndAt' in data) || isOptionalString(data.warrantyEndAt, 64))
         && isNonNegativeNumber(data.finalCost)
         && data.warrantyDays is number && data.warrantyDays >= 0 && data.warrantyDays <= 3650
         && isOptionalString(data.notes, 1000)
@@ -881,6 +909,14 @@ service cloud.firestore {
         && (!('autoLockEnabled' in data) || data.autoLockEnabled is bool)
         && (!('autoLockMinutes' in data) || (data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 1440))
         && (!('autoLockWarnSeconds' in data) || (data.autoLockWarnSeconds is number && data.autoLockWarnSeconds >= 10 && data.autoLockWarnSeconds <= 300))
+        && (!('businessModules' in data) || (
+          data.businessModules is map
+          && data.businessModules.keys().hasOnly(['devices', 'parts', 'accessories', 'repairs'])
+          && (!('devices' in data.businessModules) || data.businessModules.devices is bool)
+          && (!('parts' in data.businessModules) || data.businessModules.parts is bool)
+          && (!('accessories' in data.businessModules) || data.businessModules.accessories is bool)
+          && (!('repairs' in data.businessModules) || data.businessModules.repairs is bool)
+        ))
         && !data.keys().hasAny(['ownerPinHash', 'ownerPinSalt']);
     }
 
@@ -945,7 +981,7 @@ service cloud.firestore {
           changed.hasOnly(['qty', 'showInStore', 'costPrice', 'lastPurchasePrice', 'updatedAt'])
             ? (tabs.hasAny(['inventory', 'pos', 'repairs', 'installments', 'sales'])
                 || m.get('role', '') == 'manager')
-              && reqData.qty is number && reqData.qty <= 1000000000
+              && reqData.qty is number && reqData.qty >= -1000000000 && reqData.qty <= 1000000000
               && (reqData.qty >= 0 || canDriveStockNegative(resData.ownerId, m))
               && reqData.showInStore is bool
               && reqData.updatedAt is string && reqData.updatedAt.size() > 0 && reqData.updatedAt.size() <= 64
@@ -1106,7 +1142,7 @@ service cloud.firestore {
       return m.ownerId == data.ownerId
         && m.active == true
         && m.role in ['manager', 'cashier', 'technician']
-        && m.allowedTabs.hasAny(['pos', 'sales'])
+        && m.get('allowedTabs', []).hasAny(['pos', 'sales'])
         && isValidIsoUtcString(data.createdAt)
         && isWithinSaleWindow(parsedIsoUtcTimestamp(data.createdAt), canCustomDate)
         && (data.status != 'completed' || isMgr || passesStaffDiscountAndCredit(data, m));
@@ -1158,7 +1194,9 @@ service cloud.firestore {
               // Narrow status/return transition (incl. deleting legacy
               // sensitive fields): the rest of the document is unchanged,
               // so the full sale validator is skipped.
-              (!('items' in reqData) || (reqData.items is list && reqData.items.size() <= 100 && areCleanLines(reqData.items, ['productId', 'sku', 'name', 'qty', 'returnedQty', 'unitPrice', 'isService', 'imei', 'customFields'])))
+              (!('paidAmount' in changed) || isNonNegativeNumber(reqData.paidAmount))
+              && (!('returnedValueTotal' in changed) || isNonNegativeNumber(reqData.returnedValueTotal))
+              && (!('items' in reqData) || (reqData.items is list && reqData.items.size() <= 100 && areCleanLines(reqData.items, ['productId', 'sku', 'name', 'qty', 'returnedQty', 'unitPrice', 'isService', 'imei', 'customFields'])))
               && (!('returnedItems' in reqData) || (reqData.returnedItems is map && reqData.returnedItems.size() <= 100))
               && (isWorkspaceOwner(resData.ownerId)
                 || (isAuthenticated()
@@ -1400,7 +1438,7 @@ service cloud.firestore {
     match /publicStoreItems/{itemId} {
       allow get, list: if true;
       allow delete: if isWorkspaceManager(resource.data.ownerId)
-        || canWriteWithAnyTab(resource.data.ownerId, ['inventory', 'storefront', 'pos', 'sales', 'repairs', 'installments']);
+        || canWriteWithAnyTab(resource.data.ownerId, ['inventory', 'storefront', 'pos', 'sales']);
       allow create: if canWriteWithAnyTab(request.resource.data.ownerId, ['inventory', 'storefront'])
         && request.resource.data.productId == itemId
         && existsAfter(/databases/$(database)/documents/products/$(itemId))
@@ -1419,6 +1457,9 @@ service cloud.firestore {
       allow create: if (isWorkspaceOwner(request.resource.data.ownerId)
           || (isActiveWorkspaceMember(request.resource.data.ownerId)
             && memberDoc().role in ['manager', 'cashier', 'technician']))
+        && hasOnlyAllowedFields(request.resource.data, [
+          'ownerId', 'cashierName', 'walletName', 'openingCash', 'status', 'openedAt'
+        ])
         && isNonEmptyString(request.resource.data.ownerId, 128)
         && isNonEmptyString(request.resource.data.cashierName, 120)
         && isNonEmptyString(request.resource.data.walletName, 80)
@@ -1433,7 +1474,12 @@ service cloud.firestore {
         && request.resource.data.status == 'closed'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'expectedCash', 'countedCash', 'diff', 'reason', 'status', 'closedAt'
-        ]);
+        ])
+        && (!('expectedCash' in request.resource.data) || isNonNegativeNumber(request.resource.data.expectedCash))
+        && (!('countedCash' in request.resource.data) || isNonNegativeNumber(request.resource.data.countedCash))
+        && (!('diff' in request.resource.data) || (request.resource.data.diff is number && request.resource.data.diff >= -1000000000 && request.resource.data.diff <= 1000000000))
+        && (!('reason' in request.resource.data) || isOptionalString(request.resource.data.reason, 300))
+        && (!('closedAt' in request.resource.data) || isNonEmptyString(request.resource.data.closedAt, 64));
     }
 
     match /auditLogs/{logId} {

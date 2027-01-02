@@ -219,6 +219,7 @@ export function PosPage({
   const [saleCalcOverrides, setSaleCalcOverrides] = useState<[string, string]>(['', '']);
   const [printedSale, setPrintedSale] = useState<Sale | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingLockRef = useRef(false);
 
   // Auto-persist open POS cart as a local draft scoped to this invoice tab so auto-lock / switch user / reload never loses open invoices
   const draftKey = getPosDraftStorageKey(workspaceOwnerId || '', tabKey);
@@ -1134,7 +1135,7 @@ export function PosPage({
     status: 'completed' | 'held' | 'quote',
     options?: { skipCashDialog?: boolean; overridePaid?: number; autoPrint?: boolean }
   ) => {
-    if (submitting) return;
+    if (submitting || submittingLockRef.current) return;
     if (cart.length === 0) {
       pushToast('السلة فارغة — اختر أصنافاً أولاً لإتمام الفاتورة', 'warning');
       return;
@@ -1296,6 +1297,7 @@ export function PosPage({
       return;
     }
 
+    submittingLockRef.current = true;
     setSubmitting(true);
     try {
       const cleanAddType = deliveryFee > 0 ? effectiveDeliveryFeeType : '';
@@ -1351,6 +1353,7 @@ export function PosPage({
         }
       }
     } finally {
+      submittingLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -1525,6 +1528,7 @@ export function PosPage({
         }
       } else if (e.key === 'F12') {
         e.preventDefault();
+        if (e.repeat) return;
         if (cart.length > 0 && !submitting) handleCheckoutRef.current('completed', { autoPrint: true });
       }
     };
