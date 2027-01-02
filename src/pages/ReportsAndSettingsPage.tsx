@@ -1206,46 +1206,68 @@ export function ReportsAndSettingsPage({
       }}
       className="space-y-4 text-xs"
     >
-      {/* Clean 7-Tab Settings Navigation + Sticky Save Bar */}
+      {/* Clean Grouped Settings Navigation + Sticky Save Bar */}
       <div className="sticky top-[56px] lg:top-[60px] z-20 space-y-2 bg-slate-100/95 dark:bg-[#020617]/95 backdrop-blur-md py-1.5 -mx-1 px-1 rounded-2xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0f172a] p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-start justify-between gap-2 bg-white dark:bg-[#0f172a] p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 flex-1 min-w-0">
             {(
               [
-                ['general', 'عام والخزائن والفروع', Settings, 'عام خزينة خزائن فروع فرع موظف مستخدم مستخدمين هاتف عنوان سجل ضريبة'],
-                ['business', 'نشاط المحل', Sliders, 'نشاط المحل وحدات الأجهزة قطع الغيار الإكسسوارات الصيانة إخفاء الصيانة'],
-                ['policies', 'التسعير وسياسات البيع', Sliders, 'تسعير سعر جملة قطاعي خصم ضريبة قسط أقساط بيع مرتجع نقاط ولاء سياسات'],
-                ['security', 'الأمان والواجهة', ShieldCheck, 'أمان قفل رمز بين صوت أصوات واجهة دارك لايت حجم خط صلاحيات'],
-                ['customFields', 'حقول إضافية', ListPlus, 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
-                ['printing', 'الفواتير والطباعة', Printer, 'فاتورة فواتير طباعة باركود حراري مقاس تذييل شعار'],
-                ['storefront', 'المتجر', Store, 'متجر ستور أونلاين توصيل طلبات'],
-                ['whatsapp', 'واتساب', MessageCircle, 'واتساب وارد صندوق رسائل محادثات رد قوالب تقارير'],
-                ['adhkar', 'الأذكار والتذكير', Sparkles, 'أذكار تذكير تسبيح صلاة على النبي مؤقت'],
-                ['backup', 'النسخ الاحتياطي', Database, 'نسخة احتياطي تصدير استعادة استيراد داتا'],
+                [
+                  'أساسي',
+                  [
+                    ['general', 'عام والخزائن والفروع', Settings, 'عام خزينة خزائن فروع فرع موظف مستخدم مستخدمين هاتف عنوان سجل ضريبة'],
+                    ['business', 'نشاط المحل', Sliders, 'نشاط المحل وحدات الأجهزة قطع الغيار الإكسسوارات الصيانة إخفاء الصيانة'],
+                    ['printing', 'الفواتير والطباعة', Printer, 'فاتورة فواتير طباعة باركود حراري مقاس تذييل شعار'],
+                  ],
+                ],
+                [
+                  'سياسات وأمان',
+                  [
+                    ['policies', 'التسعير والسياسات', Sliders, 'تسعير سعر جملة قطاعي خصم ضريبة قسط أقساط بيع مرتجع نقاط ولاء سياسات'],
+                    ['customFields', 'حقول إضافية', ListPlus, 'حقول إضافية مخصصة أصناف عملاء فواتير مشتريات'],
+                    ['security', 'الأمان والواجهة', ShieldCheck, 'أمان قفل رمز بين صوت أصوات واجهة دارك لايت حجم خط صلاحيات'],
+                  ],
+                ],
+                [
+                  'تكاملات وأدوات',
+                  [
+                    ['storefront', 'المتجر', Store, 'متجر ستور أونلاين توصيل طلبات'],
+                    ['whatsapp', 'واتساب', MessageCircle, 'واتساب وارد صندوق رسائل محادثات رد قوالب تقارير'],
+                    ['adhkar', 'الأذكار والتذكير', Sparkles, 'أذكار تذكير تسبيح صلاة على النبي مؤقت'],
+                    ['backup', 'النسخ الاحتياطي', Database, 'نسخة احتياطي تصدير استعادة استيراد داتا'],
+                  ],
+                ],
               ] as const
-            ).map(([id, label, Icon, keywords]) => {
-              const q = settingsSearch.trim().toLowerCase();
-              const isMatch = q.length > 0 && (`${label} ${keywords}`.toLowerCase().includes(q));
-              const isDim = q.length > 0 && !isMatch;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setSettingsTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold transition ${
-                    settingsTab === id
-                      ? 'bg-emerald-600 text-white shadow'
-                      : isMatch
-                      ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 ring-1 ring-amber-400'
-                      : isDim
-                      ? 'text-slate-400 dark:text-slate-500 opacity-55 hover:opacity-100'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" /> {label}
-                </button>
-              );
-            })}
+            ).map(([groupLabel, items]) => (
+              <div key={groupLabel} className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 px-1.5 select-none">
+                  {groupLabel}:
+                </span>
+                {items.map(([id, label, Icon, keywords]) => {
+                  const q = settingsSearch.trim().toLowerCase();
+                  const isMatch = q.length > 0 && `${label} ${keywords}`.toLowerCase().includes(q);
+                  const isDim = q.length > 0 && !isMatch;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSettingsTab(id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-extrabold transition ${
+                        settingsTab === id
+                          ? 'bg-emerald-600 text-white shadow'
+                          : isMatch
+                          ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 ring-1 ring-amber-400'
+                          : isDim
+                          ? 'text-slate-400 dark:text-slate-500 opacity-55 hover:opacity-100'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" /> {label}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
           <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
             <div className="relative flex-1 sm:w-48">

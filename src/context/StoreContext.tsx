@@ -2220,7 +2220,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return saleResult.sale;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      pushToast(msg.startsWith('الكمية المطلوبة') || msg.startsWith('مفتاح العملية') ? msg : 'تعذّر حفظ الفاتورة — راجع البيانات أو الصلاحيات أو الاتصال وأعد المحاولة', 'error');
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      let userMsg = msg.startsWith('الكمية المطلوبة') || msg.startsWith('مفتاح العملية')
+        ? msg
+        : 'تعذّر حفظ الفاتورة — راجع البيانات أو الصلاحيات أو الاتصال وأعد المحاولة';
+      if (!msg.startsWith('الكمية المطلوبة') && !msg.startsWith('مفتاح العملية')) {
+        if (code.includes('permission-denied')) {
+          userMsg = `تعذّر حفظ الفاتورة بسبب الصلاحيات أو عدم توافق قواعد Firestore (${code}). لم تُمسح السلة.`;
+        } else if (code.includes('unavailable') || code.includes('network-request-failed')) {
+          userMsg = `تعذّر حفظ الفاتورة بسبب مشكلة في الاتصال بالإنترنت (${code}). السلة محفوظة ويمكن إعادة المحاولة.`;
+        } else if (code.includes('invalid-argument') || code.includes('failed-precondition')) {
+          userMsg = `تعذّر حفظ الفاتورة بسبب بيانات غير مقبولة (${code}). السلة محفوظة.`;
+        } else if (code) {
+          userMsg = `تعذّر حفظ الفاتورة (${code}). السلة محفوظة.`;
+        }
+      }
+      pushToast(userMsg, 'error');
       handleFirestoreError(err, OperationType.WRITE, 'sales');
     }
   };

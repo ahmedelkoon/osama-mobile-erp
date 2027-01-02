@@ -1,24 +1,57 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Lock, Smartphone } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Layout } from './components/Layout';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { ScreenLockOverlay } from './components/ScreenLockOverlay';
 import { LoginPage } from './pages/LoginPage';
-import { PublicStorePage } from './pages/PublicStorePage';
 import { DashboardPage } from './pages/DashboardPage';
-import { PosPage } from './pages/PosPage';
-import { RepairsPage } from './pages/RepairsPage';
-import { InstallmentsPage } from './pages/InstallmentsPage';
-import { InventoryAndStorePage } from './pages/InventoryAndStorePage';
-import { SalesAndTreasuryPage, type SalesSubTab } from './pages/SalesAndTreasuryPage';
-import { CustomersAndStaffPage } from './pages/CustomersAndStaffPage';
-import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
-import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
-import { TradePosPage } from './pages/TradePosPage';
-import { WhatsAppInboxPage } from './pages/WhatsAppInboxPage';
-import { AdhkarPage } from './pages/AdhkarPage';
+import type { SalesSubTab } from './pages/SalesAndTreasuryPage';
+import type { VoucherDirection } from './pages/VoucherPage';
 import { AdhkarReminderToast } from './components/AdhkarReminderToast';
+
+const PublicStorePage = lazy(() =>
+  import('./pages/PublicStorePage').then((m) => ({ default: m.PublicStorePage }))
+);
+const PosPage = lazy(() => import('./pages/PosPage').then((m) => ({ default: m.PosPage })));
+const RepairsPage = lazy(() =>
+  import('./pages/RepairsPage').then((m) => ({ default: m.RepairsPage }))
+);
+const InstallmentsPage = lazy(() =>
+  import('./pages/InstallmentsPage').then((m) => ({ default: m.InstallmentsPage }))
+);
+const InventoryAndStorePage = lazy(() =>
+  import('./pages/InventoryAndStorePage').then((m) => ({ default: m.InventoryAndStorePage }))
+);
+const SalesAndTreasuryPage = lazy(() =>
+  import('./pages/SalesAndTreasuryPage').then((m) => ({ default: m.SalesAndTreasuryPage }))
+);
+const CustomersAndStaffPage = lazy(() =>
+  import('./pages/CustomersAndStaffPage').then((m) => ({ default: m.CustomersAndStaffPage }))
+);
+const ReportsAndSettingsPage = lazy(() =>
+  import('./pages/ReportsAndSettingsPage').then((m) => ({ default: m.ReportsAndSettingsPage }))
+);
+const VoucherPage = lazy(() =>
+  import('./pages/VoucherPage').then((m) => ({ default: m.VoucherPage }))
+);
+const TradePosPage = lazy(() =>
+  import('./pages/TradePosPage').then((m) => ({ default: m.TradePosPage }))
+);
+const WhatsAppInboxPage = lazy(() =>
+  import('./pages/WhatsAppInboxPage').then((m) => ({ default: m.WhatsAppInboxPage }))
+);
+const AdhkarPage = lazy(() =>
+  import('./pages/AdhkarPage').then((m) => ({ default: m.AdhkarPage }))
+);
+
+function LazyPageFallback() {
+  return (
+    <div className="min-h-[240px] flex items-center justify-center text-xs font-extrabold text-slate-400">
+      جاري تحميل الشاشة...
+    </div>
+  );
+}
 import {
   DEFAULT_ADHKAR_CONFIG,
   getAdhkarStorageKey,
@@ -29,6 +62,7 @@ import {
 } from './utils/adhkar';
 import {
   getNextPosTabKey,
+  getPosDraftStorageKey,
   getPosTabLabel,
   insertNextPosTab,
   isPosTabKey,
@@ -510,16 +544,35 @@ function AppShell() {
 
   const closeTab = useCallback(
     (s: string) => {
-      if (openTabs.length <= 1) return;
-      if (isPosTabKey(s) && posTabSummaries[s]?.hasContent) {
-        const label = tabLabels[s] || 'فاتورة بيع';
-        const ok = window.confirm(
-          `توجد بيانات غير محفوظة في «${label}». هل تريد إغلاق التبويب؟ ستبقى مسودتها محفوظة محلياً ويمكن استعادتها عند إعادة الفتح.`
-        );
+      const isPos = isPosTabKey(s);
+      if (openTabs.length <= 1 && !isPos) return;
+      if (isPos && posTabSummaries[s]?.hasContent) {
+        const ok = window.confirm('سيتم إلغاء الفاتورة غير المحفوظة نهائياً. متابعة؟');
         if (!ok) return;
+        const draftStorageKey = getPosDraftStorageKey(workspaceOwnerId || '', s);
+        if (draftStorageKey) {
+          try {
+            localStorage.removeItem(draftStorageKey);
+          } catch {
+            // ignore storage errors
+          }
+        }
+        setPosTabSummaries((prev) => {
+          if (!(s in prev)) return prev;
+          const next = { ...prev };
+          delete next[s];
+          return next;
+        });
       }
       setOpenTabs((prev) => {
-        if (prev.length <= 1) return prev;
+        if (prev.length <= 1) {
+          if (isPos) {
+            const replacement = getNextPosTabKey(prev);
+            setActive(replacement);
+            return [replacement];
+          }
+          return prev;
+        }
         const idx = prev.indexOf(s);
         const next = prev.filter((t) => t !== s);
         if (active === s) {
@@ -528,7 +581,7 @@ function AppShell() {
         return next;
       });
     },
-    [active, openTabs.length, posTabSummaries, tabLabels]
+    [active, openTabs.length, posTabSummaries, workspaceOwnerId]
   );
 
   // Escape closes the active workspace tab, but never steals Escape from form controls.
@@ -550,7 +603,11 @@ function AppShell() {
 
   // Dedicated public customer storefront route (no login required, shows only customer-safe catalog)
   if (routeMode === 'store') {
-    return <PublicStorePage onGoToLogin={openErpLogin} />;
+    return (
+      <Suspense fallback={<LazyPageFallback />}>
+        <PublicStorePage onGoToLogin={openErpLogin} />
+      </Suspense>
+    );
   }
 
   // Strict authentication gate: show ONLY loading or LoginPage until authenticated
@@ -730,7 +787,7 @@ function AppShell() {
     >
       {openTabs.map((tab) => (
         <div key={tab} className={active === tab ? 'block' : 'hidden'}>
-          {renderTabContent(tab)}
+          <Suspense fallback={<LazyPageFallback />}>{renderTabContent(tab)}</Suspense>
         </div>
       ))}
 
