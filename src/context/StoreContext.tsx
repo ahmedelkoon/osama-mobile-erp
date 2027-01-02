@@ -3997,40 +3997,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return false;
     const cust = customers.find((c) => c.id === id);
     if (!cust) return false;
-    if (Math.abs(Number(cust.balance) || 0) > 0.01) {
-      pushToast(
-        `لا يمكن حذف الحساب «${cust.name}» لأن عليه/له رصيد مالي (${cust.balance} ج.م). صفّي الرصيد أولاً أو عطّله (غير نشط).`,
-        'error'
-      );
-      return false;
-    }
     const normName = (cust.name || '').trim().toLowerCase();
     const hasSales = sales.some(
       (s) => s.customerId === id || (normName && (s.customerName || '').trim().toLowerCase() === normName)
     );
     const hasTx = transactions.some(
-      (t) => normName && (t.partyName || '').trim().toLowerCase() === normName
+      (t) => t.customerId === id || (normName && (t.partyName || '').trim().toLowerCase() === normName)
     );
     const hasRepairs = repairs.some(
-      (r) => normName && (r.customerName || '').trim().toLowerCase() === normName
+      (r) => r.customerId === id || (normName && (r.customerName || '').trim().toLowerCase() === normName)
     );
     const hasInstallments = installments.some(
       (inst) => inst.customerId === id || (normName && (inst.customerName || '').trim().toLowerCase() === normName)
     );
-    if (hasSales || hasTx || hasRepairs || hasInstallments) {
-      pushToast(
-        `لا يمكن حذف الحساب «${cust.name}» لأنه مرتبط بحركات سابقة (فواتير / سندات / صيانة / أقساط). يمكنك تعطيله (غير نشط) بدلاً من حذفه.`,
-        'error'
-      );
-      return false;
-    }
+    const hasFinancialBalance = Math.abs(Number(cust.balance) || 0) > 0.01;
+    const hasHistory = hasSales || hasTx || hasRepairs || hasInstallments || hasFinancialBalance;
+
     try {
+      if (hasHistory) {
+        await updateDoc(doc(db, 'customers', id), {
+          inactive: true,
+          archivedAt: nowIso(),
+          archivedBy: u.uid,
+          updatedAt: nowIso(),
+        });
+        void logAudit('تعطيل حساب عميل', 'customer', id, cust.name, 'تم تعطيل الحساب مع الاحتفاظ بالفواتير والحركات والرصيد والسجل التاريخي');
+        pushToast(`تم تعطيل الحساب «${cust.name}» مع الاحتفاظ بكامل سجله وحركاته السابقة`, 'success');
+        return true;
+      }
       await deleteDoc(doc(db, 'customers', id));
       void logAudit('حذف حساب', 'customer', id, cust.name, 'تم حذف حساب بدون رصيد أو حركات');
-      pushToast(`تم حذف الحساب «${cust.name}»`, 'info');
+      pushToast(`تم حذف الحساب «${cust.name}» لعدم وجود حركات مرتبطة به`, 'info');
       return true;
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `customers/${id}`);
+      handleFirestoreError(err, OperationType.UPDATE, `customers/${id}`);
       return false;
     }
   };
