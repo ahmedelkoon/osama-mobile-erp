@@ -115,6 +115,7 @@ export const DEFAULT_SETTINGS: Omit<ShopSettings, 'ownerId' | 'updatedAt'> = {
   blockZeroStockSale: false,
   requireOpenShift: false,
   enforceCreditLimit: false,
+  businessModules: { devices: true, parts: true, accessories: true, repairs: true },
 };
 
 export const DEFAULT_CUSTOM_FIELDS = DEFAULT_SETTINGS.customFields!;
