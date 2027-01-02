@@ -36,6 +36,11 @@ import type { SalesSubTab } from '../pages/SalesAndTreasuryPage';
 interface LayoutProps {
   active: NavSection;
   openTabs: NavSection[];
+  posTabs?: { id: string; label: string }[];
+  activePosTabId?: string;
+  onSelectPosTab?: (id: string) => void;
+  onOpenNewPosTab?: () => void;
+  onClosePosTab?: (id: string) => void;
   voucherDir?: 'in' | 'out';
   onNavigate: (s: NavSection) => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
@@ -317,13 +322,35 @@ export function Layout({
       </header>
 
       {/* Slim Open-Tabs Bar (responsive mobile & desktop, shown only when >1 tab is open) */}
-      {openTabs.length > 1 && (
+      {(openTabs.length > 1 || (active === 'pos' && Boolean(posTabs?.length))) && (
         <div className="no-print flex items-center gap-1 px-2.5 lg:px-4 py-1 bg-slate-100/90 dark:bg-[#091122] border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
           {openTabs.map((tabId) => {
             const meta = NAV_ITEMS.find((i) => i.id === tabId);
             if (!meta) return null;
             const Icon = meta.icon;
             const isCurrent = active === tabId;
+            if (tabId === 'pos') {
+              return (
+                <React.Fragment key="pos-tabs">
+                  {(posTabs || [{ id: 'pos-1', label: 'فاتورة جديدة' }]).map((posTab) => (
+                    <div
+                      key={posTab.id}
+                      onClick={() => onSelectPosTab?.(posTab.id)}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer select-none transition shrink-0 max-w-48 ${
+                        isCurrent && activePosTabId === posTab.id
+                          ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/60 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-white/70 dark:hover:bg-slate-800/60 border border-transparent'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{posTab.label}</span>
+                      <button type="button" onClick={(e) => { e.stopPropagation(); onClosePosTab?.(posTab.id); }} className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-rose-500 transition" title="إغلاق الفاتورة" aria-label="إغلاق الفاتورة"><X className="w-3 h-3" /></button>
+                    </div>
+                  ))}
+                  <button type="button" onClick={onOpenNewPosTab} className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shrink-0" title="فتح فاتورة بيع جديدة" aria-label="فتح فاتورة بيع جديدة"><Plus className="w-4 h-4" /></button>
+                </React.Fragment>
+              );
+            }
             return (
               <div
                 key={tabId}
