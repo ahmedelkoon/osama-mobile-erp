@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Ban,
   BarChart3,
+  BookOpen,
   CalendarClock,
   Clock,
   ExternalLink,
@@ -70,6 +71,7 @@ const NAV_ITEMS: {
   { id: 'staff', label: 'الموظفين والعمولات', shortLabel: 'الموظفين', icon: UserCog, accent: 'text-purple-600 bg-purple-500/15' },
   { id: 'reports', label: 'التقارير والتحليلات', shortLabel: 'التقارير', icon: BarChart3, accent: 'text-cyan-600 bg-cyan-500/15' },
   { id: 'whatsapp_inbox', label: 'صندوق وارد واتساب', shortLabel: 'واتساب', icon: MessageSquare, accent: 'text-emerald-600 bg-emerald-500/15' },
+  { id: 'adhkar', label: 'الأذكار اليومية', shortLabel: 'الأذكار', icon: BookOpen, accent: 'text-emerald-700 bg-emerald-500/15' },
   { id: 'settings', label: 'الإعدادات والسياسات', shortLabel: 'الإدارة', icon: Settings, accent: 'text-slate-500 bg-slate-500/15' },
 ];
 
@@ -165,7 +167,7 @@ export function Layout({
   const openRepairsCount = repairs.filter((r) => !['delivered', 'cancelled', 'cannot_repair'].includes(r.status)).length;
 
   const repairsEnabled = settings.businessModules?.repairs ?? true;
-  const visibleNavItems = NAV_ITEMS.filter((i) => allowedTabs.includes(i.id) && (i.id !== 'repairs' || repairsEnabled));
+  const visibleNavItems = NAV_ITEMS.filter((i) => (allowedTabs.includes(i.id) || i.id === 'adhkar') && (i.id !== 'repairs' || repairsEnabled));
   const visibleMobilePrimary = MOBILE_PRIMARY_TABS.filter((id) => allowedTabs.includes(id) && (id !== 'repairs' || repairsEnabled));
   const isSecondaryActive = !visibleMobilePrimary.includes(active);
 
