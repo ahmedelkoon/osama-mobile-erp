@@ -3565,7 +3565,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           status,
           statusHistory: [
             ...(Array.isArray(current.statusHistory) ? current.statusHistory : [{ to: current.status, actorName: 'النظام', at: current.createdAt || ts }]),
-            { from: current.status, to: status, actorName, actorUid: u.uid, at: ts, note: String(rest.statusNote || '').slice(0, 300) || undefined },
+            { from: current.status, to: status, actorName, actorUid: u.uid, at: ts, note: String((rest as Record<string, unknown>).statusNote || '').slice(0, 300) || undefined },
           ].slice(-100),
           updatedAt: ts,
         };
