@@ -726,14 +726,9 @@ export function CustomersAndStaffPage({
                 )}
                 <button
                   type="button"
-                  disabled={Math.abs(Number(c.balance) || 0) > 0.01}
                   onClick={() => void handleDeleteCustomer(c)}
-                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
-                  title={
-                    Math.abs(Number(c.balance) || 0) > 0.01
-                      ? 'غير متاح الحذف — للحساب رصيد مالي'
-                      : 'حذف الحساب (مع تحذير وتأكيد)'
-                  }
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                  title="حذف حساب بلا حركات، أو تعطيله مع الاحتفاظ بالسجل إذا كان مرتبطاً بحركات أو رصيد"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
