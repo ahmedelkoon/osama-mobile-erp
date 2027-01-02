@@ -4023,12 +4023,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     try {
       if (hasHistory) {
-        await updateDoc(doc(db, 'customers', id), {
-          inactive: true,
-          archivedAt: nowIso(),
-          archivedBy: u.uid,
-          updatedAt: nowIso(),
-        });
+        await updateDoc(doc(db, 'customers', id), { inactive: true });
         void logAudit('تعطيل حساب عميل', 'customer', id, cust.name, 'تم تعطيل الحساب مع الاحتفاظ بالفواتير والحركات والرصيد والسجل التاريخي');
         pushToast(`تم تعطيل الحساب «${cust.name}» مع الاحتفاظ بكامل سجله وحركاته السابقة`, 'success');
         return true;
