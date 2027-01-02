@@ -341,6 +341,8 @@ export function CustomersAndStaffPage({
     return visibleCustomersByKind.filter((c) => {
       if (hideZeroBalance && c.balance === 0) return false;
       if (filter === 'blacklist' && !c.blacklisted) return false;
+      if (filter === 'inactive' && !c.inactive) return false;
+      if (filter !== 'inactive' && filter !== 'all' && c.inactive) return false;
       if (filter === 'debtors' && !(c.kind === 'customer' && c.balance > 0)) return false;
       if (filter === 'suppliers' && c.kind !== 'supplier') return false;
       if (filter === 'reps' && c.kind !== 'rep') return false;
@@ -404,6 +406,7 @@ export function CustomersAndStaffPage({
                 ['suppliers', 'الموردين'],
                 ['reps', 'مندوبين'],
                 ['blacklist', 'البلاك ليست'],
+                ['inactive', 'المعطلين'],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -451,6 +454,11 @@ export function CustomersAndStaffPage({
                 <div className="min-w-0">
                   <div className="font-extrabold text-sm flex items-center gap-1.5 flex-wrap">
                     <span>{c.name}</span>
+                    {c.inactive && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-500 text-[10px]">
+                        معطل
+                      </span>
+                    )}
                     {c.blacklisted && (
                       <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px]">
                         بلاك ليست
@@ -571,7 +579,12 @@ export function CustomersAndStaffPage({
                   <div>
                     <div className="font-bold flex items-center gap-1.5 flex-wrap">
                       <span>{c.name}</span>
-                      {c.blacklisted && (
+                      {c.inactive && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-500 text-[10px]">
+                        معطل
+                      </span>
+                    )}
+                    {c.blacklisted && (
                         <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px]">
                           بلاك ليست
                         </span>
