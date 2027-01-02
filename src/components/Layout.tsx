@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  Plus,
   Receipt,
   RotateCcw,
   Search,
