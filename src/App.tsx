@@ -9,6 +9,7 @@ import { PublicStorePage } from './pages/PublicStorePage';
 import { DashboardPage } from './pages/DashboardPage';
 import { PosPage } from './pages/PosPage';
 import { RepairsPage } from './pages/RepairsPage';
+import { AdhkarPage } from './pages/AdhkarPage';
 import { InstallmentsPage } from './pages/InstallmentsPage';
 import { InventoryAndStorePage } from './pages/InventoryAndStorePage';
 import { SalesAndTreasuryPage, type SalesSubTab } from './pages/SalesAndTreasuryPage';
@@ -257,6 +258,7 @@ function AppShell() {
   }, [user, settings.shopName]);
 
   const canAccessTab = (t: NavSection) =>
+    t === 'adhkar' ||
     (t !== 'repairs' || (settings.businessModules?.repairs ?? true)) &&
     (allowedTabs.includes(t) ||
     (t === 'voucher' &&
@@ -429,6 +431,8 @@ function AppShell() {
         );
       case 'repairs':
         return <RepairsPage />;
+      case 'adhkar':
+        return <AdhkarPage />;
       case 'installments':
         return <InstallmentsPage />;
       case 'inventory':
