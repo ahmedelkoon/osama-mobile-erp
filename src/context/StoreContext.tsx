@@ -3557,6 +3557,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (current.status === 'delivered' && status !== 'delivered') {
           throw new Error('التذكرة المسلّمة لا يمكن إرجاعها لمرحلة سابقة. أنشئ تذكرة ضمان مرتبطة بها عند الحاجة.');
         }
+        if (current.status === 'delivered' && status === 'delivered') return;
         const { id: _id, ownerId: _o, ...rest } = patch || {};
         const updatePayload: Record<string, unknown> = {
           ...stripSensitivePublicFields(rest as Record<string, unknown>),
