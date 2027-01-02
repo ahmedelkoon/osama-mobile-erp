@@ -257,7 +257,8 @@ function AppShell() {
   }, [user, settings.shopName]);
 
   const canAccessTab = (t: NavSection) =>
-    allowedTabs.includes(t) ||
+    (t !== 'repairs' || (settings.businessModules?.repairs ?? true)) &&
+    (allowedTabs.includes(t) ||
     (t === 'voucher' &&
       (isOwner ||
         allowedTabs.includes('transfers') ||
@@ -267,7 +268,7 @@ function AppShell() {
       (isOwner ||
         allowedTabs.includes('sales') ||
         allowedTabs.includes('pos') ||
-        allowedTabs.includes('inventory')));
+        allowedTabs.includes('inventory'))));
 
   useEffect(() => {
     if (user && !canAccessTab(active)) {
@@ -281,7 +282,7 @@ function AppShell() {
         return filtered.length ? filtered : [active];
       });
     }
-  }, [user, allowedTabs, active, isOwner]);
+  }, [user, allowedTabs, active, isOwner, settings.businessModules?.repairs]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
