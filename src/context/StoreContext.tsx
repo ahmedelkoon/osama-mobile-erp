@@ -3548,6 +3548,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const chosenWallet = (walletName || currentAppUser?.defaultWallet || activeWallets[0] || 'الخزينة الرئيسية').slice(0, 80);
     const actorName = getActorDisplayName();
     let needsServerFinancialSync = false;
+    let alreadyDelivered = false;
     try {
       await runTransaction(db, async (trx) => {
         const ref = doc(db, 'repairs', id);
@@ -3557,7 +3558,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (current.status === 'delivered' && status !== 'delivered') {
           throw new Error('التذكرة المسلّمة لا يمكن إرجاعها لمرحلة سابقة. أنشئ تذكرة ضمان مرتبطة بها عند الحاجة.');
         }
-        if (current.status === 'delivered' && status === 'delivered') return;
+        if (current.status === 'delivered' && status === 'delivered') {
+          alreadyDelivered = true;
+          return;
+        }
         const { id: _id, ownerId: _o, ...rest } = patch || {};
         const updatePayload: Record<string, unknown> = {
           ...stripSensitivePublicFields(rest as Record<string, unknown>),
@@ -3617,6 +3621,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         trx.update(ref, updatePayload);
       });
+      if (alreadyDelivered) {
+        pushToast('التذكرة مسلّمة بالفعل، لم يتم إنشاء تحصيل جديد.', 'info');
+        return;
+      }
       if (needsServerFinancialSync) {
         warnIfFinancialSyncQueued(await notifyServerFinancialSync('repair', id));
       }
