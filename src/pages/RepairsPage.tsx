@@ -48,6 +48,8 @@ export function RepairsPage() {
     deviceModel: '',
     imei: '',
     issue: '',
+    intakeCondition: '',
+    receivedAccessories: '',
     technician: staff.find((s) => s.role === 'technician')?.name || 'إبراهيم محمد',
     deposit: 0,
     estimatedCost: 0,
@@ -73,7 +75,7 @@ export function RepairsPage() {
     });
   }, [repairs, filterStatus, search]);
 
-  const openCount = repairs.filter((r) => r.status !== 'delivered').length;
+  const openCount = repairs.filter((r) => !['delivered', 'cancelled', 'cannot_repair'].includes(r.status)).length;
   const readyCount = repairs.filter((r) => r.status === 'ready').length;
   const totalRevenue = repairs.filter((r) => r.status === 'delivered').reduce((s, r) => s + (r.finalCost || r.estimatedCost), 0);
   const totalParts = repairs.reduce((s, r) => s + r.partsCost, 0);
@@ -108,6 +110,8 @@ export function RepairsPage() {
       deviceModel: form.deviceModel.trim(),
       imei: form.imei.trim(),
       issue: form.issue.trim(),
+      intakeCondition: form.intakeCondition.trim(),
+      receivedAccessories: form.receivedAccessories.split(/[،,\n]/).map((x) => x.trim()).filter(Boolean).slice(0, 20),
       technician: form.technician,
       status: 'received',
       deposit: Number(form.deposit) || 0,
@@ -126,6 +130,8 @@ export function RepairsPage() {
         deviceModel: '',
         imei: '',
         issue: '',
+        intakeCondition: '',
+        receivedAccessories: '',
         technician: technicians[0]?.name || '',
         deposit: 0,
         estimatedCost: 0,
@@ -514,6 +520,25 @@ export function RepairsPage() {
                   value={form.issue}
                   onChange={(e) => setForm({ ...form, issue: e.target.value })}
                   placeholder="مثال: كسر شاشة، عطل شحن، تغيير بطارية..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold mb-1">حالة الجهاز الخارجية عند الاستلام</label>
+                <textarea
+                  rows={2}
+                  value={form.intakeCondition}
+                  onChange={(e) => setForm({ ...form, intakeCondition: e.target.value })}
+                  placeholder="مثال: خدوش بالإطار، كسر بالشاشة، الكاميرا سليمة..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold mb-1">الملحقات المستلمة مع الجهاز</label>
+                <input
+                  value={form.receivedAccessories}
+                  onChange={(e) => setForm({ ...form, receivedAccessories: e.target.value })}
+                  placeholder="مثال: علبة، شاحن، جراب — افصل بين العناصر بفاصلة"
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
                 />
               </div>
