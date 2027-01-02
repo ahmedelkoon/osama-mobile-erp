@@ -74,7 +74,7 @@ function AppShell() {
           setPosTabs(valid);
           setActivePosTabId((current) => valid.some((tab) => tab.id === current) ? current : valid[0].id);
           const maxSequence = valid.reduce((max, tab) => {
-            const match = /^pos-(\\d+)$/.exec(tab.id);
+            const match = /^pos-(\d+)$/.exec(tab.id);
             return match ? Math.max(max, Number(match[1])) : max;
           }, 1);
           posTabSequenceRef.current = maxSequence;
