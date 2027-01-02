@@ -630,7 +630,27 @@ export function RepairsPage() {
                   return (
                     <button
                       key={st.id}
-                      onClick={() => updateRepairStatus(activeTicket.id, st.id as RepairStatus)}
+                      onClick={() => {
+                        if (st.id === activeTicket.status) return;
+                        const note = window.prompt(
+                          st.id === 'repairing' && activeTicket.status === 'waiting_approval'
+                            ? 'سجّل تأكيد موافقة العميل على بدء الإصلاح (اسم الموافق أو مرجع الموافقة):'
+                            : `ملاحظة تغيير الحالة إلى «${st.label}» (اختياري):`,
+                          ''
+                        );
+                        if (note === null) return;
+                        if (st.id === 'repairing' && activeTicket.status === 'waiting_approval' && !note.trim()) {
+                          pushToast('يجب تسجيل موافقة العميل قبل بدء الإصلاح.', 'error');
+                          return;
+                        }
+                        void updateRepairStatus(
+                          activeTicket.id,
+                          st.id as RepairStatus,
+                          st.id === 'repairing' && activeTicket.status === 'waiting_approval'
+                            ? { customerApprovedAt: new Date().toISOString(), customerApprovalNote: note.trim(), statusNote: note.trim() }
+                            : { statusNote: note.trim() }
+                        );
+                      }}
                       className={`p-2.5 rounded-xl border text-[11px] font-bold flex flex-col items-center gap-1 transition ${
                         activeTicket.status === st.id
                           ? 'bg-cyan-600 text-white border-cyan-500 shadow-lg shadow-cyan-500/20'
