@@ -41,6 +41,11 @@ import { useStore } from '../context/StoreContext';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
 import { EnterpriseReportsPanel } from '../components/EnterpriseReportsPanel';
 import {
+  findCustomFieldUsage,
+  formatCustomFieldUsageMessage,
+  validateCustomFieldsConfigChange,
+} from '../utils/customFieldPolicy';
+import {
   APP_VERSION,
   DEFAULT_BRANCHES,
   DEFAULT_CUSTOM_FIELDS,
@@ -1158,6 +1163,14 @@ export function ReportsAndSettingsPage({
     if (form.commercialReg && !/^[\d\-\s]+$/.test(form.commercialReg.trim())) {
       return 'السجل التجاري يجب أن يحتوي على أرقام فقط';
     }
+    const cfCheck = validateCustomFieldsConfigChange(
+      settings.customFields as Record<string, unknown> | undefined,
+      form.customFields as Record<string, unknown> | undefined,
+      { products, customers, sales, repairs, stocktakes }
+    );
+    if (!cfCheck.allowed) {
+      return cfCheck.message;
+    }
     return null;
   };
 
@@ -1359,12 +1372,14 @@ export function ReportsAndSettingsPage({
                       onClick={() => {
                         const label = (cfState.productFields[idx] || '').trim();
                         if (!label) return;
-                        const hasProductValues = products.some((p) => Boolean(p.customFields?.[label]?.trim()));
-                        const hasSaleSnapshots = sales.some((sale) =>
-                          (sale.items || []).some((item) => Boolean(item.customFields?.[label]?.trim()))
-                        );
-                        if (hasProductValues || hasSaleSnapshots) {
-                          window.alert(`لا يمكن حذف الحقل «${label}» لوجود بيانات محفوظة عليه في الأصناف أو فواتير البيع. امسح/انقل البيانات المرتبطة أولاً أو اترك الحقل محفوظاً.`);
+                        const usage = findCustomFieldUsage('product', label, {
+                          products,
+                          sales,
+                          repairs,
+                          stocktakes,
+                        });
+                        if (usage.blocked) {
+                          window.alert(formatCustomFieldUsageMessage('delete', label, usage));
                           return;
                         }
                         const next = cfState.productFields.filter((_, fieldIndex) => fieldIndex !== idx);
@@ -1407,24 +1422,46 @@ export function ReportsAndSettingsPage({
                   <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
                     اسم الحقل {idx + 1}
                   </label>
-                  <input
-                    value={cfState.customerFields[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...cfState.customerFields];
-                      next[idx] = e.target.value;
-                      updateCustomFields({ customerFields: next });
-                    }}
-                    placeholder={
-                      idx === 0
-                        ? 'مثال: المدينة'
-                        : idx === 1
-                        ? 'مثال: الدولة'
-                        : idx === 2
-                        ? 'مثال: التصنيف الفرعي'
-                        : 'اختياري...'
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={cfState.customerFields[idx] || ''}
+                      onChange={(e) => {
+                        const next = [...cfState.customerFields];
+                        next[idx] = e.target.value;
+                        updateCustomFields({ customerFields: next });
+                      }}
+                      placeholder={
+                        idx === 0
+                          ? 'مثال: المدينة'
+                          : idx === 1
+                          ? 'مثال: الدولة'
+                          : idx === 2
+                          ? 'مثال: التصنيف الفرعي'
+                          : 'اختياري...'
+                      }
+                      className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const label = (cfState.customerFields[idx] || '').trim();
+                        if (!label) return;
+                        const usage = findCustomFieldUsage('customer', label, { customers });
+                        if (usage.blocked) {
+                          window.alert(formatCustomFieldUsageMessage('delete', label, usage));
+                          return;
+                        }
+                        const next = [...cfState.customerFields];
+                        next[idx] = '';
+                        updateCustomFields({ customerFields: next });
+                      }}
+                      disabled={!cfState.customerFields[idx]}
+                      className="shrink-0 p-2 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30"
+                      title="حذف الحقل إذا لم تكن عليه بيانات مرتبطة"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1446,24 +1483,46 @@ export function ReportsAndSettingsPage({
                   <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
                     اسم الحقل {idx + 1}
                   </label>
-                  <input
-                    value={cfState.invoiceFields[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...cfState.invoiceFields];
-                      next[idx] = e.target.value;
-                      updateCustomFields({ invoiceFields: next });
-                    }}
-                    placeholder={
-                      idx === 0
-                        ? 'مثال: اسم المستلم'
-                        : idx === 1
-                        ? 'مثال: اسم العميل النقدي'
-                        : idx === 2
-                        ? 'مثال: رقم السيارة'
-                        : 'اختياري...'
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={cfState.invoiceFields[idx] || ''}
+                      onChange={(e) => {
+                        const next = [...cfState.invoiceFields];
+                        next[idx] = e.target.value;
+                        updateCustomFields({ invoiceFields: next });
+                      }}
+                      placeholder={
+                        idx === 0
+                          ? 'مثال: اسم المستلم'
+                          : idx === 1
+                          ? 'مثال: اسم العميل النقدي'
+                          : idx === 2
+                          ? 'مثال: رقم السيارة'
+                          : 'اختياري...'
+                      }
+                      className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const label = (cfState.invoiceFields[idx] || '').trim();
+                        if (!label) return;
+                        const usage = findCustomFieldUsage('invoice', label, { sales, repairs });
+                        if (usage.blocked) {
+                          window.alert(formatCustomFieldUsageMessage('delete', label, usage));
+                          return;
+                        }
+                        const next = [...cfState.invoiceFields];
+                        next[idx] = '';
+                        updateCustomFields({ invoiceFields: next });
+                      }}
+                      disabled={!cfState.invoiceFields[idx]}
+                      className="shrink-0 p-2 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30"
+                      title="حذف الحقل إذا لم تكن عليه بيانات مرتبطة"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1595,22 +1654,48 @@ export function ReportsAndSettingsPage({
                   <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
                     اسم الحقل {idx + 1}
                   </label>
-                  <input
-                    value={cfState.invoiceItemFields[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...cfState.invoiceItemFields];
-                      next[idx] = e.target.value;
-                      updateCustomFields({ invoiceItemFields: next });
-                    }}
-                    placeholder={
-                      idx === 0
-                        ? 'مثال: اللون'
-                        : idx === 1
-                        ? 'مثال: ملاحظات'
-                        : 'مثال: الكرتون'
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={cfState.invoiceItemFields[idx] || ''}
+                      onChange={(e) => {
+                        const next = [...cfState.invoiceItemFields];
+                        next[idx] = e.target.value;
+                        updateCustomFields({ invoiceItemFields: next });
+                      }}
+                      placeholder={
+                        idx === 0
+                          ? 'مثال: اللون'
+                          : idx === 1
+                          ? 'مثال: ملاحظات'
+                          : 'مثال: الكرتون'
+                      }
+                      className="min-w-0 flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const label = (cfState.invoiceItemFields[idx] || '').trim();
+                        if (!label) return;
+                        const usage = findCustomFieldUsage('invoiceItem', label, {
+                          sales,
+                          repairs,
+                          stocktakes,
+                        });
+                        if (usage.blocked) {
+                          window.alert(formatCustomFieldUsageMessage('delete', label, usage));
+                          return;
+                        }
+                        const next = [...cfState.invoiceItemFields];
+                        next[idx] = '';
+                        updateCustomFields({ invoiceItemFields: next });
+                      }}
+                      disabled={!cfState.invoiceItemFields[idx]}
+                      className="shrink-0 p-2 rounded-lg text-rose-500 hover:bg-rose-500/10 disabled:opacity-30"
+                      title="حذف الحقل إذا لم تكن عليه بيانات مرتبطة"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

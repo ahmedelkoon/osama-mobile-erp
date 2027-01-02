@@ -18,6 +18,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { getCustomerArchiveAction } from '../utils/customerArchivePolicy';
 import {
   auth,
   db,
@@ -3982,32 +3983,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!u) return false;
     const cust = customers.find((c) => c.id === id);
     if (!cust) return false;
-    if (Math.abs(Number(cust.balance) || 0) > 0.01) {
-      pushToast(
-        `لا يمكن حذف الحساب «${cust.name}» لأن عليه/له رصيد مالي (${cust.balance} ج.م). صفّي الرصيد أولاً أو عطّله (غير نشط).`,
-        'error'
-      );
-      return false;
-    }
-    const normName = (cust.name || '').trim().toLowerCase();
-    const hasSales = sales.some(
-      (s) => s.customerId === id || (normName && (s.customerName || '').trim().toLowerCase() === normName)
-    );
-    const hasTx = transactions.some(
-      (t) => normName && (t.partyName || '').trim().toLowerCase() === normName
-    );
-    const hasRepairs = repairs.some(
-      (r) => normName && (r.customerName || '').trim().toLowerCase() === normName
-    );
-    const hasInstallments = installments.some(
-      (inst) => inst.customerId === id || (normName && (inst.customerName || '').trim().toLowerCase() === normName)
-    );
-    if (hasSales || hasTx || hasRepairs || hasInstallments) {
-      pushToast(
-        `لا يمكن حذف الحساب «${cust.name}» لأنه مرتبط بحركات سابقة (فواتير / سندات / صيانة / أقساط). يمكنك تعطيله (غير نشط) بدلاً من حذفه.`,
-        'error'
-      );
-      return false;
+    const { mode, links } = getCustomerArchiveAction(cust, {
+      sales,
+      transactions,
+      repairs,
+      installments,
+    });
+    if (mode === 'archive') {
+      try {
+        // Use existing `inactive` field so updates remain valid under Firestore rules
+        // while keeping every historical invoice, payment, return, repair, and installment intact.
+        await updateDoc(doc(db, 'customers', id), { inactive: true });
+        void logAudit(
+          'أرشفة حساب',
+          'customer',
+          id,
+          cust.name,
+          `أرشفة/إيقاف الحساب مع الاحتفاظ بالسجلات (رصيد: ${links.balance}, فواتير: ${links.linkedSales}, سندات: ${links.linkedTransactions}, صيانة: ${links.linkedRepairs}, أقساط: ${links.linkedInstallments})`
+        );
+        pushToast(
+          `تم إيقاف/أرشفة الحساب «${cust.name}» مع الاحتفاظ بكل فواتيره وحركاته التاريخية`,
+          'success'
+        );
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `customers/${id}`);
+        return false;
+      }
     }
     try {
       await deleteDoc(doc(db, 'customers', id));

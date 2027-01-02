@@ -23,6 +23,7 @@ import {
 import { DEFAULT_ROLE_TABS, useStore } from '../context/StoreContext';
 import { buildWhatsAppUrl, formatDateAr, formatEGP } from '../utils/format';
 import { useOperationId } from '../utils/operationId';
+import { getCustomerArchiveAction } from '../utils/customerArchivePolicy';
 import { SmartDataTable } from '../components/SmartDataTable';
 import { UserPermissionsModal } from '../components/UserPermissionsModal';
 import type { AppUser, AppUserRole, Customer, NavSection, StaffMember } from '../types';
@@ -59,6 +60,7 @@ export function CustomersAndStaffPage({
     currentAppUser,
     isOwner,
     repairs,
+    installments,
     settings,
     activeWallets,
     addCustomer,
@@ -239,21 +241,20 @@ export function CustomersAndStaffPage({
 
   const handleDeleteCustomer = async (c: Customer) => {
     if (!canDeleteAccount) {
-      pushToast('صلاحية حسابك لا تسمح بحذف العملاء أو الحسابات', 'error');
+      pushToast('صلاحية حسابك لا تسمح بحذف أو أرشفة العملاء والحسابات', 'error');
       return;
     }
-    if (Math.abs(Number(c.balance) || 0) > 0.01) {
-      pushToast(
-        `لا يمكن حذف الحساب «${c.name}» لأن عليه/له رصيد مالي (${formatEGP(c.balance)}). صفّي الحساب أولاً أو عطّله.`,
-        'error'
-      );
-      return;
-    }
-    if (
-      !window.confirm(
-        `تحذير: هل أنت متأكد من حذف الحساب «${c.name}» نهائياً؟\nملاحظة: سيتم منع الحذف تلقائياً إذا كان للحساب أي فواتير أو سندات أو صيانة أو أقساط.`
-      )
-    ) {
+    const { mode, links } = getCustomerArchiveAction(c, {
+      sales,
+      transactions,
+      repairs,
+      installments,
+    });
+    const confirmMsg =
+      mode === 'archive'
+        ? `الحساب «${c.name}» مرتبط ببيانات محفوظة (رصيد: ${formatEGP(c.balance)} — فواتير: ${links.linkedSales} — سندات: ${links.linkedTransactions} — صيانة: ${links.linkedRepairs} — أقساط: ${links.linkedInstallments}).\nهل تريد إيقاف/أرشفة الحساب؟ ستبقى كل سجلاته وفواتيره وحركاته التاريخية محفوظة بالكامل.`
+        : `تحذير: هل أنت متأكد من حذف الحساب «${c.name}» نهائياً؟ (لا يوجد عليه رصيد أو حركات مسجلة.)`;
+    if (!window.confirm(confirmMsg)) {
       return;
     }
     await deleteCustomer(c.id);

@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  Plus,
   Receipt,
   RotateCcw,
   Search,
@@ -20,6 +21,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   Smartphone,
+  Sparkles,
   Store,
   Sun,
   UserCog,
@@ -29,17 +31,21 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { APP_VERSION } from '../utils/format';
+import { isPosTabKey } from '../utils/posTabs';
 import type { NavSection } from '../types';
 import type { SalesSubTab } from '../pages/SalesAndTreasuryPage';
 
 interface LayoutProps {
-  active: NavSection;
-  openTabs: NavSection[];
+  active: string;
+  openTabs: string[];
+  tabLabels?: Record<string, string>;
   voucherDir?: 'in' | 'out';
   onNavigate: (s: NavSection) => void;
+  onSelectTab?: (tabKey: string) => void;
+  onAddPosTab?: () => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
   onOpenVoucher?: (dir: 'in' | 'out') => void;
-  onCloseTab: (s: NavSection) => void;
+  onCloseTab: (tabKey: string) => void;
   onOpenSearch: () => void;
   onOpenBlacklist: () => void;
   onLockScreen?: () => void;
@@ -70,6 +76,7 @@ const NAV_ITEMS: {
   { id: 'staff', label: 'الموظفين والعمولات', shortLabel: 'الموظفين', icon: UserCog, accent: 'text-purple-600 bg-purple-500/15' },
   { id: 'reports', label: 'التقارير والتحليلات', shortLabel: 'التقارير', icon: BarChart3, accent: 'text-cyan-600 bg-cyan-500/15' },
   { id: 'whatsapp_inbox', label: 'صندوق وارد واتساب', shortLabel: 'واتساب', icon: MessageSquare, accent: 'text-emerald-600 bg-emerald-500/15' },
+  { id: 'adhkar', label: 'الأذكار والتذكير', shortLabel: 'الأذكار', icon: Sparkles, accent: 'text-emerald-600 bg-emerald-500/15' },
   { id: 'settings', label: 'الإعدادات والسياسات', shortLabel: 'الإدارة', icon: Settings, accent: 'text-slate-500 bg-slate-500/15' },
 ];
 
@@ -99,8 +106,11 @@ function formatLiveClock(d: Date) {
 export function Layout({
   active,
   openTabs,
+  tabLabels,
   voucherDir,
   onNavigate,
+  onSelectTab,
+  onAddPosTab,
   onOpenSalesTab,
   onOpenVoucher,
   onCloseTab,
@@ -164,9 +174,10 @@ export function Layout({
   const lowStockCount = products.filter((p) => p.qty <= p.minQty).length;
   const openRepairsCount = repairs.filter((r) => r.status !== 'delivered').length;
 
-  const visibleNavItems = NAV_ITEMS.filter((i) => allowedTabs.includes(i.id));
+  const visibleNavItems = NAV_ITEMS.filter((i) => i.id === 'adhkar' || allowedTabs.includes(i.id));
   const visibleMobilePrimary = MOBILE_PRIMARY_TABS.filter((id) => allowedTabs.includes(id));
-  const isSecondaryActive = !visibleMobilePrimary.includes(active);
+  const activeBaseTab = isPosTabKey(active) ? 'pos' : (active as NavSection);
+  const isSecondaryActive = !visibleMobilePrimary.includes(activeBaseTab);
 
   const displayName = currentAppUser
     ? currentAppUser.displayName
@@ -313,18 +324,20 @@ export function Layout({
         </div>
       </header>
 
-      {/* Slim Open-Tabs Bar (responsive mobile & desktop, shown only when >1 tab is open) */}
-      {openTabs.length > 1 && (
+      {/* Slim Open-Tabs Bar (responsive mobile & desktop, shown when >1 tab or when on sales screen with + button) */}
+      {(openTabs.length > 1 || (Boolean(onAddPosTab) && isPosTabKey(active))) && (
         <div className="no-print flex items-center gap-1 px-2.5 lg:px-4 py-1 bg-slate-100/90 dark:bg-[#091122] border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
           {openTabs.map((tabId) => {
-            const meta = NAV_ITEMS.find((i) => i.id === tabId);
+            const baseId = isPosTabKey(tabId) ? 'pos' : (tabId as NavSection);
+            const meta = NAV_ITEMS.find((i) => i.id === baseId);
             if (!meta) return null;
             const Icon = meta.icon;
             const isCurrent = active === tabId;
+            const label = tabLabels?.[tabId] || meta.shortLabel;
             return (
               <div
                 key={tabId}
-                onClick={() => onNavigate(tabId)}
+                onClick={() => (onSelectTab ? onSelectTab(tabId) : onNavigate(baseId))}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer select-none transition shrink-0 ${
                   isCurrent
                     ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700/60 shadow-sm'
@@ -332,22 +345,35 @@ export function Layout({
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{meta.shortLabel}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(tabId);
-                  }}
-                  className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-rose-500 transition"
-                  title={`إغلاق ${meta.shortLabel}`}
-                  aria-label={`إغلاق ${meta.shortLabel}`}
-                >
-                  <X className="w-3 h-3" />
-                </button>
+                <span className="max-w-[140px] truncate">{label}</span>
+                {openTabs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab(tabId);
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-rose-500 transition"
+                    title={`إغلاق ${label}`}
+                    aria-label={`إغلاق ${label}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             );
           })}
+          {onAddPosTab && (
+            <button
+              type="button"
+              onClick={onAddPosTab}
+              className="flex items-center justify-center w-6 h-6 rounded-lg text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 transition shrink-0"
+              title="فتح فاتورة بيع جديدة في تبويب مستقل"
+              aria-label="فتح فاتورة بيع جديدة"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { getPosDraftStorageKey } from '../utils/posTabs';
 import {
   AlertTriangle,
   Archive,
@@ -72,12 +73,16 @@ import type { SalesSubTab } from './SalesAndTreasuryPage';
 
 interface PosPageProps {
   isActive?: boolean;
+  tabKey?: string;
+  onDraftSummaryChange?: (tabKey: string, summary: { customerName: string; itemCount: number; hasContent: boolean }) => void;
   onNavigate?: (s: NavSection) => void;
   onOpenSalesTab?: (sub: SalesSubTab) => void;
 }
 
 export function PosPage({
   isActive = true,
+  tabKey = 'pos',
+  onDraftSummaryChange,
   onNavigate,
   onOpenSalesTab,
 }: PosPageProps) {
@@ -206,8 +211,8 @@ export function PosPage({
   const [printedSale, setPrintedSale] = useState<Sale | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Auto-persist open POS cart as a local draft so auto-lock / switch user / reload never loses open invoices
-  const draftKey = workspaceOwnerId ? `osama_pos_open_draft_v1_${workspaceOwnerId}` : '';
+  // Auto-persist open POS cart as a local draft scoped to this invoice tab so auto-lock / switch user / reload never loses open invoices
+  const draftKey = getPosDraftStorageKey(workspaceOwnerId || '', tabKey);
   const operationId = useOperationId();
   const draftHydratedRef = useRef<string>('');
 
@@ -266,7 +271,13 @@ export function PosPage({
   useEffect(() => {
     if (!draftKey || draftHydratedRef.current !== draftKey || editingSale) return;
     try {
-      if (cart.length === 0) {
+      const hasDraftData =
+        cart.length > 0 ||
+        Boolean(customerId) ||
+        Boolean(note.trim()) ||
+        discountVal > 0 ||
+        deliveryFee > 0;
+      if (!hasDraftData) {
         localStorage.removeItem(draftKey);
       } else {
         localStorage.setItem(
@@ -453,6 +464,33 @@ export function PosPage({
     viewedSaleIndex !== null && browsableSales[viewedSaleIndex] ? browsableSales[viewedSaleIndex] : null;
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
+
+  useEffect(() => {
+    if (!onDraftSummaryChange) return;
+    const hasCustomValues = Object.values(invoiceCustomFields || {}).some((v) => Boolean(String(v || '').trim()));
+    const hasContent =
+      cart.length > 0 ||
+      Boolean(customerId) ||
+      Boolean(note.trim()) ||
+      discountVal > 0 ||
+      deliveryFee > 0 ||
+      hasCustomValues;
+    onDraftSummaryChange(tabKey, {
+      customerName: selectedCustomer?.name || '',
+      itemCount: cart.length,
+      hasContent,
+    });
+  }, [
+    onDraftSummaryChange,
+    tabKey,
+    selectedCustomer?.name,
+    cart.length,
+    customerId,
+    note,
+    discountVal,
+    deliveryFee,
+    invoiceCustomFields,
+  ]);
 
   const activeCartItem = useMemo(() => {
     if (cart.length === 0) return null;

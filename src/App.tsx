@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Lock, Smartphone } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Layout } from './components/Layout';
@@ -17,6 +17,23 @@ import { ReportsAndSettingsPage } from './pages/ReportsAndSettingsPage';
 import { VoucherPage, type VoucherDirection } from './pages/VoucherPage';
 import { TradePosPage } from './pages/TradePosPage';
 import { WhatsAppInboxPage } from './pages/WhatsAppInboxPage';
+import { AdhkarPage } from './pages/AdhkarPage';
+import { AdhkarReminderToast } from './components/AdhkarReminderToast';
+import {
+  DEFAULT_ADHKAR_CONFIG,
+  getAdhkarStorageKey,
+  normalizeAdhkarConfig,
+  pickNextDhikr,
+  type AdhkarConfig,
+  type AdhkarItemWithGroup,
+} from './utils/adhkar';
+import {
+  getNextPosTabKey,
+  getPosTabLabel,
+  insertNextPosTab,
+  isPosTabKey,
+  type PosTabSummary,
+} from './utils/posTabs';
 import type { NavSection } from './types';
 
 function isPublicStoreRoute(): boolean {
@@ -41,8 +58,23 @@ function AppShell() {
   const [routeMode, setRouteMode] = useState<'erp' | 'store'>(() =>
     isPublicStoreRoute() ? 'store' : 'erp'
   );
-  const [active, setActive] = useState<NavSection>('dashboard');
-  const [openTabs, setOpenTabs] = useState<NavSection[]>(['dashboard']);
+  const [active, setActive] = useState<string>('dashboard');
+  const [openTabs, setOpenTabs] = useState<string[]>(['dashboard']);
+  const [posTabSummaries, setPosTabSummaries] = useState<Record<string, PosTabSummary>>({});
+  const handlePosDraftSummaryChange = useCallback((tabKey: string, summary: PosTabSummary) => {
+    setPosTabSummaries((prev) => {
+      const cur = prev[tabKey];
+      if (
+        cur &&
+        cur.customerName === summary.customerName &&
+        cur.itemCount === summary.itemCount &&
+        cur.hasContent === summary.hasContent
+      ) {
+        return prev;
+      }
+      return { ...prev, [tabKey]: summary };
+    });
+  }, []);
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('sales');
   const [voucherDir, setVoucherDir] = useState<VoucherDirection>('in');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -256,7 +288,75 @@ function AppShell() {
     }
   }, [user, settings.shopName]);
 
+  const adhkarStorageKey = getAdhkarStorageKey(workspaceOwnerId || '');
+  const [adhkarConfig, setAdhkarConfig] = useState<AdhkarConfig>(DEFAULT_ADHKAR_CONFIG);
+  const adhkarHydratedRef = useRef<string>('');
+  const lastDhikrIdRef = useRef<string>('');
+  const [activeDhikr, setActiveDhikr] = useState<AdhkarItemWithGroup | null>(null);
+  const dhikrDismissTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!adhkarStorageKey || adhkarHydratedRef.current === adhkarStorageKey) return;
+    adhkarHydratedRef.current = adhkarStorageKey;
+    try {
+      const raw = localStorage.getItem(adhkarStorageKey);
+      if (raw) {
+        setAdhkarConfig(normalizeAdhkarConfig(JSON.parse(raw)));
+      } else {
+        setAdhkarConfig(DEFAULT_ADHKAR_CONFIG);
+      }
+    } catch {
+      setAdhkarConfig(DEFAULT_ADHKAR_CONFIG);
+    }
+  }, [adhkarStorageKey]);
+
+  const updateAdhkarConfig = useCallback(
+    (next: AdhkarConfig) => {
+      const normalized = normalizeAdhkarConfig(next);
+      setAdhkarConfig(normalized);
+      try {
+        localStorage.setItem(adhkarStorageKey, JSON.stringify(normalized));
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [adhkarStorageKey]
+  );
+
+  const showNextDhikr = useCallback(() => {
+    const picked = pickNextDhikr(adhkarConfig, lastDhikrIdRef.current);
+    if (!picked) return;
+    lastDhikrIdRef.current = picked.id;
+    setActiveDhikr(picked);
+    if (dhikrDismissTimerRef.current) {
+      window.clearTimeout(dhikrDismissTimerRef.current);
+    }
+    dhikrDismissTimerRef.current = window.setTimeout(() => {
+      setActiveDhikr(null);
+      dhikrDismissTimerRef.current = null;
+    }, Math.max(3, adhkarConfig.displayDurationSeconds) * 1000);
+  }, [adhkarConfig]);
+
+  useEffect(() => {
+    return () => {
+      if (dhikrDismissTimerRef.current) {
+        window.clearTimeout(dhikrDismissTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user || routeMode === 'store' || screenLocked) return;
+    if (!adhkarConfig.enabled || adhkarConfig.enabledIds.length === 0) return;
+    const ms = Math.max(1, adhkarConfig.intervalMinutes) * 60 * 1000;
+    const id = window.setInterval(() => {
+      showNextDhikr();
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [user, routeMode, screenLocked, adhkarConfig.enabled, adhkarConfig.enabledIds.length, adhkarConfig.intervalMinutes, showNextDhikr]);
+
   const canAccessTab = (t: NavSection) =>
+    t === 'adhkar' ||
     allowedTabs.includes(t) ||
     (t === 'voucher' &&
       (isOwner ||
@@ -270,13 +370,14 @@ function AppShell() {
         allowedTabs.includes('inventory')));
 
   useEffect(() => {
-    if (user && !canAccessTab(active)) {
+    const canAccessKey = (key: string) => canAccessTab(isPosTabKey(key) ? 'pos' : (key as NavSection));
+    if (user && !canAccessKey(active)) {
       const fallback = allowedTabs[0] || 'dashboard';
       setActive(fallback);
       setOpenTabs([fallback]);
     } else if (user) {
       setOpenTabs((prev) => {
-        const filtered = prev.filter((t) => canAccessTab(t));
+        const filtered = prev.filter((t) => canAccessKey(t));
         if (!filtered.includes(active)) filtered.push(active);
         return filtered.length ? filtered : [active];
       });
@@ -341,17 +442,111 @@ function AppShell() {
     setActive(s);
   };
 
-  const closeTab = (s: NavSection) => {
-    setOpenTabs((prev) => {
-      if (prev.length <= 1) return prev;
-      const idx = prev.indexOf(s);
-      const next = prev.filter((t) => t !== s);
-      if (active === s) {
-        setActive(next[Math.max(0, idx - 1)] || next[0]);
+  const posTabsStorageKey = workspaceOwnerId ? `osama_open_pos_tabs_v1_${workspaceOwnerId}` : '';
+  const posTabsHydratedRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!posTabsStorageKey || posTabsHydratedRef.current === posTabsStorageKey) return;
+    posTabsHydratedRef.current = posTabsStorageKey;
+    if (!canAccessTab('pos')) return;
+    try {
+      const raw = localStorage.getItem(posTabsStorageKey);
+      if (!raw) return;
+      const savedTabs = JSON.parse(raw);
+      if (!Array.isArray(savedTabs) || savedTabs.length === 0) return;
+      const validExtra = savedTabs.filter(
+        (t): t is string => typeof t === 'string' && /^pos:\d+$/.test(t)
+      );
+      if (validExtra.length > 0) {
+        setOpenTabs((prev) => {
+          const next = [...prev];
+          if (!next.includes('pos')) next.push('pos');
+          for (const extra of validExtra) {
+            if (!next.includes(extra)) next.push(extra);
+          }
+          return next;
+        });
       }
-      return next;
+    } catch {
+      // ignore corrupted saved tab list
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posTabsStorageKey, allowedTabs]);
+
+  useEffect(() => {
+    if (!posTabsStorageKey || posTabsHydratedRef.current !== posTabsStorageKey) return;
+    try {
+      const extraPosTabs = openTabs.filter((t) => /^pos:\d+$/.test(t));
+      if (extraPosTabs.length === 0) {
+        localStorage.removeItem(posTabsStorageKey);
+      } else {
+        localStorage.setItem(posTabsStorageKey, JSON.stringify(extraPosTabs));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [posTabsStorageKey, openTabs]);
+
+  const posTabCount = useMemo(() => openTabs.filter((t) => isPosTabKey(t)).length, [openTabs]);
+  const tabLabels = useMemo(() => {
+    const labels: Record<string, string> = {};
+    for (const tabKey of openTabs) {
+      if (isPosTabKey(tabKey)) {
+        labels[tabKey] = getPosTabLabel(tabKey, posTabSummaries[tabKey], posTabCount);
+      }
+    }
+    return labels;
+  }, [openTabs, posTabSummaries, posTabCount]);
+
+  const selectTab = (tabKey: string) => {
+    if (isPosTabKey(tabKey)) {
+      if (!canAccessTab('pos')) {
+        window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
+        return;
+      }
+      setBlacklistJump(false);
+      setOpenTabs((prev) => (prev.includes(tabKey) ? prev : [...prev, tabKey]));
+      setActive(tabKey);
+      return;
+    }
+    navigate(tabKey as NavSection);
+  };
+
+  const addNewPosTab = () => {
+    if (!canAccessTab('pos')) {
+      window.alert('هذا القسم غير متاح لحسابك. اطلب تفعيله من مدير المؤسسة.');
+      return;
+    }
+    setBlacklistJump(false);
+    setOpenTabs((prev) => {
+      const nextKey = getNextPosTabKey(prev);
+      setActive(nextKey);
+      return insertNextPosTab(prev, nextKey);
     });
   };
+
+  const closeTab = useCallback(
+    (s: string) => {
+      if (openTabs.length <= 1) return;
+      if (isPosTabKey(s) && posTabSummaries[s]?.hasContent) {
+        const label = tabLabels[s] || 'فاتورة بيع';
+        const ok = window.confirm(
+          `توجد بيانات غير محفوظة في «${label}». هل تريد إغلاق التبويب؟ ستبقى مسودتها محفوظة محلياً ويمكن استعادتها عند إعادة الفتح.`
+        );
+        if (!ok) return;
+      }
+      setOpenTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.indexOf(s);
+        const next = prev.filter((t) => t !== s);
+        if (active === s) {
+          setActive(next[Math.max(0, idx - 1)] || next[0]);
+        }
+        return next;
+      });
+    },
+    [active, openTabs.length, posTabSummaries, tabLabels]
+  );
 
   // Escape closes the active workspace tab, but never steals Escape from form controls.
   useEffect(() => {
@@ -363,17 +558,11 @@ function AppShell() {
         (target.isContentEditable ||
           ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))
       ) return;
-      setOpenTabs((prev) => {
-        if (prev.length <= 1) return prev;
-        const idx = prev.indexOf(active);
-        const next = prev.filter((tab) => tab !== active);
-        setActive(next[Math.max(0, idx - 1)] || next[0]);
-        return next;
-      });
+      closeTab(active);
     };
     window.addEventListener('keydown', handleWorkspaceEscape);
     return () => window.removeEventListener('keydown', handleWorkspaceEscape);
-  }, [active]);
+  }, [active, closeTab]);
 
   const openSalesTab = (sub: SalesSubTab) => {
     if (sub === 'purchases') {
@@ -408,8 +597,19 @@ function AppShell() {
     setActive('voucher');
   };
 
-  const renderTabContent = (tab: NavSection) => {
-    switch (tab) {
+  const renderTabContent = (tab: string) => {
+    if (isPosTabKey(tab)) {
+      return (
+        <PosPage
+          tabKey={tab}
+          isActive={active === tab && !screenLocked}
+          onDraftSummaryChange={handlePosDraftSummaryChange}
+          onNavigate={navigate}
+          onOpenSalesTab={openSalesTab}
+        />
+      );
+    }
+    switch (tab as NavSection) {
       case 'dashboard':
         return (
           <DashboardPage
@@ -421,7 +621,9 @@ function AppShell() {
       case 'pos':
         return (
           <PosPage
+            tabKey="pos"
             isActive={active === 'pos' && !screenLocked}
+            onDraftSummaryChange={handlePosDraftSummaryChange}
             onNavigate={navigate}
             onOpenSalesTab={openSalesTab}
           />
@@ -467,6 +669,14 @@ function AppShell() {
         return <ReportsAndSettingsPage mode="reports" />;
       case 'whatsapp_inbox':
         return <WhatsAppInboxPage />;
+      case 'adhkar':
+        return (
+          <AdhkarPage
+            config={adhkarConfig}
+            onChangeConfig={updateAdhkarConfig}
+            onShowNow={showNextDhikr}
+          />
+        );
       case 'settings':
         return <ReportsAndSettingsPage mode="settings" />;
     }
@@ -487,8 +697,11 @@ function AppShell() {
     <Layout
       active={active}
       openTabs={openTabs}
+      tabLabels={tabLabels}
       voucherDir={voucherDir}
       onNavigate={navigate}
+      onSelectTab={selectTab}
+      onAddPosTab={canAccessTab('pos') ? addNewPosTab : undefined}
       onOpenSalesTab={openSalesTab}
       onOpenVoucher={openVoucher}
       onCloseTab={closeTab}
@@ -510,6 +723,10 @@ function AppShell() {
       ))}
 
       <GlobalSearchModal open={searchOpen && !screenLocked} onClose={() => setSearchOpen(false)} onNavigate={navigate} />
+      <AdhkarReminderToast
+        item={!screenLocked ? activeDhikr : null}
+        onClose={() => setActiveDhikr(null)}
+      />
 
       {/* Pre-Lock Inactivity Warning Banner */}
       {idleWarnSecondsLeft !== null && !screenLocked && (
