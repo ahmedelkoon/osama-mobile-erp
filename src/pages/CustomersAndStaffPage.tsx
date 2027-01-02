@@ -242,13 +242,6 @@ export function CustomersAndStaffPage({
       pushToast('صلاحية حسابك لا تسمح بحذف العملاء أو الحسابات', 'error');
       return;
     }
-    if (Math.abs(Number(c.balance) || 0) > 0.01) {
-      pushToast(
-        `لا يمكن حذف الحساب «${c.name}» لأن عليه/له رصيد مالي (${formatEGP(c.balance)}). صفّي الحساب أولاً أو عطّله.`,
-        'error'
-      );
-      return;
-    }
     if (
       !window.confirm(
         `تأكيد حذف/تعطيل الحساب «${c.name}»؟ إذا كان مرتبطاً بأي فواتير أو سندات أو صيانة أو أقساط أو رصيد، فسيتم تعطيله مع الاحتفاظ بسجله وحركاته، ولن تُحذف البيانات التاريخية.`
