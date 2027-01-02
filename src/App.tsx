@@ -44,9 +44,49 @@ function AppShell() {
   );
   const [active, setActive] = useState<NavSection>('dashboard');
   const [openTabs, setOpenTabs] = useState<NavSection[]>(['dashboard']);
-  const [posTabs, setPosTabs] = useState<{ id: string; label: string }[]>([{ id: 'pos-1', label: 'فاتورة جديدة' }]);
+  const posTabsStorageKey = workspaceOwnerId ? `osama_pos_tabs_v1_${workspaceOwnerId}` : '';
+  const [posTabs, setPosTabs] = useState<{ id: string; label: string }[]>(() => {
+    try {
+      const raw = workspaceOwnerId ? localStorage.getItem(`osama_pos_tabs_v1_${workspaceOwnerId}`) : null;
+      const parsed = raw ? JSON.parse(raw) as unknown : null;
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((tab): tab is { id: string; label: string } =>
+          Boolean(tab && typeof tab.id === 'string' && typeof tab.label === 'string')
+        ).slice(0, 12);
+        if (valid.length) return valid;
+      }
+    } catch { /* ignore invalid saved tabs */ }
+    return [{ id: 'pos-1', label: 'فاتورة جديدة' }];
+  });
   const [activePosTabId, setActivePosTabId] = useState('pos-1');
   const posTabSequenceRef = useRef(1);
+
+  useEffect(() => {
+    if (!posTabsStorageKey) return;
+    try {
+      const raw = localStorage.getItem(posTabsStorageKey);
+      const parsed = raw ? JSON.parse(raw) as unknown : null;
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((tab): tab is { id: string; label: string } =>
+          Boolean(tab && typeof tab.id === 'string' && typeof tab.label === 'string')
+        ).slice(0, 12);
+        if (valid.length) {
+          setPosTabs(valid);
+          setActivePosTabId((current) => valid.some((tab) => tab.id === current) ? current : valid[0].id);
+          const maxSequence = valid.reduce((max, tab) => {
+            const match = /^pos-(\\d+)$/.exec(tab.id);
+            return match ? Math.max(max, Number(match[1])) : max;
+          }, 1);
+          posTabSequenceRef.current = maxSequence;
+        }
+      }
+    } catch { /* ignore invalid saved tabs */ }
+  }, [posTabsStorageKey]);
+
+  useEffect(() => {
+    if (!posTabsStorageKey) return;
+    try { localStorage.setItem(posTabsStorageKey, JSON.stringify(posTabs)); } catch { /* ignore quota errors */ }
+  }, [posTabsStorageKey, posTabs]);
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('sales');
   const [voucherDir, setVoucherDir] = useState<VoucherDirection>('in');
   const [searchOpen, setSearchOpen] = useState(false);
