@@ -177,6 +177,7 @@ export interface RepairTicket {
   intakePhotoUrls?: string[];
   customerApprovedAt?: string;
   customerApprovalNote?: string;
+  statusNote?: string;
   assignedBy?: string;
   deliveredBy?: string;
   cancelledReason?: string;
