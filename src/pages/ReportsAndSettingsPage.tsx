@@ -2401,7 +2401,7 @@ export function ReportsAndSettingsPage({
                       repairs: prev.businessModules?.repairs ?? true,
                       [key]: e.target.checked,
                     },
-                  })}
+                  }))}
                   className="mt-1 w-5 h-5 accent-emerald-600 shrink-0"
                 />
               </label>
